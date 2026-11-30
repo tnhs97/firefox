@@ -259,18 +259,19 @@ class AppLinksUseCases(
          * @param launchInNewTask whether or not the app should be launched in a new task.
          * @param clearTop whether if the app should be launched with the top of the back stack cleared.
          * @param failedToLaunchAction callback invoked in case opening the external app fails.
+         * @return Whether Android accepted the activity launch.
          */
         operator fun invoke(
             appIntent: Intent?,
             launchInNewTask: Boolean = true,
             clearTop: Boolean = false,
             failedToLaunchAction: (fallbackUrl: String?) -> Unit = {},
-        ) {
+        ): Boolean {
             appIntent?.let {
                 try {
                     val scheme = appIntent.data?.scheme
                     if (alwaysDeniedSchemes.shouldDeny(scheme)) {
-                        return
+                        return false
                     }
 
                     if (launchInNewTask) {
@@ -280,6 +281,7 @@ class AppLinksUseCases(
                         it.flags = it.flags or Intent.FLAG_ACTIVITY_CLEAR_TOP
                     }
                     context.startActivity(it)
+                    return true
                 } catch (e: Exception) {
                     when (e) {
                         is ActivityNotFoundException,
@@ -293,6 +295,7 @@ class AppLinksUseCases(
                     }
                 }
             }
+            return false
         }
     }
 

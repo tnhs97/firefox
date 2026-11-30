@@ -460,6 +460,10 @@ abstract class BaseBrowserFragment :
                     loadUrlUseCase = requireComponents.useCases.sessionUseCases.loadUrl,
                     shouldPrompt = ::shouldPromptAppLink,
                     alwaysOpenCheckboxAction = ::setAlwaysOpenInAppPreferences,
+                    onAppLaunched = { session, intent ->
+                        val core = requireComponents.core
+                        core.appLinkHandoffMiddleware.onAppLaunched(core.store, session, intent)
+                    },
                     failedToLaunchAction = { fallbackUrl ->
                         fallbackUrl?.let {
                             val appLinksUseCases = requireComponents.useCases.appLinksUseCases

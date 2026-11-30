@@ -90,6 +90,7 @@ data class RedirectDialogData(
  * @param mainDispatcher [CoroutineDispatcher] used for store observation
  * @param shouldPrompt Given the link url, returns {true} if the user should be prompted before launching app links.
  * @param alwaysOpenCheckboxAction Action to perform when user checked the always open checkbox in the prompt.
+ * @param onAppLaunched Action to perform after Android accepts an app launch for the requesting session.
  */
 class AppLinksFeature(
     private val context: Context,
@@ -105,6 +106,7 @@ class AppLinksFeature(
     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
     private val shouldPrompt: (url: String) -> Boolean = { true },
     private val alwaysOpenCheckboxAction: (() -> Unit)? = null,
+    private val onAppLaunched: (SessionState, Intent) -> Unit = { _, _ -> },
 ) : LifecycleAwareFeature {
 
     private var scope: CoroutineScope? = null
@@ -157,7 +159,7 @@ class AppLinksFeature(
         val isWallet = isWalletLink(url, appIntent)
 
         if (shouldBypassPrompt(url, isPrivate, isWallet)) {
-            openApp(appIntent)
+            openApp(appIntent, sessionState)
             return
         }
 
@@ -189,11 +191,15 @@ class AppLinksFeature(
     }
 
     @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
-    internal fun openApp(appIntent: Intent) {
-        useCases.openAppLink(
-            appIntent,
-            failedToLaunchAction = failedToLaunchAction,
-        )
+    internal fun openApp(appIntent: Intent, sessionState: SessionState) {
+        val launched =
+            useCases.openAppLink(
+                appIntent,
+                failedToLaunchAction = failedToLaunchAction,
+            )
+        if (launched) {
+            onAppLaunched(sessionState, appIntent)
+        }
     }
 
     @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
@@ -262,7 +268,7 @@ class AppLinksFeature(
                     if (isCheckboxTicked) {
                         alwaysOpenCheckboxAction?.invoke()
                     }
-                    openApp(appIntent)
+                    openApp(appIntent, sessionState)
                 }
                 onCancelRedirect = {
                     cancelRedirect(sessionState, url, fallbackUrl, appIntent)

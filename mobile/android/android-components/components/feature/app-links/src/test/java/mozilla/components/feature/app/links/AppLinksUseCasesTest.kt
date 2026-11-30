@@ -405,7 +405,7 @@ class AppLinksUseCasesTest {
         val redirect = AppLinkRedirect(appIntent, appName, appUrl, null)
         val subject = AppLinksUseCases(context, { true })
 
-        subject.openAppLink(redirect.appIntent)
+        assertTrue(subject.openAppLink(redirect.appIntent))
 
         verify(context).startActivity(any())
     }
@@ -429,11 +429,20 @@ class AppLinksUseCasesTest {
                 var failedToLaunch: String? = null
                 val failedAction = { fallbackUrl: String? -> failedToLaunch = fallbackUrl }
                 `when`(context.startActivity(any())).thenThrow(exception)
-                subject.openAppLink(redirect.appIntent, failedToLaunchAction = failedAction)
+                assertFalse(subject.openAppLink(redirect.appIntent, failedToLaunchAction = failedAction))
 
                 verify(context).startActivity(any())
                 assertEquals(exception.javaClass.simpleName, appUrl, failedToLaunch)
             }
+    }
+
+    @Test
+    fun `A null intent does not report a successful launch`() {
+        val context = createContext()
+
+        assertFalse(AppLinksUseCases(context).openAppLink(null))
+
+        verify(context, never()).startActivity(any())
     }
 
     @Test
@@ -464,7 +473,7 @@ class AppLinksUseCasesTest {
         intent.setDataAndType(uri, fileType)
         val subject = AppLinksUseCases(context, { true })
 
-        subject.openAppLink(intent)
+        assertFalse(subject.openAppLink(intent))
 
         verify(context, never()).startActivity(any())
     }

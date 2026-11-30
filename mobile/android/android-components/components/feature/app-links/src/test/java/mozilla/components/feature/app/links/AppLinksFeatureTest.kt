@@ -124,6 +124,81 @@ class AppLinksFeatureTest {
     }
 
     @Test
+    fun `An automatic handoff reports only successful launches for the requesting session`() {
+        val onAppLaunched: (SessionState, Intent) -> Unit = mock()
+        val tab = createTab(webUrl)
+        val intent = Intent(Intent.ACTION_VIEW, intentUrl.toUri())
+        val subject =
+            AppLinksFeature(
+                context = mockContext,
+                store = store,
+                fragmentManager = mockFragmentManager,
+                useCases = mockUseCases,
+                shouldPrompt = { false },
+                onAppLaunched = onAppLaunched,
+            )
+
+        `when`(mockOpenRedirect.invoke(any(), anyBoolean(), anyBoolean(), any())).thenReturn(false)
+        subject.handleAppIntent(tab, intentUrl, intent, null, null, null)
+        verify(onAppLaunched, never()).invoke(any(), any())
+
+        `when`(mockOpenRedirect.invoke(any(), anyBoolean(), anyBoolean(), any())).thenReturn(true)
+        subject.handleAppIntent(tab, intentUrl, intent, null, null, null)
+        verify(onAppLaunched).invoke(tab, intent)
+    }
+
+    @Test
+    fun `A prompted handoff reports success only after confirmation and an accepted launch`() {
+        val onAppLaunched: (SessionState, Intent) -> Unit = mock()
+        val tab = createTab(webUrl, private = true)
+        val intent = Intent(Intent.ACTION_VIEW, intentUrl.toUri())
+        var confirm: (Boolean) -> Unit = {}
+        var cancel: () -> Unit = {}
+        var dismiss: () -> Unit = {}
+        doAnswer {
+                confirm = it.getArgument(0)
+                null
+            }
+            .`when`(mockDialog)
+            .onConfirmRedirect = any()
+        doAnswer {
+                cancel = it.getArgument(0)
+                null
+            }
+            .`when`(mockDialog)
+            .onCancelRedirect = any()
+        doAnswer {
+                dismiss = it.getArgument(0)
+                null
+            }
+            .`when`(mockDialog)
+            .onDismissRedirect = any()
+        val subject =
+            AppLinksFeature(
+                context = mockContext,
+                store = store,
+                fragmentManager = mockFragmentManager,
+                dialog = { mockDialog },
+                useCases = mockUseCases,
+                onAppLaunched = onAppLaunched,
+            )
+
+        subject.handleAppIntent(tab, intentUrl, intent, null, null, null)
+        cancel()
+        dismiss()
+        verify(mockOpenRedirect, never()).invoke(any(), anyBoolean(), anyBoolean(), any())
+        verify(onAppLaunched, never()).invoke(any(), any())
+
+        `when`(mockOpenRedirect.invoke(any(), anyBoolean(), anyBoolean(), any())).thenReturn(false)
+        confirm(false)
+        verify(onAppLaunched, never()).invoke(any(), any())
+
+        `when`(mockOpenRedirect.invoke(any(), anyBoolean(), anyBoolean(), any())).thenReturn(true)
+        confirm(false)
+        verify(onAppLaunched).invoke(tab, intent)
+    }
+
+    @Test
     fun `WHEN feature started THEN feature observes app intents`() {
         val tab = createTab(webUrl)
         store.dispatch(TabListAction.AddTabAction(tab))

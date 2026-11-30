@@ -118,6 +118,7 @@ import org.mozilla.fenix.Config
 import org.mozilla.fenix.IntentReceiverActivity
 import org.mozilla.fenix.R
 import org.mozilla.fenix.ReleaseChannel
+import org.mozilla.fenix.browser.applinks.AppLinkHandoffMiddleware
 import org.mozilla.fenix.browser.desktopmode.DefaultDesktopModeRepository
 import org.mozilla.fenix.browser.desktopmode.DesktopModeMiddleware
 import org.mozilla.fenix.components.search.ApplicationSearchMiddleware
@@ -337,6 +338,8 @@ class Core(
         )
     }
 
+    val appLinkHandoffMiddleware = AppLinkHandoffMiddleware()
+
     /** The [BrowserStore] holds the global [BrowserState]. */
     val store by lazy {
         val searchExtraParamsNimbus = FxNimbus.features.searchExtraParams.value()
@@ -355,6 +358,7 @@ class Core(
 
         val middlewareList =
             listOf(
+                appLinkHandoffMiddleware,
                 ProfileMarkerMiddleware(markerName = "BrowserStore", profiler = engine.profiler),
                 LogMiddleware(tag = "BrowserStore", shouldIncludeDetailedData = { Config.channel.isDebug }),
                 LastAccessMiddleware(),
