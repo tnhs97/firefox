@@ -448,11 +448,13 @@ abstract class BaseBrowserFragment :
 
         initializeUI(view)
 
+        val browserStore = requireComponents.core.store
+        val appLinkHandoffMiddleware = requireComponents.core.appLinkHandoffMiddleware
         appLinksFeature.set(
             feature =
                 AppLinksFeature(
                     context = requireContext(),
-                    store = requireComponents.core.store,
+                    store = browserStore,
                     fragmentManager = parentFragmentManager,
                     sessionId = customTabSessionId,
                     dialog = appLinksPromptDialog(),
@@ -461,8 +463,13 @@ abstract class BaseBrowserFragment :
                     shouldPrompt = ::shouldPromptAppLink,
                     alwaysOpenCheckboxAction = ::setAlwaysOpenInAppPreferences,
                     onAppLaunched = { session, intent ->
-                        val core = requireComponents.core
-                        core.appLinkHandoffMiddleware.onAppLaunched(core.store, session, intent)
+                        val removed = appLinkHandoffMiddleware.onAppLaunched(browserStore, session, intent)
+                        if (removed && customTabSessionId == null && browserStore.state.selectedTabId == null && isAdded) {
+                            val navController = findNavController()
+                            if (!navController.popBackStack(R.id.homeFragment, false)) {
+                                navController.navigate(NavGraphDirections.actionGlobalHome())
+                            }
+                        }
                     },
                     failedToLaunchAction = { fallbackUrl ->
                         fallbackUrl?.let {
