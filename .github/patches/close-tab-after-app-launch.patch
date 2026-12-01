@@ -1,0 +1,789 @@
+diff --git a/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt b/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt
+index 344a9be7b..4e0fcbd79 100644
+--- a/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt
++++ b/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksFeature.kt
+@@ -90,6 +90,7 @@ data class RedirectDialogData(
+  * @param mainDispatcher [CoroutineDispatcher] used for store observation
+  * @param shouldPrompt Given the link url, returns {true} if the user should be prompted before launching app links.
+  * @param alwaysOpenCheckboxAction Action to perform when user checked the always open checkbox in the prompt.
++ * @param onAppLaunched Action to perform after Android accepts an app launch for the requesting session.
+  */
+ class AppLinksFeature(
+     private val context: Context,
+@@ -105,6 +106,7 @@ class AppLinksFeature(
+     private val mainDispatcher: CoroutineDispatcher = Dispatchers.Main,
+     private val shouldPrompt: (url: String) -> Boolean = { true },
+     private val alwaysOpenCheckboxAction: (() -> Unit)? = null,
++    private val onAppLaunched: (SessionState, Intent) -> Unit = { _, _ -> },
+ ) : LifecycleAwareFeature {
+ 
+     private var scope: CoroutineScope? = null
+@@ -157,7 +159,7 @@ class AppLinksFeature(
+         val isWallet = isWalletLink(url, appIntent)
+ 
+         if (shouldBypassPrompt(url, isPrivate, isWallet)) {
+-            openApp(appIntent)
++            openApp(appIntent, sessionState)
+             return
+         }
+ 
+@@ -189,11 +191,15 @@ class AppLinksFeature(
+     }
+ 
+     @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+-    internal fun openApp(appIntent: Intent) {
+-        useCases.openAppLink(
+-            appIntent,
+-            failedToLaunchAction = failedToLaunchAction,
+-        )
++    internal fun openApp(appIntent: Intent, sessionState: SessionState) {
++        val launched =
++            useCases.openAppLink(
++                appIntent,
++                failedToLaunchAction = failedToLaunchAction,
++            )
++        if (launched) {
++            onAppLaunched(sessionState, appIntent)
++        }
+     }
+ 
+     @VisibleForTesting(otherwise = VisibleForTesting.PRIVATE)
+@@ -262,7 +268,7 @@ class AppLinksFeature(
+                     if (isCheckboxTicked) {
+                         alwaysOpenCheckboxAction?.invoke()
+                     }
+-                    openApp(appIntent)
++                    openApp(appIntent, sessionState)
+                 }
+                 onCancelRedirect = {
+                     cancelRedirect(sessionState, url, fallbackUrl, appIntent)
+diff --git a/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt b/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt
+index dec80cedf..9227d5d54 100644
+--- a/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt
++++ b/mobile/android/android-components/components/feature/app-links/src/main/java/mozilla/components/feature/app/links/AppLinksUseCases.kt
+@@ -259,18 +259,19 @@ class AppLinksUseCases(
+          * @param launchInNewTask whether or not the app should be launched in a new task.
+          * @param clearTop whether if the app should be launched with the top of the back stack cleared.
+          * @param failedToLaunchAction callback invoked in case opening the external app fails.
++         * @return Whether Android accepted the activity launch.
+          */
+         operator fun invoke(
+             appIntent: Intent?,
+             launchInNewTask: Boolean = true,
+             clearTop: Boolean = false,
+             failedToLaunchAction: (fallbackUrl: String?) -> Unit = {},
+-        ) {
++        ): Boolean {
+             appIntent?.let {
+                 try {
+                     val scheme = appIntent.data?.scheme
+                     if (alwaysDeniedSchemes.shouldDeny(scheme)) {
+-                        return
++                        return false
+                     }
+ 
+                     if (launchInNewTask) {
+@@ -280,6 +281,7 @@ class AppLinksUseCases(
+                         it.flags = it.flags or Intent.FLAG_ACTIVITY_CLEAR_TOP
+                     }
+                     context.startActivity(it)
++                    return true
+                 } catch (e: Exception) {
+                     when (e) {
+                         is ActivityNotFoundException,
+@@ -293,6 +295,7 @@ class AppLinksUseCases(
+                     }
+                 }
+             }
++            return false
+         }
+     }
+ 
+diff --git a/mobile/android/android-components/components/feature/app-links/src/test/java/mozilla/components/feature/app/links/AppLinksFeatureTest.kt b/mobile/android/android-components/components/feature/app-links/src/test/java/mozilla/components/feature/app/links/AppLinksFeatureTest.kt
+index 649c0ec4b..7fa45d3eb 100644
+--- a/mobile/android/android-components/components/feature/app-links/src/test/java/mozilla/components/feature/app/links/AppLinksFeatureTest.kt
++++ b/mobile/android/android-components/components/feature/app-links/src/test/java/mozilla/components/feature/app/links/AppLinksFeatureTest.kt
+@@ -123,6 +123,81 @@ class AppLinksFeatureTest {
+         feature.stop()
+     }
+ 
++    @Test
++    fun `An automatic handoff reports only successful launches for the requesting session`() {
++        val onAppLaunched: (SessionState, Intent) -> Unit = mock()
++        val tab = createTab(webUrl)
++        val intent = Intent(Intent.ACTION_VIEW, intentUrl.toUri())
++        val subject =
++            AppLinksFeature(
++                context = mockContext,
++                store = store,
++                fragmentManager = mockFragmentManager,
++                useCases = mockUseCases,
++                shouldPrompt = { false },
++                onAppLaunched = onAppLaunched,
++            )
++
++        `when`(mockOpenRedirect.invoke(any(), anyBoolean(), anyBoolean(), any())).thenReturn(false)
++        subject.handleAppIntent(tab, intentUrl, intent, null, null, null)
++        verify(onAppLaunched, never()).invoke(any(), any())
++
++        `when`(mockOpenRedirect.invoke(any(), anyBoolean(), anyBoolean(), any())).thenReturn(true)
++        subject.handleAppIntent(tab, intentUrl, intent, null, null, null)
++        verify(onAppLaunched).invoke(tab, intent)
++    }
++
++    @Test
++    fun `A prompted handoff reports success only after confirmation and an accepted launch`() {
++        val onAppLaunched: (SessionState, Intent) -> Unit = mock()
++        val tab = createTab(webUrl, private = true)
++        val intent = Intent(Intent.ACTION_VIEW, intentUrl.toUri())
++        var confirm: (Boolean) -> Unit = {}
++        var cancel: () -> Unit = {}
++        var dismiss: () -> Unit = {}
++        doAnswer {
++                confirm = it.getArgument(0)
++                null
++            }
++            .`when`(mockDialog)
++            .onConfirmRedirect = any()
++        doAnswer {
++                cancel = it.getArgument(0)
++                null
++            }
++            .`when`(mockDialog)
++            .onCancelRedirect = any()
++        doAnswer {
++                dismiss = it.getArgument(0)
++                null
++            }
++            .`when`(mockDialog)
++            .onDismissRedirect = any()
++        val subject =
++            AppLinksFeature(
++                context = mockContext,
++                store = store,
++                fragmentManager = mockFragmentManager,
++                dialog = { mockDialog },
++                useCases = mockUseCases,
++                onAppLaunched = onAppLaunched,
++            )
++
++        subject.handleAppIntent(tab, intentUrl, intent, null, null, null)
++        cancel()
++        dismiss()
++        verify(mockOpenRedirect, never()).invoke(any(), anyBoolean(), anyBoolean(), any())
++        verify(onAppLaunched, never()).invoke(any(), any())
++
++        `when`(mockOpenRedirect.invoke(any(), anyBoolean(), anyBoolean(), any())).thenReturn(false)
++        confirm(false)
++        verify(onAppLaunched, never()).invoke(any(), any())
++
++        `when`(mockOpenRedirect.invoke(any(), anyBoolean(), anyBoolean(), any())).thenReturn(true)
++        confirm(false)
++        verify(onAppLaunched).invoke(tab, intent)
++    }
++
+     @Test
+     fun `WHEN feature started THEN feature observes app intents`() {
+         val tab = createTab(webUrl)
+diff --git a/mobile/android/android-components/components/feature/app-links/src/test/java/mozilla/components/feature/app/links/AppLinksUseCasesTest.kt b/mobile/android/android-components/components/feature/app-links/src/test/java/mozilla/components/feature/app/links/AppLinksUseCasesTest.kt
+index f123e4a87..305a1bab7 100644
+--- a/mobile/android/android-components/components/feature/app-links/src/test/java/mozilla/components/feature/app/links/AppLinksUseCasesTest.kt
++++ b/mobile/android/android-components/components/feature/app-links/src/test/java/mozilla/components/feature/app/links/AppLinksUseCasesTest.kt
+@@ -405,7 +405,7 @@ class AppLinksUseCasesTest {
+         val redirect = AppLinkRedirect(appIntent, appName, appUrl, null)
+         val subject = AppLinksUseCases(context, { true })
+ 
+-        subject.openAppLink(redirect.appIntent)
++        assertTrue(subject.openAppLink(redirect.appIntent))
+ 
+         verify(context).startActivity(any())
+     }
+@@ -429,13 +429,22 @@ class AppLinksUseCasesTest {
+                 var failedToLaunch: String? = null
+                 val failedAction = { fallbackUrl: String? -> failedToLaunch = fallbackUrl }
+                 `when`(context.startActivity(any())).thenThrow(exception)
+-                subject.openAppLink(redirect.appIntent, failedToLaunchAction = failedAction)
++                assertFalse(subject.openAppLink(redirect.appIntent, failedToLaunchAction = failedAction))
+ 
+                 verify(context).startActivity(any())
+                 assertEquals(exception.javaClass.simpleName, appUrl, failedToLaunch)
+             }
+     }
+ 
++    @Test
++    fun `A null intent does not report a successful launch`() {
++        val context = createContext()
++
++        assertFalse(AppLinksUseCases(context).openAppLink(null))
++
++        verify(context, never()).startActivity(any())
++    }
++
+     @Test
+     fun `AppLinksUsecases uses cache`() {
+         val context = createContext(Triple(appUrl, appPackage, ""))
+@@ -464,7 +473,7 @@ class AppLinksUseCasesTest {
+         intent.setDataAndType(uri, fileType)
+         val subject = AppLinksUseCases(context, { true })
+ 
+-        subject.openAppLink(intent)
++        assertFalse(subject.openAppLink(intent))
+ 
+         verify(context, never()).startActivity(any())
+     }
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
+index 0c37c3d1d..27bc2f0a5 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/BaseBrowserFragment.kt
+@@ -448,11 +448,13 @@ abstract class BaseBrowserFragment :
+ 
+         initializeUI(view)
+ 
++        val browserStore = requireComponents.core.store
++        val appLinkHandoffMiddleware = requireComponents.core.appLinkHandoffMiddleware
+         appLinksFeature.set(
+             feature =
+                 AppLinksFeature(
+                     context = requireContext(),
+-                    store = requireComponents.core.store,
++                    store = browserStore,
+                     fragmentManager = parentFragmentManager,
+                     sessionId = customTabSessionId,
+                     dialog = appLinksPromptDialog(),
+@@ -459,9 +461,18 @@ abstract class BaseBrowserFragment :
+                     loadUrlUseCase = requireComponents.useCases.sessionUseCases.loadUrl,
+                     shouldPrompt = { _ -> requireComponents.settings.shouldPromptOpenLinksInApp() },
+                     alwaysOpenCheckboxAction = {
+                         requireComponents.settings.openLinksInExternalApp =
+                             requireContext().getString(R.string.pref_key_open_links_in_apps_always)
+                     },
++                    onAppLaunched = { session, intent ->
++                        val removed = appLinkHandoffMiddleware.onAppLaunched(browserStore, session, intent)
++                        if (removed && customTabSessionId == null && browserStore.state.selectedTabId == null && isAdded) {
++                            val navController = findNavController()
++                            if (!navController.popBackStack(R.id.homeFragment, false)) {
++                                navController.navigate(NavGraphDirections.actionGlobalHome())
++                            }
++                        }
++                    },
+                     failedToLaunchAction = { fallbackUrl ->
+                         fallbackUrl?.let {
+                             val appLinksUseCases = requireComponents.useCases.appLinksUseCases
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/applinks/AppLinkHandoffMiddleware.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/applinks/AppLinkHandoffMiddleware.kt
+new file mode 100644
+index 000000000..7d5bc6074
+--- /dev/null
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/browser/applinks/AppLinkHandoffMiddleware.kt
+@@ -0,0 +1,168 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.browser.applinks
++
++import android.content.Intent
++import mozilla.components.browser.state.action.BrowserAction
++import mozilla.components.browser.state.action.ContentAction
++import mozilla.components.browser.state.action.EngineAction
++import mozilla.components.browser.state.action.TabListAction
++import mozilla.components.browser.state.selector.findTab
++import mozilla.components.browser.state.state.BrowserState
++import mozilla.components.browser.state.state.SessionState
++import mozilla.components.browser.state.state.TabSessionState
++import mozilla.components.lib.state.Middleware
++import mozilla.components.lib.state.Store
++
++/** Tracks new, unused link tabs so a successful app handoff can remove only its own tab. */
++class AppLinkHandoffMiddleware : Middleware<BrowserState, BrowserAction> {
++    private data class Candidate(
++        val createdAt: Long,
++        val initialUrl: String,
++        val currentUrl: String = initialUrl,
++        val seenUrls: Set<String> = setOf(initialUrl),
++        val appIntentObserved: Boolean = false,
++    )
++
++    private val lock = Any()
++    private val candidates = mutableMapOf<String, Candidate>()
++
++    override fun invoke(
++        store: Store<BrowserState, BrowserAction>,
++        next: (BrowserAction) -> Unit,
++        action: BrowserAction,
++    ) {
++        synchronized(lock) {
++            when (action) {
++                is TabListAction.AddTabAction -> {
++                    val tab = action.tab
++                    if (store.state.findTab(tab.id) == null && tab.isHandoffCandidate()) {
++                        candidates[tab.id] = Candidate(createdAt = tab.createdAt, initialUrl = tab.content.url)
++                    }
++                }
++                is EngineAction.LoadUrlAction -> {
++                    val tab = store.state.findTab(action.tabId)
++                    val candidate = candidates[action.tabId]
++                    // Only the initial load issued before an engine is attached may keep a candidate.
++                    if (
++                        candidate != null &&
++                            (tab?.engineState?.engineSession != null || action.url != candidate.initialUrl)
++                    ) {
++                        candidates.remove(action.tabId)
++                    }
++                }
++                is EngineAction.OptimizedLoadUrlTriggeredAction -> candidates.remove(action.tabId)
++                is EngineAction.LoadDataAction -> candidates.remove(action.tabId)
++                is EngineAction.ReloadAction -> candidates.remove(action.tabId)
++                is EngineAction.GoBackAction -> candidates.remove(action.tabId)
++                is EngineAction.GoForwardAction -> candidates.remove(action.tabId)
++                is EngineAction.GoToHistoryIndexAction -> candidates.remove(action.tabId)
++                is ContentAction.UpdateAppIntentAction -> {
++                    candidates[action.sessionId]?.let { candidate ->
++                        candidates[action.sessionId] = candidate.copy(appIntentObserved = true)
++                    }
++                }
++                is ContentAction.UpdateLoadRequestAction -> {
++                    val candidate = candidates[action.sessionId]
++                    if (candidate != null) {
++                        val requestUrl = action.loadRequest.url
++                        if (
++                            (candidate.appIntentObserved && requestUrl != candidate.currentUrl) ||
++                                (requestUrl != candidate.currentUrl && requestUrl in candidate.seenUrls)
++                        ) {
++                            candidates.remove(action.sessionId)
++                        }
++                    }
++                }
++                is ContentAction.UpdateUrlAction -> {
++                    if (action.hasUserGesture) {
++                        candidates.remove(action.sessionId)
++                    } else {
++                        updateCandidateUrl(action.sessionId, action.url)
++                    }
++                }
++                else -> Unit
++            }
++        }
++
++        next(action)
++
++        synchronized(lock) {
++            if (candidates.isNotEmpty()) {
++                candidates.entries.removeAll { (id, candidate) ->
++                    val tab = store.state.findTab(id)
++                    tab == null || !tab.matchesCandidate(candidate)
++                }
++            }
++        }
++    }
++
++    /**
++     * Removes the requesting tab only if it is still an unused handoff to a resolved app.
++     *
++     * @return `true` if the handoff tab was removed, `false` otherwise.
++     */
++    fun onAppLaunched(
++        store: Store<BrowserState, BrowserAction>,
++        session: SessionState,
++        intent: Intent,
++    ): Boolean {
++        val candidate = synchronized(lock) { candidates.remove(session.id) } ?: return false
++        val tab = store.state.findTab(session.id) ?: return false
++        // AppLinksUseCases leaves intent.component null when Android's resolver/chooser will be shown.
++        if (
++            intent.component != null &&
++                store.state.selectedTabId == tab.id &&
++                tab.matchesRequest(candidate, session)
++        ) {
++            store.dispatch(TabListAction.RemoveTabAction(tab.id))
++            return true
++        }
++        return false
++    }
++
++    private fun updateCandidateUrl(sessionId: String, newUrl: String) {
++        val candidate = candidates[sessionId] ?: return
++        if (newUrl == candidate.currentUrl) return
++
++        // Disqualify any URL change after an app-link prompt/intent was already observed,
++        // or if the tab navigates back to a previously visited URL (e.g., A -> B -> A).
++        if (candidate.appIntentObserved || newUrl in candidate.seenUrls) {
++            candidates.remove(sessionId)
++            return
++        }
++
++        candidates[sessionId] =
++            candidate.copy(
++                currentUrl = newUrl,
++                seenUrls = candidate.seenUrls + newUrl,
++            )
++    }
++
++    private fun TabSessionState.isHandoffCandidate() =
++        (source is SessionState.Source.External.ActionView || parentId != null) &&
++            source !is SessionState.Source.External.CustomTab &&
++            source != SessionState.Source.Internal.CustomTab &&
++            isUnused()
++
++    private fun TabSessionState.matchesCandidate(candidate: Candidate) =
++        isUnused() && createdAt == candidate.createdAt && content.url == candidate.currentUrl
++
++    private fun TabSessionState.matchesRequest(candidate: Candidate, session: SessionState) =
++        session is TabSessionState &&
++            session.createdAt == candidate.createdAt &&
++            matchesCandidate(candidate) &&
++            content.url == session.content.url &&
++            content.loadRequest == session.content.loadRequest
++
++    private fun TabSessionState.isUnused() =
++        !restored &&
++            engineState.engineSessionState == null &&
++            !content.firstContentfulPaint &&
++            content.history.items.isEmpty() &&
++            !content.canGoBack &&
++            !content.canGoForward &&
++            !content.hasFormData
++}
+diff --git a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
+index b479c7a78..ccee958c0 100644
+--- a/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
++++ b/mobile/android/fenix/app/src/main/java/org/mozilla/fenix/components/Core.kt
+@@ -118,6 +118,7 @@ import org.mozilla.fenix.Config
+ import org.mozilla.fenix.IntentReceiverActivity
+ import org.mozilla.fenix.R
+ import org.mozilla.fenix.ReleaseChannel
++import org.mozilla.fenix.browser.applinks.AppLinkHandoffMiddleware
+ import org.mozilla.fenix.browser.desktopmode.DefaultDesktopModeRepository
+ import org.mozilla.fenix.browser.desktopmode.DesktopModeMiddleware
+ import org.mozilla.fenix.components.search.ApplicationSearchMiddleware
+@@ -337,6 +338,8 @@ class Core(
+         )
+     }
+ 
++    val appLinkHandoffMiddleware = AppLinkHandoffMiddleware()
++
+     /** The [BrowserStore] holds the global [BrowserState]. */
+     val store by lazy {
+         val searchExtraParamsNimbus = FxNimbus.features.searchExtraParams.value()
+@@ -355,6 +358,7 @@ class Core(
+ 
+         val middlewareList =
+             listOf(
++                appLinkHandoffMiddleware,
+                 ProfileMarkerMiddleware(markerName = "BrowserStore", profiler = engine.profiler),
+                 LogMiddleware(tag = "BrowserStore", shouldIncludeDetailedData = { Config.channel.isDebug }),
+                 LastAccessMiddleware(),
+diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/applinks/AppLinkHandoffMiddlewareTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/applinks/AppLinkHandoffMiddlewareTest.kt
+new file mode 100644
+index 000000000..8261282d1
+--- /dev/null
++++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/applinks/AppLinkHandoffMiddlewareTest.kt
+@@ -0,0 +1,309 @@
++/* This Source Code Form is subject to the terms of the Mozilla Public
++ * License, v. 2.0. If a copy of the MPL was not distributed with this
++ * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
++
++package org.mozilla.fenix.browser.applinks
++
++import android.content.ComponentName
++import android.content.Intent
++import androidx.test.ext.junit.runners.AndroidJUnit4
++import java.util.concurrent.CountDownLatch
++import java.util.concurrent.Executors
++import java.util.concurrent.atomic.AtomicReference
++import mozilla.components.browser.state.action.ContentAction
++import mozilla.components.browser.state.action.CustomTabListAction
++import mozilla.components.browser.state.action.EngineAction
++import mozilla.components.browser.state.action.TabListAction
++import mozilla.components.browser.state.selector.findTab
++import mozilla.components.browser.state.state.AppIntentState
++import mozilla.components.browser.state.state.BrowserState
++import mozilla.components.browser.state.state.LoadRequestState
++import mozilla.components.browser.state.state.SessionState
++import mozilla.components.browser.state.state.createCustomTab
++import mozilla.components.browser.state.state.createTab
++import mozilla.components.browser.state.store.BrowserStore
++import mozilla.components.concept.engine.history.HistoryItem
++import mozilla.components.support.test.mock
++import org.junit.Assert.assertEquals
++import org.junit.Assert.assertFalse
++import org.junit.Assert.assertNotNull
++import org.junit.Assert.assertNull
++import org.junit.Assert.assertTrue
++import org.junit.Test
++import org.junit.runner.RunWith
++
++@RunWith(AndroidJUnit4::class)
++class AppLinkHandoffMiddlewareTest {
++    private val url = "https://example.com/app"
++    private val parent = createTab("https://mozilla.org", id = "parent")
++    private val middleware = AppLinkHandoffMiddleware()
++    private val store =
++        BrowserStore(
++            initialState = BrowserState(tabs = listOf(parent), selectedTabId = parent.id),
++            middleware = listOf(middleware),
++        )
++    private val intent = Intent().apply { component = ComponentName("example.app", "MainActivity") }
++
++    @Test
++    fun `A new child handoff closes and selects its parent`() {
++        val tab = createTab(url, parent = parent)
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++
++        assertTrue(middleware.onAppLaunched(store, tab, intent))
++
++        assertNull(store.state.findTab(tab.id))
++        assertEquals(parent.id, store.state.selectedTabId)
++        assertNotNull(store.state.findTab(parent.id))
++    }
++
++    @Test
++    fun `A target blank child tab transitioning from about blank to an app link closes`() {
++        val tab = createTab("about:blank", parent = parent, engineSession = mock())
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++        store.dispatch(
++            ContentAction.UpdateLoadRequestAction(
++                tab.id,
++                LoadRequestState(url = url, triggeredByRedirect = false, triggeredByWebContent = true),
++            )
++        )
++        store.dispatch(ContentAction.UpdateUrlAction(tab.id, url))
++        val updatedTab = requireNotNull(store.state.findTab(tab.id))
++
++        assertTrue(middleware.onAppLaunched(store, updatedTab, intent))
++
++        assertNull(store.state.findTab(tab.id))
++        assertEquals(parent.id, store.state.selectedTabId)
++    }
++
++    @Test
++    fun `An external handoff following an HTTP redirect before interception closes`() {
++        val shortUrl = "https://t.co/redirect"
++        val tab = createTab(shortUrl, source = SessionState.Source.External.ActionView(null))
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++        store.dispatch(EngineAction.LoadUrlAction(tab.id, shortUrl))
++        store.dispatch(
++            ContentAction.UpdateLoadRequestAction(
++                tab.id,
++                LoadRequestState(url = url, triggeredByRedirect = true, triggeredByWebContent = false),
++            )
++        )
++        store.dispatch(ContentAction.UpdateUrlAction(tab.id, url))
++        val redirectedTab = requireNotNull(store.state.findTab(tab.id))
++
++        assertTrue(middleware.onAppLaunched(store, redirectedTab, intent))
++
++        assertNull(store.state.findTab(tab.id))
++    }
++
++    @Test
++    fun `A new external handoff closes in normal and private browsing`() {
++        listOf(false, true).forEach { private ->
++            val tab =
++                createTab(
++                    url,
++                    private = private,
++                    source = SessionState.Source.External.ActionView(null),
++                )
++            store.dispatch(TabListAction.AddTabAction(tab, select = true))
++            store.dispatch(EngineAction.LoadUrlAction(tab.id, url))
++
++            assertTrue(middleware.onAppLaunched(store, tab, intent))
++
++            assertNull(store.state.findTab(tab.id))
++        }
++    }
++
++    @Test
++    fun `Closing the only remaining tab returns true and clears selection`() {
++        val isolatedMiddleware = AppLinkHandoffMiddleware()
++        val isolatedStore =
++            BrowserStore(
++                initialState = BrowserState(),
++                middleware = listOf(isolatedMiddleware),
++            )
++        val tab = createTab(url, source = SessionState.Source.External.ActionView(null))
++        isolatedStore.dispatch(TabListAction.AddTabAction(tab, select = true))
++
++        assertTrue(isolatedMiddleware.onAppLaunched(isolatedStore, tab, intent))
++
++        assertNull(isolatedStore.state.findTab(tab.id))
++        assertNull(isolatedStore.state.selectedTabId)
++    }
++
++    @Test
++    fun `An existing blank external tab is preserved`() {
++        val tab = createTab(url, source = SessionState.Source.External.ActionView(null))
++        val existingMiddleware = AppLinkHandoffMiddleware()
++        val existingStore =
++            BrowserStore(
++                initialState = BrowserState(tabs = listOf(tab), selectedTabId = tab.id),
++                middleware = listOf(existingMiddleware),
++            )
++
++        assertFalse(existingMiddleware.onAppLaunched(existingStore, tab, intent))
++
++        assertNotNull(existingStore.state.findTab(tab.id))
++    }
++
++    @Test
++    fun `Restored and manually opened tabs are preserved`() {
++        listOf(
++                createTab(url, parent = parent, restored = true),
++                createTab(url, source = SessionState.Source.Internal.NewTab),
++                createTab(url, parent = parent, engineSessionState = mock()),
++                createTab(url, parent = parent, source = SessionState.Source.External.CustomTab(null)),
++                createTab(url, parent = parent, source = SessionState.Source.Internal.CustomTab),
++            )
++            .forEach { tab ->
++                store.dispatch(TabListAction.AddTabAction(tab, select = true))
++
++                assertFalse(middleware.onAppLaunched(store, tab, intent))
++
++                assertNotNull(store.state.findTab(tab.id))
++            }
++    }
++
++    @Test
++    fun `Custom tabs are preserved`() {
++        val tab = createCustomTab(url)
++        store.dispatch(CustomTabListAction.AddCustomTabAction(tab))
++
++        assertFalse(middleware.onAppLaunched(store, tab, intent))
++
++        assertEquals(listOf(parent), store.state.tabs)
++        assertEquals(listOf(tab), store.state.customTabs)
++    }
++
++    @Test
++    fun `A chooser launch preserves the handoff tab`() {
++        val tab = createTab(url, parent = parent)
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++
++        assertFalse(middleware.onAppLaunched(store, tab, Intent()))
++
++        assertNotNull(store.state.findTab(tab.id))
++    }
++
++    @Test
++    fun `Switching tabs while a prompt is open preserves both tabs`() {
++        val tab = createTab(url, parent = parent)
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++        store.dispatch(TabListAction.SelectTabAction(parent.id))
++
++        assertFalse(middleware.onAppLaunched(store, tab, intent))
++
++        assertEquals(setOf(parent.id, tab.id), store.state.tabs.map { it.id }.toSet())
++        assertEquals(parent.id, store.state.selectedTabId)
++    }
++
++    @Test
++    fun `Navigating away and back while a prompt is open permanently disqualifies the tab`() {
++        val tab = createTab(url, parent = parent)
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++        store.dispatch(ContentAction.UpdateUrlAction(tab.id, "https://mozilla.org"))
++        store.dispatch(ContentAction.UpdateUrlAction(tab.id, url))
++
++        assertFalse(middleware.onAppLaunched(store, tab, intent))
++
++        assertNotNull(store.state.findTab(tab.id))
++    }
++
++    @Test
++    fun `Navigating to a new URL after an app intent was observed permanently disqualifies the tab`() {
++        val tab = createTab(url, parent = parent)
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++        store.dispatch(ContentAction.UpdateAppIntentAction(tab.id, AppIntentState(url, intent)))
++        store.dispatch(ContentAction.UpdateUrlAction(tab.id, "https://mozilla.org"))
++        val navigatedTab = requireNotNull(store.state.findTab(tab.id))
++
++        assertFalse(middleware.onAppLaunched(store, navigatedTab, intent))
++
++        assertNotNull(store.state.findTab(tab.id))
++    }
++
++    @Test
++    fun `A tab that has painted content stays open even after the paint flag resets`() {
++        val tab = createTab(url, parent = parent)
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++        store.dispatch(ContentAction.UpdateFirstContentfulPaintStateAction(tab.id, true))
++        store.dispatch(ContentAction.UpdateFirstContentfulPaintStateAction(tab.id, false))
++
++        assertFalse(middleware.onAppLaunched(store, tab, intent))
++
++        assertNotNull(store.state.findTab(tab.id))
++    }
++
++    @Test
++    fun `A tab that has history stays open even if its history is subsequently empty`() {
++        val tab = createTab(url, parent = parent)
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++        store.dispatch(ContentAction.UpdateHistoryStateAction(tab.id, listOf(HistoryItem("Page", url)), 0))
++        store.dispatch(ContentAction.UpdateHistoryStateAction(tab.id, emptyList(), 0))
++
++        assertFalse(middleware.onAppLaunched(store, tab, intent))
++
++        assertNotNull(store.state.findTab(tab.id))
++    }
++
++    @Test
++    fun `A new navigation in an existing engine preserves the tab`() {
++        val tab = createTab(url, parent = parent, engineSession = mock())
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++        store.dispatch(EngineAction.LoadUrlAction(tab.id, url))
++
++        assertFalse(middleware.onAppLaunched(store, tab, intent))
++
++        assertNotNull(store.state.findTab(tab.id))
++    }
++
++    @Test
++    fun `A stale prompt cannot close a replacement tab with the same ID`() {
++        val tab = createTab(url, parent = parent, createdAt = 1L)
++        store.dispatch(TabListAction.AddTabAction(tab, select = true))
++        store.dispatch(TabListAction.RemoveTabAction(tab.id))
++        val replacement = tab.copy(createdAt = 2L)
++        store.dispatch(TabListAction.AddTabAction(replacement, select = true))
++
++        assertFalse(middleware.onAppLaunched(store, tab, intent))
++
++        assertNotNull(store.state.findTab(tab.id))
++    }
++
++    @Test
++    fun `Concurrent store dispatches and onAppLaunched calls do not race`() {
++        val executor = Executors.newFixedThreadPool(2)
++        val failure = AtomicReference<Throwable?>()
++        val latch = CountDownLatch(2)
++        val tabs = (1..200).map { createTab("$url/$it", parent = parent) }
++
++        executor.submit {
++            try {
++                tabs.forEach { tab ->
++                    store.dispatch(TabListAction.AddTabAction(tab, select = true))
++                    store.dispatch(ContentAction.UpdateUrlAction(tab.id, "${tab.content.url}/redirect"))
++                }
++            } catch (t: Throwable) {
++                failure.compareAndSet(null, t)
++            } finally {
++                latch.countDown()
++            }
++        }
++        executor.submit {
++            try {
++                tabs.forEach { tab ->
++                    store.state.findTab(tab.id)?.let { current ->
++                        middleware.onAppLaunched(store, current, intent)
++                    }
++                }
++            } catch (t: Throwable) {
++                failure.compareAndSet(null, t)
++            } finally {
++                latch.countDown()
++            }
++        }
++
++        latch.await()
++        executor.shutdownNow()
++        assertNull(failure.get())
++    }
++}

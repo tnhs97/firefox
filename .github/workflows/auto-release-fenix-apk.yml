@@ -1,0 +1,225 @@
+name: Auto-Build Fenix Release APK
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/auto-release-fenix-apk.yml
+      - .github/patches/close-tab-after-app-launch.patch
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target Android architecture
+        type: choice
+        default: aarch64
+        options: [aarch64, arm, x86_64]
+      publish:
+        description: Publish the verified APK to GitHub Releases
+        type: boolean
+        default: false
+      force_build:
+        description: Rebuild an APK that is already published
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fenix-release-${{ inputs.target || 'aarch64' }}
+  cancel-in-progress: false
+
+env:
+  UPSTREAM_REPO: mozilla-firefox/firefox
+  TARGET_ARCH: ${{ inputs.target || 'aarch64' }}
+  SIGNER_SHA256: dce442863a17c05dc7bc6b8b2818c48521cd9a33d5b62d0c007751e7e5cebbc4
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    outputs:
+      revision: ${{ steps.plan.outputs.revision }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      apk: ${{ steps.plan.outputs.apk }}
+      abi: ${{ steps.plan.outputs.abi }}
+      task: ${{ steps.plan.outputs.task }}
+      build: ${{ steps.plan.outputs.build }}
+    steps:
+      - name: Resolve upstream release and matching GeckoView build
+        id: plan
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PUBLISH: ${{ inputs.publish || github.event_name == 'schedule' }}
+          FORCE_BUILD: ${{ inputs.force_build }}
+        run: |
+          set -euo pipefail
+          case "$TARGET_ARCH" in
+            aarch64) abi=arm64-v8a ;;
+            arm) abi=armeabi-v7a ;;
+            x86_64) abi=x86_64 ;;
+            *) exit 1 ;;
+          esac
+          revision=$(gh api "repos/$UPSTREAM_REPO/branches/release" --jq '.commit.sha')
+          [[ $revision =~ ^[a-f0-9]{40}$ ]]
+          version=$(curl --fail --silent --show-error --retry 3 \
+            "https://raw.githubusercontent.com/$UPSTREAM_REPO/$revision/browser/config/version_display.txt")
+          [[ $version =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          tag="fenix-v$version"
+          apk="fenix-$version-$abi-debug.apk"
+          printf '%s\n' "revision=$revision" "version=$version" "tag=$tag" "apk=$apk" "abi=$abi" >> "$GITHUB_OUTPUT"
+
+          if [[ "$PUBLISH" == true && "$FORCE_BUILD" != true ]] &&
+            gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json assets \
+              --jq '.assets[].name' | grep -Fx "$apk" >/dev/null; then
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          index="gecko.v2.mozilla-release.shippable.revision.$revision.mobile.android-$TARGET_ARCH-opt"
+          task=$(curl --fail --silent --show-error --retry 3 \
+            "https://firefox-ci-tc.services.mozilla.com/api/index/v1/task/$index" | jq -er '.taskId')
+          [[ $task =~ ^[A-Za-z0-9_-]+$ ]]
+          printf '%s\n' "task=$task" 'build=true' >> "$GITHUB_OUTPUT"
+
+  build:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      MOZ_GRADLE_MAX_HEAP: 4g
+      TARGET_ABI: ${{ needs.plan.outputs.abi }}
+      APK_NAME: ${{ needs.plan.outputs.apk }}
+      GECKO_TASK: ${{ needs.plan.outputs.task }}
+    steps:
+      - name: Free up runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Check out this workflow's patch
+        uses: actions/checkout@v4
+        with:
+          path: release-inputs
+          sparse-checkout: .github/patches
+          persist-credentials: false
+
+      - name: Check out the upstream Firefox release
+        uses: actions/checkout@v4
+        with:
+          repository: mozilla-firefox/firefox
+          ref: ${{ needs.plan.outputs.revision }}
+          path: firefox
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Apply the app-link patch
+        working-directory: firefox
+        run: |
+          git apply --check ../release-inputs/.github/patches/close-tab-after-app-launch.patch
+          git apply ../release-inputs/.github/patches/close-tab-after-app-launch.patch
+
+      - name: Restore the persistent signing key
+        env:
+          DEBUG_KEYSTORE_BASE64: ${{ secrets.DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          set -euo pipefail
+          : "${DEBUG_KEYSTORE_BASE64:?Set the DEBUG_KEYSTORE_BASE64 repository secret}"
+          umask 077
+          mkdir -p "$HOME/.android"
+          printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
+          test -s "$HOME/.android/debug.keystore"
+
+      - name: Configure the artifact build
+        working-directory: firefox
+        run: |
+          set -euo pipefail
+          cat > mozconfig <<EOF
+          ac_add_options --enable-project=mobile/android
+          ac_add_options --enable-artifact-builds
+          ac_add_options --disable-artifact-build-symbols
+          ac_add_options --target=$TARGET_ARCH-linux-android
+          mk_add_options MOZ_OBJDIR=./objdir-fenix
+          EOF
+          echo "ANDROID_AVD_PATH=$RUNNER_TEMP/fenix-unused-avd" >> "$GITHUB_ENV"
+          echo "MOZ_ARTIFACT_URL=https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/$GECKO_TASK/artifacts/public/build/target.maven.zip" >> "$GITHUB_ENV"
+
+      - name: Bootstrap Android build tools
+        working-directory: firefox
+        run: |
+          ./mach --no-interactive bootstrap --application-choice mobile_android_artifact_mode \
+            --no-system-changes --no-agentic-tools
+
+      - name: Build GeckoView and assemble the Firefox APK
+        working-directory: firefox
+        run: |
+          ./mach build
+          ./mach gradle :fenix:assembleDebug --console=plain --max-workers=3
+
+      - name: Run app-link handoff unit tests
+        working-directory: firefox
+        run: |
+          ./mach gradle :components:feature-app-links:testDebugUnitTest \
+            --tests 'mozilla.components.feature.app.links.*' --console=plain --max-workers=3
+          ./mach gradle :fenix:testDebugUnitTest \
+            --tests 'org.mozilla.fenix.browser.applinks.AppLinkHandoffMiddlewareTest' --console=plain --max-workers=3
+
+      - name: Verify the selected APK and signing certificate
+        working-directory: firefox
+        run: |
+          set -euo pipefail
+          apk="objdir-fenix/gradle/build/mobile/android/fenix/app/outputs/apk/debug/fenix-$TARGET_ABI-debug.apk"
+          test -s "$apk"
+          unzip -Z1 "$apk" | grep -Fx "lib/$TARGET_ABI/libxul.so" >/dev/null
+          sdk="$HOME/.mozbuild/android-sdk-linux"
+          apksigner=$(find "$sdk/build-tools" -name apksigner -type f | sort -V | tail -n 1)
+          java=$(find "$HOME/.mozbuild/jdk" -path '*/bin/java' -type f | sort -V | tail -n 1)
+          test -x "$apksigner" && test -x "$java"
+          fingerprint=$(PATH="$(dirname "$java"):$PATH" "$apksigner" verify --print-certs "$apk" |
+            awk '/Signer #1 certificate SHA-256 digest:/ { print $NF }')
+          [[ "$fingerprint" == "$SIGNER_SHA256" ]]
+          "$(dirname "$apksigner")/aapt2" dump badging "$apk" > "$RUNNER_TEMP/fenix-badging.txt"
+          grep -F "package: name='org.mozilla.fenix.debug'" "$RUNNER_TEMP/fenix-badging.txt"
+          install -Dm644 "$apk" "$RUNNER_TEMP/fenix-output/$APK_NAME"
+
+      - name: Upload the verified APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.APK_NAME }}
+          path: ${{ runner.temp }}/fenix-output/${{ env.APK_NAME }}
+          if-no-files-found: error
+          retention-days: 14
+
+      - name: Remove the runner's signing key
+        if: always()
+        run: rm -f "$HOME/.android/debug.keystore"
+
+  publish:
+    needs: [plan, build]
+    if: inputs.publish || github.event_name == 'schedule'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Download the verified APK
+        uses: actions/download-artifact@v4
+        with:
+          name: ${{ needs.plan.outputs.apk }}
+
+      - name: Publish the custom debug APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.plan.outputs.tag }}
+          VERSION: ${{ needs.plan.outputs.version }}
+          APK_NAME: ${{ needs.plan.outputs.apk }}
+          UPSTREAM_REVISION: ${{ needs.plan.outputs.revision }}
+        run: |
+          set -euo pipefail
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$APK_NAME" --clobber --repo "$GITHUB_REPOSITORY"
+          else
+            gh release create "$TAG" "$APK_NAME" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+              --title "Patched Firefox Android $VERSION (debug)" \
+              --notes "Built from Mozilla Firefox $UPSTREAM_REVISION with the app-link tab cleanup patch."
+          fi
