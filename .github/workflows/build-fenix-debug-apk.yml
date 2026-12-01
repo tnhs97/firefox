@@ -1,0 +1,107 @@
+name: Build Fenix Debug APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: Target Android ABI
+        type: choice
+        default: aarch64
+        options:
+          - aarch64
+          - x86_64
+          - arm
+          - i686
+  push:
+    branches:
+      - feature/close-tab-after-app-launch
+
+permissions:
+  contents: read
+
+concurrency:
+  group: fenix-debug-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+
+    env:
+      TARGET_ABI: ${{ inputs.target || 'aarch64' }}
+      MOZBUILD_STATE_PATH: ${{ github.workspace }}/.mozbuild
+      GRADLE_USER_HOME: ${{ github.workspace }}/.gradle
+
+    steps:
+      - name: Free up runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /opt/ghc /usr/local/share/boost /usr/local/lib/android /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Checkout repository (shallow)
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          lfs: false
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Cache mozbuild and Gradle
+        uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.MOZBUILD_STATE_PATH }}
+            ${{ env.GRADLE_USER_HOME }}/caches
+            ${{ env.GRADLE_USER_HOME }}/wrapper
+          key: fenix-artifact-${{ runner.os }}-${{ env.TARGET_ABI }}-${{ hashFiles('gradle/libs.versions.toml', 'mobile/android/fenix/build.gradle') }}
+          restore-keys: |
+            fenix-artifact-${{ runner.os }}-${{ env.TARGET_ABI }}-
+
+      - name: Create artifact mozconfig
+        run: |
+          cat <<EOF > mozconfig
+          ac_add_options --enable-project=mobile/android
+          ac_add_options --enable-artifact-builds
+          ac_add_options --target=${TARGET_ABI}
+          EOF
+
+      - name: Bootstrap Android artifact build environment
+        run: |
+          ./mach --no-interactive bootstrap \
+            --application-choice "GeckoView/Firefox for Android Artifact Mode" \
+            --no-system-changes
+
+      - name: Configure and build Fenix (artifact mode)
+        run: |
+          ./mach build
+
+      - name: Run app-link handoff unit tests
+        run: |
+          ./mach gradle \
+            :components:feature-app-links:testDebugUnitTest \
+            :fenix:app:testDebugUnitTest \
+            --tests "mozilla.components.feature.app.links.*" \
+            --tests "org.mozilla.fenix.browser.applinks.AppLinkHandoffMiddlewareTest"
+
+      - name: Assemble debug APK
+        run: |
+          ./mach gradle :fenix:app:assembleDebug
+
+      - name: Locate built APKs
+        run: |
+          find obj-* mobile/android/fenix -name "*-debug.apk" -type f -ls || true
+
+      - name: Upload debug APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: fenix-debug-apk-${{ env.TARGET_ABI }}
+          if-no-files-found: error
+          retention-days: 14
+          path: |
+            obj-*/gradle/build/mobile/android/fenix/app/outputs/apk/debug/*.apk
+            mobile/android/fenix/app/build/outputs/apk/debug/*.apk
