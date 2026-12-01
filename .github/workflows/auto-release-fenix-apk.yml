@@ -161,14 +161,6 @@ jobs:
           ./mach build
           ./mach gradle :fenix:assembleDebug --console=plain --max-workers=3
 
-      - name: Run app-link handoff unit tests
-        working-directory: firefox
-        run: |
-          ./mach gradle :components:feature-app-links:testDebugUnitTest \
-            --tests 'mozilla.components.feature.app.links.*' --console=plain --max-workers=3
-          ./mach gradle :fenix:testDebugUnitTest \
-            --tests 'org.mozilla.fenix.browser.applinks.AppLinkHandoffMiddlewareTest' --console=plain --max-workers=3
-
       - name: Verify the selected APK and signing certificate
         working-directory: firefox
         run: |
@@ -194,6 +186,29 @@ jobs:
           path: ${{ runner.temp }}/fenix-output/${{ env.APK_NAME }}
           if-no-files-found: error
           retention-days: 14
+
+      - name: Run app-link handoff unit tests
+        working-directory: firefox
+        run: |
+          set -euo pipefail
+          run_tests() {
+            local log="$RUNNER_TEMP/fenix-unit-tests.log"
+            local attempt
+            for attempt in 1 2 3; do
+              if ./mach gradle "$@" --console=plain --max-workers=3 2>&1 | tee "$log"; then
+                return 0
+              fi
+              if [[ "$attempt" == 3 ]] ||
+                ! grep -Eq 'Received status code (429|50[234]) from server' "$log"; then
+                return 1
+              fi
+              sleep "$((attempt * 45))"
+            done
+          }
+          run_tests :components:feature-app-links:testDebugUnitTest \
+            --tests 'mozilla.components.feature.app.links.*'
+          run_tests :fenix:testDebugUnitTest \
+            --tests 'org.mozilla.fenix.browser.applinks.AppLinkHandoffMiddlewareTest'
 
       - name: Remove the runner's signing key
         if: always()
