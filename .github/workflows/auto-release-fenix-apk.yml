@@ -135,13 +135,17 @@ jobs:
         working-directory: firefox
         run: |
           set -euo pipefail
+          target="$TARGET_ARCH-linux-android"
+          if [[ "$TARGET_ARCH" == arm ]]; then target=arm-linux-androideabi; fi
           cat > mozconfig <<EOF
           ac_add_options --enable-project=mobile/android
+          ac_add_options --enable-bootstrap
           ac_add_options --enable-artifact-builds
           ac_add_options --disable-artifact-build-symbols
-          ac_add_options --target=$TARGET_ARCH-linux-android
+          ac_add_options --target=$target
           mk_add_options MOZ_OBJDIR=./objdir-fenix
           EOF
+          echo "ANDROID_SDK_HOME=$HOME/.mozbuild/android-sdk-linux" >> "$GITHUB_ENV"
           echo "ANDROID_AVD_PATH=$RUNNER_TEMP/fenix-unused-avd" >> "$GITHUB_ENV"
           echo "MOZ_ARTIFACT_URL=https://firefox-ci-tc.services.mozilla.com/api/queue/v1/task/$GECKO_TASK/artifacts/public/build/target.maven.zip" >> "$GITHUB_ENV"
 
