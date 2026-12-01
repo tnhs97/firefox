@@ -1,11 +1,8 @@
 name: Auto-Build Fenix Release APK
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - .github/workflows/auto-release-fenix-apk.yml
-      - .github/patches/close-tab-after-app-launch.patch
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
       target:
@@ -218,6 +215,9 @@ jobs:
     needs: [plan, build]
     if: inputs.publish || github.event_name == 'schedule'
     runs-on: ubuntu-24.04
+    concurrency:
+      group: fenix-publish-${{ needs.plan.outputs.tag }}
+      cancel-in-progress: false
     permissions:
       contents: write
     steps:
