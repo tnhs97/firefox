@@ -84,13 +84,14 @@ jobs:
         run: |
           ./mach gradle \
             :components:feature-app-links:testDebugUnitTest \
-            :fenix:app:testDebugUnitTest \
-            --tests "mozilla.components.feature.app.links.*" \
+            --tests "mozilla.components.feature.app.links.*"
+          ./mach gradle \
+            :fenix:testDebugUnitTest \
             --tests "org.mozilla.fenix.browser.applinks.AppLinkHandoffMiddlewareTest"
 
       - name: Assemble debug APK
         run: |
-          ./mach gradle :fenix:app:assembleDebug
+          ./mach gradle :fenix:assembleDebug
 
       - name: Locate built APKs
         run: |
