@@ -187,8 +187,11 @@ jobs:
           java=$(find "$HOME/.mozbuild/jdk" -path '*/bin/java' -type f | sort -V | tail -n 1)
           test -x "$apksigner" && test -x "$java"
           fingerprint=$(PATH="$(dirname "$java"):$PATH" "$apksigner" verify --print-certs "$apk" |
-            awk '/Signer #1 certificate SHA-256 digest:/ { print $NF }')
-          [[ "$fingerprint" == "$SIGNER_SHA256" ]]
+            awk '/^(V[0-9.]+ Signer:|Signer #[0-9]+) certificate SHA-256 digest:/ { print $NF }' | sort -u)
+          if [[ "$fingerprint" != "$SIGNER_SHA256" ]]; then
+            echo "::error::APK signer SHA-256 was '${fingerprint:-unrecognized}', expected $SIGNER_SHA256"
+            exit 1
+          fi
           "$(dirname "$apksigner")/aapt2" dump badging "$apk" > "$RUNNER_TEMP/fenix-badging.txt"
           grep -F "package: name='org.mozilla.fenix.debug'" "$RUNNER_TEMP/fenix-badging.txt"
           install -Dm644 "$apk" "$RUNNER_TEMP/fenix-output/$APK_NAME"
