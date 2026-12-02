@@ -474,10 +474,10 @@ index b479c7a78..ccee958c0 100644
                  LastAccessMiddleware(),
 diff --git a/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/applinks/AppLinkHandoffMiddlewareTest.kt b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/applinks/AppLinkHandoffMiddlewareTest.kt
 new file mode 100644
-index 000000000..8261282d1
+index 000000000..01b0e85b7
 --- /dev/null
 +++ b/mobile/android/fenix/app/src/test/java/org/mozilla/fenix/browser/applinks/AppLinkHandoffMiddlewareTest.kt
-@@ -0,0 +1,309 @@
+@@ -0,0 +1,310 @@
 +/* This Source Code Form is subject to the terms of the Mozilla Public
 + * License, v. 2.0. If a copy of the MPL was not distributed with this
 + * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
@@ -543,7 +543,7 @@ index 000000000..8261282d1
 +        store.dispatch(
 +            ContentAction.UpdateLoadRequestAction(
 +                tab.id,
-+                LoadRequestState(url = url, triggeredByRedirect = false, triggeredByWebContent = true),
++                LoadRequestState(url = url, triggeredByRedirect = false, triggeredByUser = true),
 +            )
 +        )
 +        store.dispatch(ContentAction.UpdateUrlAction(tab.id, url))
@@ -564,7 +564,7 @@ index 000000000..8261282d1
 +        store.dispatch(
 +            ContentAction.UpdateLoadRequestAction(
 +                tab.id,
-+                LoadRequestState(url = url, triggeredByRedirect = true, triggeredByWebContent = false),
++                LoadRequestState(url = url, triggeredByRedirect = true, triggeredByUser = false),
 +            )
 +        )
 +        store.dispatch(ContentAction.UpdateUrlAction(tab.id, url))
@@ -692,7 +692,8 @@ index 000000000..8261282d1
 +    fun `Navigating to a new URL after an app intent was observed permanently disqualifies the tab`() {
 +        val tab = createTab(url, parent = parent)
 +        store.dispatch(TabListAction.AddTabAction(tab, select = true))
-+        store.dispatch(ContentAction.UpdateAppIntentAction(tab.id, AppIntentState(url, intent)))
++        val appIntent = AppIntentState(url = url, appIntent = intent, fallbackUrl = null, appName = null, sourceUrl = null)
++        store.dispatch(ContentAction.UpdateAppIntentAction(tab.id, appIntent))
 +        store.dispatch(ContentAction.UpdateUrlAction(tab.id, "https://mozilla.org"))
 +        val navigatedTab = requireNotNull(store.state.findTab(tab.id))
 +
