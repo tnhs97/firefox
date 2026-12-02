@@ -127,6 +127,12 @@ jobs:
           mkdir -p "$HOME/.android"
           printf '%s' "$DEBUG_KEYSTORE_BASE64" | base64 --decode > "$HOME/.android/debug.keystore"
           test -s "$HOME/.android/debug.keystore"
+          digest=$(keytool -exportcert -keystore "$HOME/.android/debug.keystore" \
+            -alias androiddebugkey -storepass android | sha256sum | cut -d' ' -f1)
+          if [[ "$digest" != "$SIGNER_SHA256" ]]; then
+            echo "::error::Repository keystore certificate SHA-256 is $digest, expected $SIGNER_SHA256"
+            exit 1
+          fi
 
       - name: Configure the artifact build
         working-directory: firefox
@@ -156,13 +162,24 @@ jobs:
         working-directory: firefox
         run: |
           ./mach build
-          ./mach gradle :fenix:assembleDebug --console=plain --max-workers=3
+          ./mach gradle :fenix:assembleDebug --console=plain --max-workers=3 \
+            "-Pandroid.injected.signing.store.file=$HOME/.android/debug.keystore" \
+            -Pandroid.injected.signing.store.password=android \
+            -Pandroid.injected.signing.key.alias=androiddebugkey \
+            -Pandroid.injected.signing.key.password=android
 
       - name: Verify the selected APK and signing certificate
         working-directory: firefox
         run: |
-          set -euo pipefail
-          apk="objdir-fenix/gradle/build/mobile/android/fenix/app/outputs/apk/debug/fenix-$TARGET_ABI-debug.apk"
+          set -euxo pipefail
+          mapfile -t candidates < <(find objdir-fenix/gradle/build -type f \
+            -path "*/outputs/apk/debug/fenix-$TARGET_ABI-debug.apk")
+          if [[ ${#candidates[@]} != 1 ]]; then
+            echo "::error::Expected one Fenix debug APK for $TARGET_ABI, found ${#candidates[@]}"
+            find objdir-fenix/gradle/build -type f -path '*/outputs/apk/*/*.apk'
+            exit 1
+          fi
+          apk=${candidates[0]}
           test -s "$apk"
           unzip -Z1 "$apk" | grep -Fx "lib/$TARGET_ABI/libxul.so" >/dev/null
           sdk="$HOME/.mozbuild/android-sdk-linux"
