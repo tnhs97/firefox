@@ -57,7 +57,7 @@ jobs:
             x86_64) abi=x86_64 ;;
             *) exit 1 ;;
           esac
-          revision=$(gh api "repos/$UPSTREAM_REPO/branches/release" --jq '.commit.sha')
+          revision=33d569888c777e03a147c8318550602589eca55d
           [[ $revision =~ ^[a-f0-9]{40}$ ]]
           version=$(curl --fail --silent --show-error --retry 3 \
             "https://raw.githubusercontent.com/$UPSTREAM_REPO/$revision/browser/config/version_display.txt")
