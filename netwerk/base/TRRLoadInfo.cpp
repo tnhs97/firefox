@@ -142,16 +142,6 @@ TRRLoadInfo::GetSecurityMode(uint32_t* aFlags) {
 }
 
 NS_IMETHODIMP
-TRRLoadInfo::GetIsInThirdPartyContext(bool* aIsInThirdPartyContext) {
-  return NS_ERROR_NOT_IMPLEMENTED;
-}
-
-NS_IMETHODIMP
-TRRLoadInfo::SetIsInThirdPartyContext(bool aIsInThirdPartyContext) {
-  return NS_ERROR_NOT_IMPLEMENTED;
-}
-
-NS_IMETHODIMP
 TRRLoadInfo::GetIsThirdPartyContextToTopWindow(
     bool* aIsThirdPartyContextToTopWindow) {
   return NS_ERROR_NOT_IMPLEMENTED;
@@ -570,6 +560,14 @@ NS_IMETHODIMP
 TRRLoadInfo::GetFetchDestination(nsACString& aDestination) {
   return NS_ERROR_NOT_IMPLEMENTED;
 }
+
+const Encoding* TRRLoadInfo::GetReloadEncodingAndSource(int32_t* aSource) {
+  *aSource = 0;
+  return nullptr;
+}
+
+void TRRLoadInfo::SetReloadEncodingAndSource(const Encoding* aEncoding,
+                                             int32_t aSource) {}
 
 }  // namespace net
 }  // namespace mozilla

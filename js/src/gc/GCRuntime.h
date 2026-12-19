@@ -408,7 +408,10 @@ class GCRuntime {
   }
 
 #ifdef JS_GC_ZEAL
-  const uint32_t* addressOfZealModeBits() { return &zealModeBits.refNoCheck(); }
+  const uint32_t* addressOfZealModeBits() {
+    static_assert(sizeof(zealModeBits) == sizeof(uint32_t));
+    return reinterpret_cast<const uint32_t*>(&zealModeBits);
+  }
   void getZealBits(uint32_t* zealBits, uint32_t* frequency,
                    uint32_t* nextScheduled);
   void setZeal(uint8_t zeal, uint32_t frequency);
@@ -464,6 +467,7 @@ class GCRuntime {
   bool isWaitingOnBackgroundTask() const;
   bool pauseBackgroundMarking();
   void resumeBackgroundMarking();
+  bool isAnyZoneMarking() const { return markingZoneCount; }
 
   void lockGC() { lock.lock(); }
   void unlockGC() { lock.unlock(); }
@@ -485,6 +489,8 @@ class GCRuntime {
   void setIncrementalGCEnabled(bool enabled);
   void setNurseryEnabled(bool enabled);
 
+  void maybeEnableNursery();
+
   bool isIncrementalGCEnabled() const { return incrementalGCEnabled; }
   bool isPerZoneGCEnabled() const { return perZoneGCEnabled; }
   bool isCompactingGCEnabled() const;
@@ -494,11 +500,22 @@ class GCRuntime {
     return state() != State::NotActive && !isVerifyPreBarriersEnabled();
   }
 
+  // Return whether concurrent marking is supported and configured to be
+  // enabled.
   bool isConcurrentMarkingEnabled() const {
 #ifndef JS_GC_CONCURRENT_MARKING
     return false;
 #else
     return concurrentMarkingEnabled;
+#endif
+  }
+
+  // Return whether concurrent marking may be used by the current GC.
+  bool isConcurrentMarkingInUse() const {
+#ifndef JS_GC_CONCURRENT_MARKING
+    return false;
+#else
+    return useConcurrentMarking;
 #endif
   }
 
@@ -978,6 +995,7 @@ class GCRuntime {
   void rebuildDelayedMarkingList();
   void appendToDelayedMarkingList(gc::Arena** listTail, gc::Arena* arena);
   void resetDelayedMarking();
+  void resetMarkingWork();
   template <typename F>
   void forEachDelayedMarkingArena(F&& f);
 
@@ -1015,6 +1033,9 @@ class GCRuntime {
   IncrementalProgress endMarkingSweepGroup(JS::GCContext* gcx,
                                            JS::SliceBudget& budget);
   void markIncomingGrayCrossCompartmentPointers();
+#ifdef JS_GC_CONCURRENT_MARKING
+  void shrinkSlotsDeferredWhileMarking(Zone* zone);
+#endif
   IncrementalProgress beginSweepingSweepGroup(JS::GCContext* gcx,
                                               JS::SliceBudget& budget);
   void initBackgroundSweep(Zone* zone, JS::GCContext* gcx,
@@ -1331,6 +1352,9 @@ class GCRuntime {
   // thread.
   MainThreadData<bool> useBackgroundThreads;
 
+  // Count of zones which are currently being marked.
+  MainThreadData<size_t> markingZoneCount;
+
   MainThreadData<size_t> markSliceCount;
 
   /* Whether we successfully added all edges to the implicit edges table. */
@@ -1578,7 +1602,7 @@ class GCRuntime {
    */
   static_assert(size_t(ZealMode::Count) <= 32,
                 "Too many zeal modes to store in a uint32_t");
-  MainThreadData<uint32_t> zealModeBits;
+  mozilla::Atomic<uint32_t, mozilla::Relaxed> zealModeBits;
   MainThreadData<int> zealFrequency;
   MainThreadData<int> nextScheduled;
   MainThreadData<bool> deterministicOnly;

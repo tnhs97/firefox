@@ -180,15 +180,8 @@ cp "$THIS_DIR/Sources/MozillaRustComponentsWrapper/Viaduct/RustViaductFFI.h" "$C
 
 # Next, generate files with uniffi-bindgen (forward --generate-swift-sources if present)
 # You generally want to generate the swift sources if you want to see/test the generated uniffi code
-if (( ${#GENERATE_ARGS[@]:-0} )); then
-  # we have at least one flag in the array
-  "$THIS_DIR/generate-files.sh" "${GENERATE_ARGS[@]}" \
-    "$UNIFFI_BINDGEN_LIBRARY" "$COMMON"
-else
-  # no extra flags
-  "$THIS_DIR/generate-files.sh" \
-    "$UNIFFI_BINDGEN_LIBRARY" "$COMMON"
-fi
+"$THIS_DIR/generate-files.sh" ${GENERATE_ARGS[@]+"${GENERATE_ARGS[@]}"} \
+  "$UNIFFI_BINDGEN_LIBRARY" "$COMMON"
 
 # Flesh out the framework for each architecture based on the common files.
 # It's a little fiddly, because we apparently need to put all the simulator targets
@@ -198,12 +191,12 @@ fi
 
 # iOS hardware
 mkdir -p "$XCFRAMEWORK_ROOT/ios-arm64"
-cp -r "$COMMON" "$XCFRAMEWORK_ROOT/ios-arm64/$FRAMEWORK_NAME.framework"
+cp -R "$COMMON" "$XCFRAMEWORK_ROOT/ios-arm64/$FRAMEWORK_NAME.framework"
 cp "$TARGET_DIR/aarch64-apple-ios/$BUILD_PROFILE/$LIB_NAME" "$XCFRAMEWORK_ROOT/ios-arm64/$FRAMEWORK_NAME.framework/$FRAMEWORK_NAME"
 
 # iOS simulator, with both platforms as a fat binary for mysterious reasons
 mkdir -p "$XCFRAMEWORK_ROOT/ios-arm64_x86_64-simulator"
-cp -r "$COMMON" "$XCFRAMEWORK_ROOT/ios-arm64_x86_64-simulator/$FRAMEWORK_NAME.framework"
+cp -R "$COMMON" "$XCFRAMEWORK_ROOT/ios-arm64_x86_64-simulator/$FRAMEWORK_NAME.framework"
 lipo -create \
   -output "$XCFRAMEWORK_ROOT/ios-arm64_x86_64-simulator/$FRAMEWORK_NAME.framework/$FRAMEWORK_NAME" \
   "$TARGET_DIR/aarch64-apple-ios-sim/$BUILD_PROFILE/$LIB_NAME" \

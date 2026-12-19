@@ -9,7 +9,6 @@
 #include "GreekCasing.h"
 #include "TextDrawTarget.h"
 #include "ThebesRLBox.h"
-#include "cairo.h"
 #include "gfx2DGlue.h"
 #include "gfxContext.h"
 #include "gfxFontMissingGlyphs.h"
@@ -49,7 +48,6 @@
 #include "nsUGenCategory.h"
 #include "nsUnicodeProperties.h"
 #ifdef XP_WIN
-#  include "cairo-win32.h"
 #  include "gfxWindowsPlatform.h"
 #endif
 
@@ -1183,7 +1181,7 @@ void gfxFont::InitMetrics() {
   FinishInitFontMetrics();
 }
 
-// Work out whether cairo will snap inter-glyph spacing to pixels.
+// Work out whether we should snap inter-glyph spacing to pixels.
 //
 // Layout does not align text to pixel boundaries, so, with font drawing
 // backends that snap glyph positions to pixels, it is important that
@@ -1201,29 +1199,7 @@ gfxFont::RoundingFlags gfxFont::GetRoundOffsetsToPixels(
     return RoundingFlags(0);
   }
 
-  cairo_t* cr = static_cast<cairo_t*>(
-      aDrawTarget->GetNativeSurface(NativeSurfaceType::CAIRO_CONTEXT));
-  if (cr) {
-    cairo_surface_t* target = cairo_get_target(cr);
-
-    // Check whether the cairo surface's font options hint metrics.
-    cairo_font_options_t* fontOptions = cairo_font_options_create();
-    cairo_surface_get_font_options(target, fontOptions);
-    cairo_hint_metrics_t hintMetrics =
-        cairo_font_options_get_hint_metrics(fontOptions);
-    cairo_font_options_destroy(fontOptions);
-
-    switch (hintMetrics) {
-      case CAIRO_HINT_METRICS_OFF:
-        return RoundingFlags(0);
-      case CAIRO_HINT_METRICS_ON:
-        return RoundingFlags::kRoundX | RoundingFlags::kRoundY;
-      default:
-        break;
-    }
-  }
-
-  if (ShouldRoundXOffset(cr)) {
+  if (ShouldRoundXOffset()) {
     return RoundingFlags::kRoundX | RoundingFlags::kRoundY;
   } else {
     return RoundingFlags::kRoundY;
@@ -2569,7 +2545,9 @@ void gfxFont::Draw(const gfxTextRun* aTextRun, uint32_t aStart, uint32_t aEnd,
 
   if (fontParams.haveColorGlyphs && !UseNativeColrFontSupport()) {
     DeviceColor ctxColor;
-    fontParams.currentColor = aRunParams.context->GetDeviceColor(ctxColor)
+    fontParams.currentColor = aRunParams.foregroundColor
+                                  ? *aRunParams.foregroundColor
+                              : aRunParams.context->GetDeviceColor(ctxColor)
                                   ? sRGBColor::FromABGR(ctxColor.ToABGR())
                                   : sRGBColor::OpaqueBlack();
     fontParams.palette = GetFontEntry()->GetPalette(aRunParams.fontPalette,
@@ -2945,9 +2923,16 @@ bool gfxFont::RenderColorGlyph(DrawTarget* aDrawTarget, gfxContext* aContext,
 
     Rect bounds;
     if (paintGraph) {
-      bounds = COLRFonts::GetColorGlyphBounds(
-          colr, hbShaper->GetHBFont(), aGlyphId, aDrawTarget,
-          aFontParams.scaledFont, mFUnitsConvFactor);
+      bounds = COLRFonts::GetColorGlyphBounds(colr, hbShaper->GetHBFont(),
+                                              aGlyphId, aFontParams.scaledFont,
+                                              mFUnitsConvFactor);
+      // These are unhinted outline bounds, not raster bounds. Allow a pixel
+      // for hinting and rounding of synthesized outlines (as in
+      // DrawTargetSkia::GetGlyphLocalBounds). At the 2x cache scale this leaves
+      // two device pixels of padding, without changing layout metrics.
+      if (!bounds.IsEmpty()) {
+        bounds.Inflate(1);
+      }
     } else {
       bounds = GetFontEntry()->GetFontExtents(mFUnitsConvFactor);
     }
@@ -3023,15 +3008,11 @@ bool gfxFont::RenderColorGlyph(DrawTarget* aDrawTarget, gfxContext* aContext,
         mFUnitsConvFactor);
   }
 
-  if (layers) {
-    auto face(GetFontEntry()->GetHBFace());
-    return COLRFonts::PaintGlyphLayers(
-        colr, face, layers, aDrawTarget, aTextDrawer, aFontParams.scaledFont,
-        aFontParams.drawOptions, aPoint, aFontParams.currentColor,
-        aFontParams.palette->Colors());
-  }
-
-  return false;
+  auto face(GetFontEntry()->GetHBFace());
+  return COLRFonts::PaintGlyphLayers(
+      colr, face, layers, aDrawTarget, aTextDrawer, aFontParams.scaledFont,
+      aFontParams.drawOptions, aPoint, aFontParams.currentColor,
+      aFontParams.palette->Colors());
 }
 
 void gfxFont::ColorGlyphCache::SetPalette(FontPalette* aPalette) {

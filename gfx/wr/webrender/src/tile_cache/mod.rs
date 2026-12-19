@@ -21,7 +21,7 @@ use crate::composite::{ExternalSurfaceDependency, NativeSurfaceId, NativeTileId}
 use crate::composite::{CompositorClipIndex, CompositorTransformIndex};
 use crate::composite::{CompositeTileDescriptor, CompositeTile};
 use crate::gpu_types::ZBufferId;
-use crate::internal_types::{FastHashMap, FastHashSet, FrameId, Filter};
+use crate::internal_types::{FastHashMap, FastHashSet, Filter};
 use crate::invalidation::{InvalidationReason, DirtyRegion, PrimitiveCompareResult};
 use crate::invalidation::cached_surface::{CachedSurface, TileUpdateDirtyContext, TileUpdateDirtyState, PrimitiveDependencyInfo};
 use crate::invalidation::vert_buffer::{CornersCache, VertRange};
@@ -271,10 +271,6 @@ pub struct Tile {
     pub tile_offset: TileOffset,
     /// The current device space rect of this tile.
     pub device_tile_rect: DeviceRect,
-    /// The device space dirty rect for this tile.
-    /// TODO(gw): We have multiple dirty rects available due to the quadtree above. In future,
-    ///           expose these as multiple dirty rects, which will help in some cases.
-    pub device_dirty_rect: DeviceRect,
     /// Device space rect that contains valid pixels region of this tile.
     pub device_valid_rect: DeviceRect,
     /// Handle to the backing surface for this tile.
@@ -307,7 +303,6 @@ impl Tile {
             tile_offset,
             device_tile_rect: DeviceRect::zero(),
             device_valid_rect: DeviceRect::zero(),
-            device_dirty_rect: DeviceRect::zero(),
             surface: None,
             is_visible: false,
             is_occluded: false,
@@ -434,7 +429,6 @@ impl Tile {
         self.cached_surface.pre_update(
             ctx.background_color,
             self.cached_surface.local_rect,
-            ctx.frame_id,
             self.is_visible,
         );
     }
@@ -891,8 +885,6 @@ pub struct TileCacheInstance {
     tile_size_override: Option<DeviceIntSize>,
     /// A cache of compositor surfaces that are retained between frames
     pub external_native_surface_cache: FastHashMap<ExternalNativeSurfaceKey, ExternalNativeSurface>,
-    /// Current frame ID of this tile cache instance. Used for book-keeping / garbage collecting
-    frame_id: FrameId,
     /// Registered transform in CompositeState for this picture cache
     pub transform_index: CompositorTransformIndex,
     /// Current transform mapping local picture space to compositor surface raster space
@@ -1029,7 +1021,6 @@ impl TileCacheInstance {
             compare_cache: FastHashMap::default(),
             tile_size_override: None,
             external_native_surface_cache: FastHashMap::default(),
-            frame_id: FrameId::INVALID,
             transform_index: CompositorTransformIndex::INVALID,
             raster_to_device: ScaleOffset::identity(),
             local_to_raster: ScaleOffset::identity(),
@@ -1527,10 +1518,6 @@ impl TileCacheInstance {
             }
         }
 
-        // Advance the current frame ID counter for this picture cache (must be done
-        // after any retained prev state is taken above).
-        self.frame_id.advance();
-
         // At the start of the frame, step through each current compositor surface
         // and mark it as unused. Later, this is used to free old compositor surfaces.
         // TODO(gw): In future, we might make this more sophisticated - for example,
@@ -1733,7 +1720,6 @@ impl TileCacheInstance {
             background_color: self.background_color,
             global_screen_device_rect: frame_context.global_screen_device_rect,
             tile_size: self.tile_size,
-            frame_id: self.frame_id,
             local_to_raster: self.local_to_raster,
         };
 
@@ -2736,7 +2722,12 @@ impl TileCacheInstance {
                         stability.stable_frames >= YUV_SURFACE_STABLE_FRAMES
                     };
 
-                    if !allow_promotion {
+                    let has_snapshot_plane = prim_data.kind.yuv_key.iter()
+                        .any(|&key| resource_cache.is_snapshot_image(key));
+
+                    if has_snapshot_plane {
+                        promotion_result = Err(YuvImageSnapshotPlane);
+                    } else if !allow_promotion {
                         promotion_result = Err(YuvImageNotStable);
                     } else {
                         // Prefer an overlay when its clipping, transform, and stacking
@@ -2914,7 +2905,7 @@ impl TileCacheInstance {
                 if !pic_coverage_rect.is_empty() {
                     // Mark that we need the backdrop-filter chain this render depends on so
                     // that we don't skip it during the prepare pass
-                    scratch.frame.required_backdrop_chains.insert(pic_index);
+                    scratch.frame.require_backdrop_chain(pic_index);
 
                     // A backdrop drawn by its own primitives depends on everything
                     // in the region its filters sample, not just what's under the
@@ -3102,7 +3093,8 @@ impl TileCacheInstance {
                 | ClipItemKind::RoundedRectangle { .. }
                 | ClipItemKind::Border { .. }
                 | ClipItemKind::Image { .. }
-                | ClipItemKind::Path { .. } => Some(clip_instance.clip_rect),
+                | ClipItemKind::Path { .. }
+                | ClipItemKind::Stroke { .. } => Some(clip_instance.clip_rect),
             };
             let clip_scratch = match clip_local_rect {
                 Some(rect) => self.corners_cache.compute_to_scratch(
@@ -3628,6 +3620,7 @@ impl SubSlice {
 enum SurfacePromotionFailure {
     ImageWaitingOnYuvImage,
     YuvImageNotStable,
+    YuvImageSnapshotPlane,
     NotPremultipliedAlpha,
     OverlaySurfaceLimit,
     OverlayNeedsMask,
@@ -3650,6 +3643,7 @@ impl Display for SurfacePromotionFailure {
             match *self {
                 SurfacePromotionFailure::ImageWaitingOnYuvImage => "Image prim waiting for all YuvImage prims to be considered for promotion",
                 SurfacePromotionFailure::YuvImageNotStable => "YuvImage has not remained spatially stable long enough for surface promotion",
+                SurfacePromotionFailure::YuvImageSnapshotPlane => "YuvImage has a snapshot plane",
                 SurfacePromotionFailure::NotPremultipliedAlpha => "does not use premultiplied alpha",
                 SurfacePromotionFailure::OverlaySurfaceLimit => "hit the overlay surface limit",
                 SurfacePromotionFailure::OverlayNeedsMask => "overlay not allowed for prim with mask",
@@ -3680,9 +3674,6 @@ struct TilePreUpdateContext {
 
     /// Current size of tiles in picture units.
     tile_size: PictureSize,
-
-    /// The current frame id for this picture cache
-    frame_id: FrameId,
 
     /// Maps picture-space coords to raster space, for caching per-tile raster rects.
     local_to_raster: ScaleOffset,
@@ -3785,12 +3776,18 @@ pub fn update_cross_slice_backdrops(
         pic_to_root.push(get_relative_scale_offset(tile_cache.spatial_node_index, root, spatial_tree));
     }
 
-    for index in 0 .. captures.len() {
-        let capture_index = BackdropCaptureIndex(index as u32);
+    // A capture in a slice that is drawn for a capture in a slice above is
+    // drawn with it, so the slices above go first.
+    let capture_count = captures.len();
+    let order = (0 .. slice_ids.len()).rev().flat_map(|top| {
+        (0 .. capture_count).map(move |index| (top, BackdropCaptureIndex(index as u32)))
+    });
+
+    for (top, capture_index) in order {
         let capture = &captures[capture_index];
-        let Some(top) = capture.root_slice.and_then(|id| slice_ids.iter().position(|s| *s == id)) else {
+        if capture.root_slice != Some(slice_ids[top]) {
             continue;
-        };
+        }
         // A chain that isn't drawn, such as one under an invisible picture,
         // samples nothing.
         if !required_backdrop_chains.contains(&capture.chain_pic_index) {
@@ -3866,9 +3863,13 @@ pub fn update_cross_slice_backdrops(
 
         // The backdrop is only drawn with tiles that are, which leaves out any
         // that are dirty but outside the slice's clip or valid rect, culled or
-        // occluded, or drawn as a color. The parts of the slices below drawn
-        // for it are only used by those tiles.
-        let drawn = top_cache.sub_slices.iter().any(|sub_slice| {
+        // occluded, or drawn as a color, and with the parts of the slice drawn
+        // for a capture in a slice above. The parts of the slices below drawn
+        // for it are only used by those.
+        let drawn_for_above = top_cache.backdrop_samples.iter().any(|sample| {
+            sample.source.as_ref().is_some_and(|source| source.rect.intersects(&visible_region))
+        });
+        let drawn = drawn_for_above || top_cache.sub_slices.iter().any(|sub_slice| {
             sub_slice.tiles.values().any(|tile| {
                 tile.is_visible &&
                     !tile.cached_surface.is_valid &&

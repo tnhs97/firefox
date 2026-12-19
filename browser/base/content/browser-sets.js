@@ -12,6 +12,7 @@ document.addEventListener(
         "moz-src:///browser/components/aiwindow/ui/modules/AIWindowUI.sys.mjs",
       ContainerCreationPanel:
         "chrome://browser/content/usercontext/ContainerCreationPanel.mjs",
+      GfxUtils: "moz-src:///browser/modules/GfxUtils.sys.mjs",
       Referrals: "moz-src:///browser/components/referrals/Referrals.sys.mjs",
       WindowLock: "moz-src:///browser/modules/WindowLock.sys.mjs",
     });
@@ -82,6 +83,9 @@ document.addEventListener(
             break;
           case "cmd_closeWindow":
             BrowserCommands.tryToCloseWindow(event);
+            break;
+          case "cmd_closeAllWindows":
+            BrowserCommands.closeAllWindows();
             break;
           case "cmd_returnToOpener":
             BrowserCommands.returnToOpenerFromPiP(event);
@@ -219,6 +223,9 @@ document.addEventListener(
               gBrowser.selectedBrowser.contentTitle
             );
             break;
+          case "Browser:UnloadTab":
+            BrowserCommands.unloadTab();
+            break;
           case "Browser:NextTab":
             gBrowser.tabContainer.advanceSelectedTab(
               1,
@@ -242,15 +249,21 @@ document.addEventListener(
           case "Browser:SeparateTabSplitView":
             BrowserCommands.separateTabSplitView();
             break;
+          case "Browser:ReverseTabsSplitView":
+            BrowserCommands.reverseTabsSplitView();
+            break;
+          case "Browser:CloseTabsSplitView":
+            BrowserCommands.closeTabsSplitView();
+            break;
           case "cmd_fullZoomReduce":
-            FullZoom.reduce();
+            FullZoom.reduce(gBrowser.selectedBrowser);
             break;
           case "cmd_fullZoomEnlarge":
-            FullZoom.enlarge();
+            FullZoom.enlarge(gBrowser.selectedBrowser);
             break;
           case "cmd_fullZoomReset":
-            FullZoom.reset();
-            FullZoom.resetScalingZoom();
+            FullZoom.reset(gBrowser.selectedBrowser);
+            FullZoom.resetScalingZoom(gBrowser.selectedBrowser);
             break;
           case "cmd_fullZoomToggle":
             ZoomManager.toggleZoom();
@@ -354,13 +367,13 @@ document.addEventListener(
             PlacesCommandHook.searchHistory();
             break;
           case "wrCaptureCmd":
-            gGfxUtils.webrenderCapture();
+            lazy.GfxUtils.forWindow(window).webrenderCapture();
             break;
           case "wrToggleCaptureSequenceCmd":
-            gGfxUtils.toggleWebrenderCaptureSequence();
+            lazy.GfxUtils.forWindow(window).toggleWebrenderCaptureSequence();
             break;
           case "windowRecordingCmd":
-            gGfxUtils.toggleWindowRecording();
+            lazy.GfxUtils.forWindow(window).toggleWindowRecording();
             break;
           case "zoomWindow":
             zoomWindow();

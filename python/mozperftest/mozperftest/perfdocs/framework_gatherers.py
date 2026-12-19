@@ -2,7 +2,6 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 import json
-import os
 import pathlib
 import re
 
@@ -12,7 +11,7 @@ from manifestparser import TestManifest
 from mozperftest.perfdocs.doc_helpers import TableBuilder
 from mozperftest.perfdocs.hardware import HardwareDocs
 from mozperftest.perfdocs.logger import PerfDocLogger
-from mozperftest.perfdocs.utils import read_yaml
+from mozperftest.perfdocs.utils import find_files, read_yaml
 from mozperftest.script import ScriptInfo
 
 logger = PerfDocLogger()
@@ -214,6 +213,52 @@ class FrameworkGatherer:
         command_to_run_locally += "  ```\n\n"
         return command_to_run_locally
 
+    def build_task_tables(self, title, include_platform=None):
+        """
+        Builds the tables listing the CI tasks of a test, one table per platform.
+
+        :param str title: The name of the test.
+        :param include_platform: Optional callable taking a platform and
+            returning whether its table should be added.
+        :return str: The task tables, or an empty string if no CI task
+            runs the test.
+        """
+        if not self._task_list.get(title, []):
+            return ""
+
+        result = "* **Test Task**:\n\n"
+        for platform in sorted(self._task_list[title]):
+            if include_platform and not include_platform(platform):
+                continue
+            self._task_list[title][platform].sort(key=lambda x: x["test_name"])
+
+            table = TableBuilder(
+                title=self.get_platform_title(
+                    platform, self._task_list[title][platform]
+                ),
+                widths=[30] + [15 for x in BRANCHES],
+                header_rows=1,
+                headers=[["Test Name"] + BRANCHES],
+                indent=0,
+            )
+
+            for task in self._task_list[title][platform]:
+                values = [task["test_name"]]
+                values += [
+                    (
+                        "\u2705"
+                        if match_run_on_projects(
+                            {"project": x}, task["run_on_projects"]
+                        )
+                        else "\u274c"
+                    )
+                    for x in BRANCHES
+                ]
+                table.add_row(values)
+            result += f"{table.finish_table()}\n"
+
+        return result
+
 
 class RaptorGatherer(FrameworkGatherer):
     """
@@ -244,7 +289,7 @@ class RaptorGatherer(FrameworkGatherer):
         # Parse the tests into the expected dictionary
         for test in test_list:
             # Get the top-level suite
-            s = os.path.basename(test["here"])
+            s = pathlib.Path(test["here"]).name
             if s not in self._suite_list:
                 self._suite_list[s] = []
 
@@ -260,10 +305,14 @@ class RaptorGatherer(FrameworkGatherer):
         for task in self._taskgraph.keys():
             if type(self._taskgraph[task]) is dict:
                 task_def = self._taskgraph[task]["task"]
-                run_on_projects = self._taskgraph[task]["attributes"]["run_on_projects"]
+                attributes = self._taskgraph[task]["attributes"]
             else:
                 task_def = self._taskgraph[task].task
-                run_on_projects = self._taskgraph[task].attributes["run_on_projects"]
+                attributes = self._taskgraph[task].attributes
+            # AB tasks run the tests of the tasks they derive from.
+            if attributes.get("ab_task"):
+                continue
+            run_on_projects = attributes["run_on_projects"]
             command = task_def["payload"].get("command", [])
 
             test_match = re.search(r"[\s']--test[\s=](.+?)[\s']", str(command))
@@ -284,10 +333,10 @@ class RaptorGatherer(FrameworkGatherer):
 
     def _get_subtests_from_ini(self, manifest_path, suite_name):
         """
-        Returns a list of (sub)tests from an ini file containing the test definitions.
+        Returns the (sub)tests from a manifest file containing the test definitions.
 
-        :param str manifest_path: path to the ini file
-        :return list: the list of the tests
+        :param str manifest_path: path to the manifest file
+        :return dict: the descriptions of the tests, keyed by test name
         """
         desc_exclusion = ["here", "manifest_relpath", "path", "relpath"]
         test_manifest = TestManifest(
@@ -454,39 +503,15 @@ class RaptorGatherer(FrameworkGatherer):
                         description[key] = description[key].replace("\n", " ")
                     result += f"* **{sub_title}**: {description[key]}\n"
 
-            if self._task_list.get(title, []):
-                result += "* **Test Task**:\n\n"
-                for platform in sorted(self._task_list[title]):
-                    if (suite_name == "mobile" and "android" not in platform) or (
-                        suite_name == "desktop" and "android" in platform
-                    ):
-                        continue
-                    self._task_list[title][platform].sort(key=lambda x: x["test_name"])
-
-                    table = TableBuilder(
-                        title=self.get_platform_title(
-                            platform, self._task_list[title][platform]
-                        ),
-                        widths=[30] + [15 for x in BRANCHES],
-                        header_rows=1,
-                        headers=[["Test Name"] + BRANCHES],
-                        indent=0,
+            result += self.build_task_tables(
+                title,
+                include_platform=lambda platform: (
+                    not (
+                        (suite_name == "mobile" and "android" not in platform)
+                        or (suite_name == "desktop" and "android" in platform)
                     )
-
-                    for task in self._task_list[title][platform]:
-                        values = [task["test_name"]]
-                        values += [
-                            (
-                                "\u2705"
-                                if match_run_on_projects(
-                                    {"project": x}, task["run_on_projects"]
-                                )
-                                else "\u274c"
-                            )
-                            for x in BRANCHES
-                        ]
-                        table.add_row(values)
-                    result += f"{table.finish_table()}\n"
+                ),
+            )
 
         result += "::::\n"
         return [result]
@@ -550,12 +575,7 @@ class MozperftestGatherer(FrameworkGatherer):
                 },
             }
         """
-        claude_dir = pathlib.Path(self.workspace_dir, ".claude")
-        for path in list(pathlib.Path(self.workspace_dir).rglob("perftest.toml")):
-            if "obj-" in str(path) or "objdir-" in str(path):
-                continue
-            if claude_dir in path.parents:
-                continue
+        for path in find_files(self.workspace_dir, "**/perftest.toml"):
             suite_name = str(path.parent).replace(str(self.workspace_dir), "")
 
             # If the workspace dir doesn't end with a forward-slash,
@@ -705,35 +725,7 @@ class TalosGatherer(FrameworkGatherer):
                             value[k] = str(v).replace("\\", r"/")
                 result += r"* " + key + r": " + str(value) + r"\n"
 
-        if self._task_list.get(title, []):
-            result += "* **Test Task**:\n\n"
-            for platform in sorted(self._task_list[title]):
-                self._task_list[title][platform].sort(key=lambda x: x["test_name"])
-
-                table = TableBuilder(
-                    title=self.get_platform_title(
-                        platform, self._task_list[title][platform]
-                    ),
-                    widths=[30] + [15 for x in BRANCHES],
-                    header_rows=1,
-                    headers=[["Test Name"] + BRANCHES],
-                    indent=0,
-                )
-
-                for task in self._task_list[title][platform]:
-                    values = [task["test_name"]]
-                    values += [
-                        (
-                            "\u2705"
-                            if match_run_on_projects(
-                                {"project": x}, task["run_on_projects"]
-                            )
-                            else "\u274c"
-                        )
-                        for x in BRANCHES
-                    ]
-                    table.add_row(values)
-                result += f"{table.finish_table()}\n"
+        result += self.build_task_tables(title)
 
         result += "::::\n"
         return [result]

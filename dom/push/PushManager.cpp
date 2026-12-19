@@ -87,7 +87,7 @@ nsresult GetPermissionState(nsIPrincipal* aPrincipal, PermissionState& aState) {
   return NS_OK;
 }
 
-class GetSubscriptionResultRunnable final : public WorkerThreadRunnable {
+class GetSubscriptionResultRunnable final : public MainThreadWorkerRunnable {
  public:
   GetSubscriptionResultRunnable(WorkerPrivate* aWorkerPrivate,
                                 RefPtr<PromiseWorkerProxy>&& aProxy,
@@ -97,7 +97,7 @@ class GetSubscriptionResultRunnable final : public WorkerThreadRunnable {
                                 nsTArray<uint8_t>&& aRawP256dhKey,
                                 nsTArray<uint8_t>&& aAuthSecret,
                                 nsTArray<uint8_t>&& aAppServerKey)
-      : WorkerThreadRunnable("GetSubscriptionResultRunnable"),
+      : MainThreadWorkerRunnable("GetSubscriptionResultRunnable"),
         mProxy(std::move(aProxy)),
         mStatus(aStatus),
         mEndpoint(aEndpoint),
@@ -294,16 +294,14 @@ class GetSubscriptionRunnable final : public Runnable {
   nsTArray<uint8_t> mAppServerKey;
 };
 
-class PermissionResultRunnable final : public WorkerThreadRunnable {
+class PermissionResultRunnable final : public MainThreadWorkerRunnable {
  public:
   PermissionResultRunnable(PromiseWorkerProxy* aProxy, nsresult aStatus,
                            PermissionState aState)
-      : WorkerThreadRunnable("PermissionResultRunnable"),
+      : MainThreadWorkerRunnable("PermissionResultRunnable"),
         mProxy(aProxy),
         mStatus(aStatus),
-        mState(aState) {
-    AssertIsOnMainThread();
-  }
+        mState(aState) {}
 
   bool WorkerRun(JSContext* aCx, WorkerPrivate* aWorkerPrivate) override {
     MOZ_ASSERT(aWorkerPrivate);
@@ -429,23 +427,17 @@ already_AddRefed<PushManager> PushManager::Create(JSContext* aCx,
   // (See also similar step in getSubscription())
   // However, we keep store the scope URL in the push manager
   // instead of the service worker registration, so we get the scope URL here.
-  nsIURI* documentURI = aWindow->GetDocumentURI();
-  if (NS_WARN_IF(!documentURI)) {
-    aRv.Throw(NS_ERROR_FAILURE);
-    return nullptr;
-  }
-  nsCOMPtr<nsIURI> scopeURI;
-  nsresult rv = NS_NewURI(getter_AddRefs(scopeURI), "/", documentURI);
-  if (NS_FAILED(rv)) {
-    aRv.Throw(rv);
-    return nullptr;
-  }
   nsAutoCString scopeURL;
-  rv = scopeURI->GetSpec(scopeURL);
-  if (NS_FAILED(rv)) {
-    aRv.Throw(rv);
-    return nullptr;
+  if (nsIURI* documentURI = aWindow->GetDocumentURI()) {
+    nsCOMPtr<nsIURI> scopeURI;
+    // Resolving the URI may fail, for example if window.pushManager is
+    // accessed from an about:srcdoc iframe. However, we should only fail
+    // when subscribe() is called, not when pushManager is accessed.
+    if (NS_SUCCEEDED(NS_NewURI(getter_AddRefs(scopeURI), "/", documentURI))) {
+      scopeURI->GetSpec(scopeURL);
+    }
   }
+
   GlobalObject global(aCx, aWindow->GetGlobalJSObject());
   return Create(global, NS_ConvertUTF8toUTF16(scopeURL), aRv);
 }

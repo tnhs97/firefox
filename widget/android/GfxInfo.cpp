@@ -219,9 +219,6 @@ GfxInfo::GetWindowProtocol(nsAString& aWindowProtocol) {
   return NS_ERROR_NOT_IMPLEMENTED;
 }
 
-NS_IMETHODIMP
-GfxInfo::GetTestType(nsAString& aTestType) { return NS_ERROR_NOT_IMPLEMENTED; }
-
 void GfxInfo::EnsureInitialized() {
   if (mInitialized) return;
 
@@ -664,6 +661,17 @@ nsresult GfxInfo::GetFeatureStatusImpl(
       aFailureId = "FEATURE_FAILURE_MISSING_EXTENSION";
     } else {
       *aStatus = nsIGfxInfo::FEATURE_STATUS_OK;
+    }
+  }
+
+  if (aFeature == FEATURE_WEBRENDER_ANGLE_VULKAN) {
+    // Use ANGLE on Vulkan on devices where the system GL driver is already
+    // ANGLE on Vulkan, avoiding "double ANGLE".
+    if (mGLStrings->Renderer().LowerCaseFindASCII("angle") >= 0) {
+      *aStatus = nsIGfxInfo::FEATURE_STATUS_OK;
+    } else {
+      *aStatus = nsIGfxInfo::FEATURE_BLOCKED_DEVICE;
+      aFailureId = "FEATURE_FAILURE_VULKAN_NON_ANGLE_GL";
     }
   }
 

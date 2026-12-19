@@ -742,7 +742,12 @@ ${
    * The text context menu shared by the inputs of the document this one lives
    * in. In smartbar mode that document's window isn't this.browserWindow.
    *
-   * @type {object}
+   * @type {?{
+   *   input: Element,
+   *   addItems: (itemSet: object) => object,
+   *   removeItems: (itemSet: object) => void,
+   *   open: (input: Element, event: MouseEvent, options?: { anchor?: Element }) => void,
+   * }}
    */
   get #editContextMenu() {
     return window.EditContextMenu;
@@ -3216,7 +3221,24 @@ ${
     this.#updateSmartbarCTAButton(queryContext.results[0]);
   }
 
-  onQueryFinished() {
+  /**
+   * Invoked by the controller when a query is cancelled, before
+   * onQueryFinished.
+   */
+  onQueryCancelled() {
+    this.#smartbarActionPending = false;
+  }
+
+  /**
+   * Invoked by the controller when a query finishes.
+   *
+   * @param {UrlbarQueryContext} queryContext
+   */
+  onQueryFinished(queryContext) {
+    if (this.#smartbarActionPending) {
+      this.#smartbarActionPending = false;
+      this.#updateSmartbarCTAButton(queryContext.results[0]);
+    }
     // Calling #updatePanelScrollFade to ensure `has-overflow` is not stale.
     this.#updatePanelScrollFade();
   }
@@ -5490,6 +5512,7 @@ ${
         let pasteAndGo = doc.createXULElement("menuitem");
         pasteAndGo.id = "paste-and-go";
         pasteAndGo.setAttribute("anonid", "paste-and-go");
+        document.l10n.setAttributes(pasteAndGo, "urlbar-menuitem-paste-and-go");
         pasteAndGo.addEventListener("command", () => {
           this.suppressStartQuery();
 
@@ -5525,7 +5548,7 @@ ${
         } else if (!UrlbarShared.keywordEnabled(this.#sapName)) {
           l10nId = "urlbar-menuitem-paste-and-go";
         } else {
-          let text = await UrlbarContentUtils.getClipboardTextIfSmallerThan(
+          let text = await lazy.UrlbarUtils.getClipboardTextIfSmallerThan(
             UrlbarShared.MAX_TEXT_LENGTH,
             window
           );

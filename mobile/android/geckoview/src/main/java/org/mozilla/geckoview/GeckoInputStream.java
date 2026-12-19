@@ -9,6 +9,7 @@ import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.InterruptedIOException;
 import java.nio.ByteBuffer;
 import java.util.LinkedList;
 import org.mozilla.gecko.annotation.WrapForJNI;
@@ -37,6 +38,7 @@ import org.mozilla.gecko.mozglue.JNIObject;
   private boolean mSuspended;
   private long mBufferedBytes;
   private Support mSupport;
+  private final byte[] mSingleByte = new byte[1];
 
   /**
    * This is only called via JNI. The support instance provides callbacks for the native
@@ -56,6 +58,7 @@ import org.mozilla.gecko.mozglue.JNIObject;
   public synchronized void close() throws IOException {
     super.close();
     mClosed = true;
+    notifyAll();
 
     if (mSupport != null) {
       mSupport.close();
@@ -81,23 +84,7 @@ import org.mozilla.gecko.mozglue.JNIObject;
 
   @Override
   public synchronized int read() throws IOException {
-    ensureNotClosed();
-
-    final int expect = Integer.SIZE / 8;
-    final byte[] bytes = new byte[expect];
-
-    int count = 0;
-    while (count < expect) {
-      final int bytesRead = read(bytes, count, expect - count);
-      if (bytesRead < 0) {
-        return -1;
-      }
-
-      count += bytesRead;
-    }
-
-    final ByteBuffer buffer = ByteBuffer.wrap(bytes);
-    return buffer.getInt();
+    return read(mSingleByte, 0, 1) < 0 ? -1 : mSingleByte[0] & 0xff;
   }
 
   @Override
@@ -109,13 +96,16 @@ import org.mozilla.gecko.mozglue.JNIObject;
   public synchronized int read(final @NonNull byte[] dest, final int offset, final int length)
       throws IOException {
     ensureNotClosed();
+    if (offset < 0 || length < 0 || length > dest.length - offset) {
+      throw new IndexOutOfBoundsException();
+    }
+    if (length == 0) {
+      return 0;
+    }
 
-    final long startTime = System.currentTimeMillis();
+    final long timeout = mReadTimeout;
+    final long startNanos = System.nanoTime();
     while (!mEOF && mBuffers.size() == 0) {
-      if (mReadTimeout > 0 && (System.currentTimeMillis() - startTime) >= mReadTimeout) {
-        throw new IOException("Timed out");
-      }
-
       // The underlying channel is suspended, so resume that before
       // waiting for a buffer.
       if (!mResumed) {
@@ -123,10 +113,19 @@ import org.mozilla.gecko.mozglue.JNIObject;
         mResumed = true;
       }
 
-      try {
-        wait(mReadTimeout);
-      } catch (final InterruptedException e) {
+      final long remaining = timeout - (System.nanoTime() - startNanos) / 1_000_000;
+      if (timeout > 0 && remaining <= 0) {
+        throw new IOException("Timed out");
       }
+
+      try {
+        // A negative timeout is invalid: let wait() reject it.
+        wait(timeout != 0 ? remaining : 0);
+      } catch (final InterruptedException e) {
+        Thread.currentThread().interrupt();
+        throw new InterruptedIOException();
+      }
+      ensureNotClosed();
     }
 
     if (mEOF && mBuffers.size() == 0) {
@@ -237,6 +236,10 @@ import org.mozilla.gecko.mozglue.JNIObject;
 
     if (mEOF) {
       throw new IllegalStateException("EOF, no more data expected");
+    }
+
+    if (buf.length == 0) {
+      return;
     }
 
     mBuffers.add(ByteBuffer.wrap(buf));

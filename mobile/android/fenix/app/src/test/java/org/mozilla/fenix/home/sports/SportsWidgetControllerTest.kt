@@ -15,13 +15,20 @@ import kotlin.test.Test
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.test.StandardTestDispatcher
 import mozilla.components.concept.engine.prompt.ShareData
+import mozilla.components.support.test.robolectric.testContext
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Before
+import org.junit.Rule
 import org.junit.runner.RunWith
+import org.mozilla.fenix.GleanMetrics.FootballWidget
 import org.mozilla.fenix.R
+import org.mozilla.fenix.components.AppStore
+import org.mozilla.fenix.components.appstate.AppAction
 import org.mozilla.fenix.components.share.ShareSource
 import org.mozilla.fenix.components.usecases.FenixBrowserUseCases
 import org.mozilla.fenix.components.usecases.ShareUseCases
+import org.mozilla.fenix.helpers.FenixGleanTestRule
 import org.mozilla.fenix.home.HomeFragmentDirections
 import org.mozilla.fenix.utils.Settings
 import org.robolectric.RobolectricTestRunner
@@ -30,6 +37,9 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 class SportsWidgetControllerTest {
 
+    @get:Rule val gleanTestRule = FenixGleanTestRule(testContext)
+
+    private lateinit var appStore: AppStore
     private lateinit var navController: NavController
     private lateinit var fenixBrowserUseCases: FenixBrowserUseCases
     private lateinit var settings: Settings
@@ -41,6 +51,7 @@ class SportsWidgetControllerTest {
 
     @Before
     fun setup() {
+        appStore = mockk(relaxed = true)
         navController = mockk(relaxed = true)
         fenixBrowserUseCases = mockk(relaxed = true)
         settings = mockk(relaxed = true)
@@ -53,6 +64,7 @@ class SportsWidgetControllerTest {
 
         controller =
             SportsWidgetController(
+                appStore = appStore,
                 navController = navController,
                 fenixBrowserUseCases = fenixBrowserUseCases,
                 shareUseCases = shareUseCases,
@@ -239,6 +251,162 @@ class SportsWidgetControllerTest {
                 null,
             )
         }
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetOnboardingCloseClicked is called THEN dismiss the onboarding and hide the widget`() {
+        controller.handleSportsWidgetOnboardingCloseClicked()
+
+        verify { settings.shouldShowWrexhamWidgetOnboarding = false }
+        verify {
+            appStore.dispatch(AppAction.SportsWidgetAction.OnboardingVisibilityChanged(shouldShowOnboarding = false))
+        }
+
+        verify { settings.showHomepageWrexhamWidget = false }
+        verify { appStore.dispatch(AppAction.SportsWidgetAction.VisibilityChanged(false)) }
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetRefreshClicked is called THEN delegate to App Store`() {
+        controller.handleSportsWidgetRefreshClicked(source = LiveMatchRefreshSource.LIVE_MATCH_CARD_ERROR_BUTTON)
+
+        verify {
+            appStore.dispatch(
+                AppAction.SportsWidgetAction.RefreshRequested(LiveMatchRefreshSource.LIVE_MATCH_CARD_ERROR_BUTTON)
+            )
+        }
+    }
+
+    @Test
+    fun `GIVEN homepage as a new tab is enabled WHEN handleSportsWidgetFullCalendarClicked is called THEN open the full calendar page in the homepage tab`() {
+        every { settings.enableHomepageAsNewTab } returns true
+
+        controller.handleSportsWidgetFullCalendarClicked()
+
+        verify {
+            navController.navigate(R.id.browserFragment)
+            fenixBrowserUseCases.loadUrlOrSearch(
+                searchTermOrURL = WREXHAM_FULL_CALENDAR_URL,
+                newTab = false,
+                private = false,
+            )
+        }
+    }
+
+    @Test
+    fun `GIVEN homepage as a new tab is disabled WHEN handleSportsWidgetFullCalendarClicked is called THEN open the full calendar page in a new tab`() {
+        every { settings.enableHomepageAsNewTab } returns false
+
+        controller.handleSportsWidgetFullCalendarClicked()
+
+        verify {
+            navController.navigate(R.id.browserFragment)
+            fenixBrowserUseCases.loadUrlOrSearch(
+                searchTermOrURL = WREXHAM_FULL_CALENDAR_URL,
+                newTab = true,
+                private = false,
+            )
+        }
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetGetStartedClicked is called THEN dismiss the onboarding`() {
+        controller.handleSportsWidgetGetStartedClicked()
+
+        verify { settings.shouldShowWrexhamWidgetOnboarding = false }
+        verify {
+            appStore.dispatch(AppAction.SportsWidgetAction.OnboardingVisibilityChanged(shouldShowOnboarding = false))
+        }
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetFullCalendarClicked is called THEN record a full calendar clicked event`() {
+        assertNull(FootballWidget.fullCalendarClicked.testGetValue())
+
+        controller.handleSportsWidgetFullCalendarClicked()
+
+        val events = FootballWidget.fullCalendarClicked.testGetValue()!!
+        assertEquals(1, events.size)
+        assertEquals(FootballClub.WREXHAM.value, events.single().extra?.get("club"))
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetMatchesAndResultsClicked is called THEN record a menu item clicked event`() {
+        assertNull(FootballWidget.menuItemClicked.testGetValue())
+
+        controller.handleSportsWidgetMatchesAndResultsClicked()
+
+        assertMenuItemClickedRecorded(SportsWidgetMenuItem.RESULTS)
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetWallpapersClicked is called THEN record a menu item clicked event`() {
+        assertNull(FootballWidget.menuItemClicked.testGetValue())
+
+        controller.handleSportsWidgetWallpapersClicked()
+
+        assertMenuItemClickedRecorded(SportsWidgetMenuItem.WALLPAPERS)
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetShareClicked is called THEN record a menu item clicked event`() {
+        assertNull(FootballWidget.menuItemClicked.testGetValue())
+
+        controller.handleSportsWidgetShareClicked(LABEL)
+
+        assertMenuItemClickedRecorded(SportsWidgetMenuItem.SHARE)
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetRemoved is called THEN record a menu item clicked event`() {
+        assertNull(FootballWidget.menuItemClicked.testGetValue())
+
+        controller.handleSportsWidgetRemoved()
+
+        assertMenuItemClickedRecorded(SportsWidgetMenuItem.REMOVE)
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetOnboardingCloseClicked is called THEN record an onboarding dismissed event`() {
+        assertNull(FootballWidget.onboardingCloseClicked.testGetValue())
+
+        controller.handleSportsWidgetOnboardingCloseClicked()
+
+        val events = FootballWidget.onboardingCloseClicked.testGetValue()!!
+        assertEquals(1, events.size)
+        assertEquals(FootballClub.WREXHAM.value, events.single().extra?.get("club"))
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetMatchClicked is called THEN record a match clicked event`() {
+        assertNull(FootballWidget.matchClicked.testGetValue())
+
+        controller.handleSportsWidgetMatchClicked()
+
+        val events = FootballWidget.matchClicked.testGetValue()!!
+        assertEquals(1, events.size)
+        assertEquals(FootballClub.WREXHAM.value, events.single().extra?.get("club"))
+        assertNull(FootballWidget.menuItemClicked.testGetValue())
+    }
+
+    @Test
+    fun `WHEN handleSportsWidgetShown is called THEN record a shown event`() {
+        assertNull(FootballWidget.shown.testGetValue())
+
+        controller.handleSportsWidgetShown()
+
+        val events = FootballWidget.shown.testGetValue()!!
+        assertEquals(1, events.size)
+        assertEquals(FootballClub.WREXHAM.value, events.single().extra?.get("club"))
+    }
+
+    private fun assertMenuItemClickedRecorded(item: SportsWidgetMenuItem) {
+        val events = FootballWidget.menuItemClicked.testGetValue()!!
+        assertEquals(1, events.size)
+        val extra = events.single().extra
+        assertEquals(FootballClub.WREXHAM.value, extra?.get("club"))
+        assertEquals(SportsWidgetView.MATCHES.value, extra?.get("view"))
+        assertEquals(item.value, extra?.get("item"))
     }
 
     private companion object {

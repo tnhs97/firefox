@@ -128,6 +128,10 @@ export var webrtcUI = {
   // True if one or more screens is being shared.
   sharingScreen: false,
 
+  // True if all screens and windows are shared through the macOS picker,
+  // which offers its own controls to stop sharing.
+  sharingOnlyThroughOsPicker: false,
+
   allowedSharedBrowsers: new WeakSet(),
   allowTabSwitchesForSession: false,
   tabSwitchCountForSession: 0,
@@ -407,6 +411,8 @@ export var webrtcUI = {
     let sharedWindowRawDeviceIds = new Set();
     this.sharingScreen = false;
     let suppressNotifications = false;
+    let sharingThroughOsPicker = false;
+    let sharingOtherwise = false;
 
     // First, go through the streams and collect the counts on things
     // like the total number of shared windows, and whether or not we're
@@ -416,6 +422,12 @@ export var webrtcUI = {
       suppressNotifications |= state.suppressNotifications;
 
       for (let device of state.devices) {
+        if (device.canRequestOsLevelPrompt) {
+          sharingThroughOsPicker = true;
+        } else if (["screen", "window"].includes(device.mediaSource)) {
+          sharingOtherwise = true;
+        }
+
         if (!device.scary) {
           continue;
         }
@@ -441,6 +453,11 @@ export var webrtcUI = {
         }
       }
     }
+
+    this.sharingOnlyThroughOsPicker =
+      AppConstants.platform == "macosx" &&
+      sharingThroughOsPicker &&
+      !sharingOtherwise;
 
     // Next, go through the list of shared windows, and map them
     // to our browser windows so that we know which ones are shared.
@@ -481,6 +498,7 @@ export var webrtcUI = {
     }
 
     this._setSharedData();
+    this._updateSharedTabs();
     if (
       Services.prefs.getBoolPref(
         "privacy.webrtc.allowSilencingNotifications",
@@ -523,6 +541,48 @@ export var webrtcUI = {
 
     this.updateGlobalIndicator();
     this._setSharedData();
+    this._updateSharedTabs();
+  },
+
+  // browserIds of the tabs currently captured by a "browser" media source.
+  _sharedTabBrowserIds: new Set(),
+
+  /**
+   * Sets the is-being-shared attribute on tabs whose content is being
+   * captured by a tab-sharing stream, and removes it from tabs that no
+   * longer are. This is the tab being shared, not the tab doing the sharing.
+   */
+  _updateSharedTabs() {
+    let sharedIds = new Set();
+    for (let { state } of this._streams) {
+      for (let { mediaSource, rawId } of state.devices) {
+        if (mediaSource == "browser") {
+          sharedIds.add(Number(rawId));
+        }
+      }
+    }
+
+    let setShared = (browserId, shared) => {
+      let browser =
+        BrowsingContext.getCurrentTopByBrowserId(browserId)?.embedderElement;
+      let gBrowser = browser?.documentGlobal.gBrowser;
+      let tab = gBrowser?.getTabForBrowser(browser);
+      if (tab && tab.hasAttribute("is-being-shared") != shared) {
+        tab.toggleAttribute("is-being-shared", shared);
+        gBrowser._tabAttrModified(tab, ["is-being-shared"]);
+        gBrowser.updateTabSharingIndicator(tab);
+      }
+    };
+
+    for (let id of this._sharedTabBrowserIds) {
+      if (!sharedIds.has(id)) {
+        setShared(id, false);
+      }
+    }
+    for (let id of sharedIds) {
+      setShared(id, true);
+    }
+    this._sharedTabBrowserIds = sharedIds;
   },
 
   /**
@@ -598,7 +658,7 @@ export var webrtcUI = {
       throw new Error(`Invalid device types ${invalidTypes.join(",")}`);
     }
     let browser = linkedBrowser;
-    let sharingState = browser._sharingState?.webRTC;
+    let sharingState = browser.sharingState?.webRTC;
 
     // If we clear a WebRTC permission we need to remove all permissions of
     // the same type across device ids. We also need to stop active WebRTC

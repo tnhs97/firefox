@@ -26,6 +26,10 @@ head = "head_history.js"
 
 ["test_insert_userContextId.js"]
 
+["test_pageLanguage.js"]
+
+["test_pageLanguage_shutdown.js"]
+
 ["test_remove.js"]
 
 ["test_removeByFilter.js"]
@@ -36,8 +40,12 @@ head = "head_history.js"
 
 ["test_removeVisitsByFilter.js"]
 
+["test_removeVisitsByFilter_userContextId.js"]
+
 ["test_sameUri_titleChanged.js"]
 
 ["test_update.js"]
 
 ["test_updatePlaces_embed.js"]
+
+["test_userContextId_count_and_move.js"]

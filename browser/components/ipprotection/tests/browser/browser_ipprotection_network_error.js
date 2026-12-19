@@ -10,6 +10,15 @@ const { ERRORS } = ChromeUtils.importESModule(
 const { IPPNetworkUtils } = ChromeUtils.importESModule(
   "moz-src:///toolkit/components/ipprotection/IPPNetworkUtils.sys.mjs"
 );
+const { AUTH_ERRORS } = ChromeUtils.importESModule(
+  "moz-src:///toolkit/components/ipprotection/IPPAuthProvider.sys.mjs"
+);
+
+// Enterprise uses IPPAlwaysOn instead of IPPAutoActivation, so including a
+// site never brings the proxy up.
+const NEEDS_INCLUSION_ACTIVATION = {
+  skip_if: () => AppConstants.MOZ_ENTERPRISE,
+};
 
 /**
  * Tests that the panel does not show the network error when opened while offline.
@@ -179,6 +188,49 @@ add_task(async function test_network_error_when_activating_offline() {
 });
 
 /**
+ * Tests that failing to reach the VPN service while online shows the generic
+ * error rather than the network error.
+ */
+add_task(async function test_generic_error_when_service_unreachable_online() {
+  setupService({
+    isReady: true,
+    proxyPass: { error: AUTH_ERRORS.NETWORK_ERROR, usage: null },
+  });
+  IPProtectionService.updateState();
+  await waitForProxyState(IPPProxyStates.READY);
+
+  Assert.ok(!IPPNetworkUtils.isOffline, "The browser should be online");
+
+  let button = document.getElementById(IPProtectionWidget.WIDGET_ID);
+  let content = await openPanel({
+    isReady: true,
+  });
+  content.statusCardEl.actionButtonEl.click();
+
+  await TestUtils.waitForCondition(
+    () => !!content.state.error,
+    "Panel should show an error after failed activation"
+  );
+
+  Assert.equal(
+    content.state.error,
+    ERRORS.GENERIC,
+    "Panel should show the generic error"
+  );
+  Assert.ok(
+    button.classList.contains("ipprotection-error"),
+    "Toolbar button should show the error icon"
+  );
+  Assert.ok(
+    !button.classList.contains("ipprotection-network-error"),
+    "Toolbar button should not show the network error icon"
+  );
+
+  await closePanel();
+  cleanupService();
+});
+
+/**
  * Tests that switching to offline mode while the VPN is on shows the network
  * error, and that turning the VPN off afterwards clears it.
  */
@@ -224,6 +276,38 @@ add_task(async function test_network_error_work_offline_while_active() {
 
   Services.io.offline = false;
 
+  await closePanel();
+  cleanupService();
+});
+
+/**
+ * Tests that the VPN comes back up after leaving offline mode.
+ */
+add_task(async function test_default_mode_recovers_after_offline() {
+  setupService({
+    isReady: true,
+  });
+  IPProtectionService.updateState();
+  await waitForProxyState(IPPProxyStates.READY);
+
+  let content = await openPanel({
+    isReady: true,
+  });
+  content.statusCardEl.actionButtonEl.click();
+  await waitForProxyState(IPPProxyStates.ACTIVE);
+
+  Services.io.offline = true;
+  await waitForProxyState(IPPProxyStates.ERROR);
+
+  Services.io.offline = false;
+  await waitForProxyState(IPPProxyStates.ACTIVE);
+  Assert.ok(
+    IPPProxyManager.isDefaultModeActive,
+    "The proxy should be back up in the default mode"
+  );
+  Assert.ok(!content.state.error, "Panel error should be cleared");
+
+  await IPPProxyManager.stop();
   await closePanel();
   cleanupService();
 });
@@ -287,138 +371,150 @@ async function cleanupInclusionMode(principal, tabs) {
  * Tests that switching to offline mode while on an included site, with the
  * proxy only up for included sites, shows the network error.
  */
-add_task(async function test_network_error_work_offline_inclusion_mode() {
-  const includedSite = "https://example.com";
-  let { principal, tabs } = await setupInclusionMode(
-    includedSite,
-    includedSite
-  );
-  let content = await openPanel();
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_network_error_work_offline_inclusion_mode() {
+    const includedSite = "https://example.com";
+    let { principal, tabs } = await setupInclusionMode(
+      includedSite,
+      includedSite
+    );
+    let content = await openPanel();
 
-  Services.io.offline = true;
+    Services.io.offline = true;
 
-  await TestUtils.waitForCondition(
-    () => content.state.error === ERRORS.NETWORK,
-    "Panel should show network error after choosing Work Offline"
-  );
-  Assert.equal(
-    IPPProxyManager.state,
-    IPPProxyStates.ERROR,
-    "IPPProxyManager should move to ERROR when choosing Work Offline in inclusion mode"
-  );
-  Assert.equal(
-    IPPProxyManager.errorType,
-    ERRORS.NETWORK,
-    "The proxy error should be a network error"
-  );
+    await TestUtils.waitForCondition(
+      () => content.state.error === ERRORS.NETWORK,
+      "Panel should show network error after choosing Work Offline"
+    );
+    Assert.equal(
+      IPPProxyManager.state,
+      IPPProxyStates.ERROR,
+      "IPPProxyManager should move to ERROR when choosing Work Offline in inclusion mode"
+    );
+    Assert.equal(
+      IPPProxyManager.errorType,
+      ERRORS.NETWORK,
+      "The proxy error should be a network error"
+    );
 
-  await cleanupInclusionMode(principal, tabs);
-});
+    await cleanupInclusionMode(principal, tabs);
+  }
+);
 
 /**
  * Tests that switching to offline mode with the included site in a background
  * tab shows the network error once that tab is selected.
  */
-add_task(async function test_network_error_work_offline_background_tab() {
-  const includedSite = "https://example.com";
-  let { principal, tabs } = await setupInclusionMode(
-    includedSite,
-    "https://example.org"
-  );
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_network_error_work_offline_background_tab() {
+    const includedSite = "https://example.com";
+    let { principal, tabs } = await setupInclusionMode(
+      includedSite,
+      "https://example.org"
+    );
 
-  Services.io.offline = true;
+    Services.io.offline = true;
 
-  await waitForProxyState(IPPProxyStates.ERROR);
+    await waitForProxyState(IPPProxyStates.ERROR);
 
-  let content = await openPanel();
-  Assert.ok(
-    !content.state.error,
-    "Panel should not show an error on a site that is not included"
-  );
-  await closePanel();
+    let content = await openPanel();
+    Assert.ok(
+      !content.state.error,
+      "Panel should not show an error on a site that is not included"
+    );
+    await closePanel();
 
-  await BrowserTestUtils.switchTab(gBrowser, tabs[0]);
+    await BrowserTestUtils.switchTab(gBrowser, tabs[0]);
 
-  content = await openPanel();
-  await TestUtils.waitForCondition(
-    () => content.state.error === ERRORS.NETWORK,
-    "Panel should show network error on the included site"
-  );
+    content = await openPanel();
+    await TestUtils.waitForCondition(
+      () => content.state.error === ERRORS.NETWORK,
+      "Panel should show network error on the included site"
+    );
 
-  await cleanupInclusionMode(principal, tabs);
-});
+    await cleanupInclusionMode(principal, tabs);
+  }
+);
 
 /**
  * Tests that the proxy for included sites comes back up after leaving
  * offline mode.
  */
-add_task(async function test_inclusion_mode_recovers_after_offline() {
-  const includedSite = "https://example.com";
-  let { principal, tabs } = await setupInclusionMode(
-    includedSite,
-    includedSite
-  );
-  let content = await openPanel();
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_inclusion_mode_recovers_after_offline() {
+    const includedSite = "https://example.com";
+    let { principal, tabs } = await setupInclusionMode(
+      includedSite,
+      includedSite
+    );
+    let content = await openPanel();
 
-  Services.io.offline = true;
-  await waitForProxyState(IPPProxyStates.ERROR);
+    Services.io.offline = true;
+    await waitForProxyState(IPPProxyStates.ERROR);
 
-  Services.io.offline = false;
-  await waitForProxyState(IPPProxyStates.ACTIVE);
-  Assert.equal(
-    IPPProxyManager.mode,
-    IPPMode.MODE_INCLUSION,
-    "The proxy should be back up for included sites"
-  );
-  Assert.ok(!content.state.error, "Panel error should be cleared");
+    Services.io.offline = false;
+    await waitForProxyState(IPPProxyStates.ACTIVE);
+    Assert.equal(
+      IPPProxyManager.mode,
+      IPPMode.MODE_INCLUSION,
+      "The proxy should be back up for included sites"
+    );
+    Assert.ok(!content.state.error, "Panel error should be cleared");
 
-  await cleanupInclusionMode(principal, tabs);
-});
+    await cleanupInclusionMode(principal, tabs);
+  }
+);
 
 /**
  * Tests that adding an inclusion while offline waits to bring the proxy up
  * until going back online.
  */
-add_task(async function test_add_inclusion_while_offline() {
-  await SpecialPowers.pushPrefEnv({
-    set: [["browser.ipProtection.features.siteInclusions", true]],
-  });
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_add_inclusion_while_offline() {
+    await SpecialPowers.pushPrefEnv({
+      set: [["browser.ipProtection.features.siteInclusions", true]],
+    });
 
-  setupService({
-    isReady: true,
-  });
-  IPProtectionService.updateState();
-  await waitForProxyState(IPPProxyStates.READY);
+    setupService({
+      isReady: true,
+    });
+    IPProtectionService.updateState();
+    await waitForProxyState(IPPProxyStates.READY);
 
-  Services.io.offline = true;
+    Services.io.offline = true;
 
-  const principal =
-    Services.scriptSecurityManager.createContentPrincipalFromOrigin(
-      "https://example.com"
+    const principal =
+      Services.scriptSecurityManager.createContentPrincipalFromOrigin(
+        "https://example.com"
+      );
+    IPPPermissionRules.setRule(principal, IPPPrincipalRules.INCLUDED);
+
+    await TestUtils.waitForTick();
+    Assert.equal(
+      IPPProxyManager.state,
+      IPPProxyStates.READY,
+      "The proxy should not start for included sites while offline"
     );
-  IPPPermissionRules.setRule(principal, IPPPrincipalRules.INCLUDED);
 
-  await TestUtils.waitForTick();
-  Assert.equal(
-    IPPProxyManager.state,
-    IPPProxyStates.READY,
-    "The proxy should not start for included sites while offline"
-  );
+    Services.io.offline = false;
 
-  Services.io.offline = false;
+    await waitForProxyState(IPPProxyStates.ACTIVE);
+    Assert.equal(
+      IPPProxyManager.mode,
+      IPPMode.MODE_INCLUSION,
+      "The proxy should come up for included sites once back online"
+    );
 
-  await waitForProxyState(IPPProxyStates.ACTIVE);
-  Assert.equal(
-    IPPProxyManager.mode,
-    IPPMode.MODE_INCLUSION,
-    "The proxy should come up for included sites once back online"
-  );
-
-  IPPPermissionRules.setRule(principal, IPPPrincipalRules.DEFAULT);
-  await waitForProxyState(IPPProxyStates.READY);
-  cleanupService();
-  await SpecialPowers.popPrefEnv();
-});
+    IPPPermissionRules.setRule(principal, IPPPrincipalRules.DEFAULT);
+    await waitForProxyState(IPPProxyStates.READY);
+    cleanupService();
+    await SpecialPowers.popPrefEnv();
+  }
+);
 
 /**
  * Waits for the error page in a browser and returns its title l10n id. Call
@@ -439,6 +535,25 @@ async function waitForErrorPageTitle(browser) {
       .querySelector("#error-title")
       .getAttribute("data-l10n-id");
   });
+}
+
+/**
+ * Waits for the panel to open on its own. Call it before the action opening
+ * the panel.
+ *
+ * @returns {Promise<Element>} the panel content
+ */
+async function waitForPanelOpened() {
+  await Promise.all([
+    waitForPanelEvent(document, "popupshown"),
+    BrowserTestUtils.waitForEvent(document, "IPProtection:Init"),
+  ]);
+  const content = PanelMultiView.getViewNode(
+    document,
+    IPProtectionWidget.PANEL_ID
+  ).querySelector(IPProtectionPanel.CONTENT_TAGNAME);
+  await content.updateComplete;
+  return content;
 }
 
 function clickCardButton(tab, id) {
@@ -511,6 +626,9 @@ async function setupVPNErrorTest({
     },
 
     async [Symbol.asyncDispose]() {
+      if (IPProtection.getPanel(window)?.active) {
+        await closePanel();
+      }
       for (const tab of tabs) {
         BrowserTestUtils.removeTab(tab);
       }
@@ -571,121 +689,280 @@ add_task(async function test_error_state_shows_vpn_error_page() {
  * Tests that continuing loads the failed site without the VPN, only for that
  * site, only in that tab, and only until the tab leaves the site.
  */
-add_task(async function test_continue_skips_vpn_for_site_in_tab() {
-  const site = "https://example.com/";
-  const otherSite = "https://example.org/";
-  await using test = await setupVPNErrorTest({
-    failingPass: true,
-    includedSites: ["https://example.com", "https://example.org"],
-  });
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_continue_skips_vpn_for_site_in_tab() {
+    const site = "https://example.com/";
+    const otherSite = "https://example.org/";
+    await using test = await setupVPNErrorTest({
+      failingPass: true,
+      includedSites: ["https://example.com", "https://example.org"],
+    });
 
-  const { tab } = await test.openErrorPage(site);
-  const loaded = BrowserTestUtils.browserLoaded(tab.linkedBrowser, false, site);
-  await clickCardButton(tab, "continueWithoutVPNButton");
-  await loaded;
-  Assert.equal(
-    tab.linkedBrowser.documentURI.spec,
-    site,
-    "The site should load in the tab it was continued in"
-  );
+    const { tab } = await test.openErrorPage(site);
+    const loaded = BrowserTestUtils.browserLoaded(
+      tab.linkedBrowser,
+      false,
+      site
+    );
+    await clickCardButton(tab, "continueWithoutVPNButton");
+    await loaded;
+    Assert.equal(
+      tab.linkedBrowser.documentURI.spec,
+      site,
+      "The site should load in the tab it was continued in"
+    );
 
-  const otherSiteError = waitForErrorPageTitle(tab.linkedBrowser);
-  BrowserTestUtils.startLoadingURIString(tab.linkedBrowser, otherSite);
-  Assert.equal(
-    await otherSiteError,
-    "fp-neterror-vpn-error-title",
-    "Another site in the tab should still need the VPN"
-  );
+    const otherSiteError = waitForErrorPageTitle(tab.linkedBrowser);
+    BrowserTestUtils.startLoadingURIString(tab.linkedBrowser, otherSite);
+    Assert.equal(
+      await otherSiteError,
+      "fp-neterror-vpn-error-title",
+      "Another site in the tab should still need the VPN"
+    );
 
-  const backOnSiteError = waitForErrorPageTitle(tab.linkedBrowser);
-  BrowserTestUtils.startLoadingURIString(tab.linkedBrowser, site);
-  Assert.equal(
-    await backOnSiteError,
-    "fp-neterror-vpn-error-title",
-    "Leaving the site should end skipping the VPN for it"
-  );
+    const backOnSiteError = waitForErrorPageTitle(tab.linkedBrowser);
+    BrowserTestUtils.startLoadingURIString(tab.linkedBrowser, site);
+    Assert.equal(
+      await backOnSiteError,
+      "fp-neterror-vpn-error-title",
+      "Leaving the site should end skipping the VPN for it"
+    );
 
-  const { title } = await test.openErrorPage(site);
-  Assert.equal(
-    title,
-    "fp-neterror-vpn-error-title",
-    "Another tab should still need the VPN for the site"
-  );
-});
+    const { title } = await test.openErrorPage(site);
+    Assert.equal(
+      title,
+      "fp-neterror-vpn-error-title",
+      "Another tab should still need the VPN for the site"
+    );
+  }
+);
 
 /**
  * Tests that trying again restarts the failed connection in its mode.
  */
-add_task(async function test_try_again_restarts_connection_in_its_mode() {
-  await using test = await setupVPNErrorTest({
-    failingPass: true,
-    includedSites: ["https://example.com"],
-  });
-  const { tab, title } = await test.openErrorPage("https://example.com/");
-  Assert.equal(
-    title,
-    "fp-neterror-vpn-error-title",
-    "The VPN error page should be shown"
-  );
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_try_again_restarts_connection_in_its_mode() {
+    await using test = await setupVPNErrorTest({
+      failingPass: true,
+      includedSites: ["https://example.com"],
+    });
+    const { tab, title } = await test.openErrorPage("https://example.com/");
+    Assert.equal(
+      title,
+      "fp-neterror-vpn-error-title",
+      "The VPN error page should be shown"
+    );
 
-  setupService({
-    isReady: true,
-    proxyPass: { status: 200, error: undefined, pass: makePass() },
-  });
-  const active = waitForProxyState(IPPProxyStates.ACTIVE);
-  await clickCardButton(tab, "tryAgainButton");
-  await active;
-  Assert.equal(
-    IPPProxyManager.mode,
-    IPPMode.MODE_INCLUSION,
-    "The retry should keep the inclusion mode"
-  );
-});
+    setupService({
+      isReady: true,
+      proxyPass: { status: 200, error: undefined, pass: makePass() },
+    });
+    const active = waitForProxyState(IPPProxyStates.ACTIVE);
+    await clickCardButton(tab, "tryAgainButton");
+    await active;
+    Assert.equal(
+      IPPProxyManager.mode,
+      IPPMode.MODE_INCLUSION,
+      "The retry should keep the inclusion mode"
+    );
+  }
+);
+
+/**
+ * Tests that trying again from the panel on an included site restarts the
+ * failed connection for included sites only.
+ */
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_panel_try_again_restarts_in_inclusion_mode() {
+    await using test = await setupVPNErrorTest({
+      failingPass: true,
+      includedSites: ["https://example.com"],
+    });
+    const { tab } = await test.openErrorPage("https://example.com/");
+    await BrowserTestUtils.switchTab(gBrowser, tab);
+
+    let content = await openPanel();
+    await TestUtils.waitForCondition(
+      () => content.state.error === ERRORS.GENERIC,
+      "Panel should show the error on the included site"
+    );
+    await content.updateComplete;
+    Assert.ok(content.tryAgainButtonEl, "Try again button should be present");
+
+    setupService({
+      isReady: true,
+      proxyPass: { status: 200, error: undefined, pass: makePass() },
+    });
+    const active = waitForProxyState(IPPProxyStates.ACTIVE);
+    content.tryAgainButtonEl.click();
+    await active;
+    Assert.equal(
+      IPPProxyManager.mode,
+      IPPMode.MODE_INCLUSION,
+      "The retry should keep the inclusion mode"
+    );
+
+    await TestUtils.waitForCondition(
+      () => !content.state.error,
+      "Panel error should clear once the connection is up"
+    );
+
+    await closePanel();
+  }
+);
 
 /**
  * Tests that trying again while the VPN still fails keeps the traffic held
  * and the VPN error page shown.
  */
-add_task(async function test_failed_try_again_keeps_error_page() {
-  await using test = await setupVPNErrorTest({
-    failingPass: true,
-    includedSites: ["https://example.com"],
-  });
-  const { tab } = await test.openErrorPage("https://example.com/");
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_failed_try_again_keeps_error_page() {
+    await using test = await setupVPNErrorTest({
+      failingPass: true,
+      includedSites: ["https://example.com"],
+    });
+    const { tab } = await test.openErrorPage("https://example.com/");
 
-  const activating = waitForProxyState(IPPProxyStates.ACTIVATING);
-  const failed = activating.then(() => waitForProxyState(IPPProxyStates.ERROR));
-  await clickCardButton(tab, "tryAgainButton");
-  await failed;
+    const activating = waitForProxyState(IPPProxyStates.ACTIVATING);
+    const failed = activating.then(() =>
+      waitForProxyState(IPPProxyStates.ERROR)
+    );
+    await clickCardButton(tab, "tryAgainButton");
+    await failed;
 
-  const reloaded = waitForErrorPageTitle(tab.linkedBrowser);
-  tab.linkedBrowser.reload();
-  Assert.equal(
-    await reloaded,
-    "fp-neterror-vpn-error-title",
-    "The site should still not load without the VPN"
-  );
-});
+    const reloaded = waitForErrorPageTitle(tab.linkedBrowser);
+    tab.linkedBrowser.reload();
+    Assert.equal(
+      await reloaded,
+      "fp-neterror-vpn-error-title",
+      "The site should still not load without the VPN"
+    );
+  }
+);
+
+/**
+ * Tests that trying again from the VPN error page opens the panel in its
+ * trying again state, and returns it to the error when the reconnect fails.
+ */
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_error_page_try_again_opens_panel_retrying() {
+    await using test = await setupVPNErrorTest({
+      failingPass: true,
+      includedSites: ["https://example.com"],
+    });
+    const { tab } = await test.openErrorPage("https://example.com/");
+    await BrowserTestUtils.switchTab(gBrowser, tab);
+
+    const sandbox = sinon.createSandbox();
+    const { promise, resolve } = Promise.withResolvers();
+    const startStub = sandbox.stub(IPPProxyManager, "start").returns(promise);
+
+    const opened = waitForPanelOpened();
+    await clickCardButton(tab, "tryAgainButton");
+    const content = await opened;
+    await TestUtils.waitForCondition(
+      () => startStub.called,
+      "Trying again should start the reconnect"
+    );
+
+    Assert.equal(
+      content.statusBoxEl.titleEl.getAttribute("data-l10n-id"),
+      "ipprotection-connection-status-trying-again-title-1",
+      "The panel should say the VPN is trying again"
+    );
+    Assert.ok(
+      content.tryAgainButtonEl.disabled,
+      "Try again button should be disabled while retrying"
+    );
+
+    resolve({ started: false, error: ERRORS.GENERIC });
+    await TestUtils.waitForCondition(
+      () => !content.state.isRetrying,
+      "Retry should finish"
+    );
+    await content.updateComplete;
+
+    Assert.equal(
+      content.statusBoxEl.titleEl.getAttribute("data-l10n-id"),
+      "ipprotection-connection-status-blocked-error-title-2",
+      "The panel should return to the error after the reconnect fails"
+    );
+    Assert.ok(
+      !content.tryAgainButtonEl.disabled,
+      "Try again button should be enabled after the reconnect fails"
+    );
+
+    sandbox.restore();
+  }
+);
+
+/**
+ * Tests that a reconnect from the VPN error page that fails for real leaves
+ * the panel on the error.
+ */
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_error_page_failed_try_again_keeps_panel_error() {
+    await using test = await setupVPNErrorTest({
+      failingPass: true,
+      includedSites: ["https://example.com"],
+    });
+    const { tab } = await test.openErrorPage("https://example.com/");
+    await BrowserTestUtils.switchTab(gBrowser, tab);
+
+    const opened = waitForPanelOpened();
+    const failed = waitForProxyState(IPPProxyStates.ACTIVATING).then(() =>
+      waitForProxyState(IPPProxyStates.ERROR)
+    );
+    await clickCardButton(tab, "tryAgainButton");
+    const content = await opened;
+    await failed;
+    await TestUtils.waitForCondition(
+      () => !content.state.isRetrying,
+      "Retry should finish"
+    );
+    await content.updateComplete;
+
+    Assert.equal(
+      content.state.error,
+      ERRORS.GENERIC,
+      "The panel should still show the error"
+    );
+    Assert.equal(
+      content.statusBoxEl.titleEl.getAttribute("data-l10n-id"),
+      "ipprotection-connection-status-blocked-error-title-2",
+      "The panel should show the error title"
+    );
+  }
+);
 
 /**
  * Tests that a proxy failure on a site IP Protection does not carry keeps the
  * plain proxy error page, even while the VPN is up for other sites.
  */
-add_task(async function test_unrelated_proxy_failure_keeps_proxy_error_page() {
-  await using test = await setupVPNErrorTest({
-    includedSites: ["https://example.com"],
-    prefs: brokenManualProxyPrefs(),
-  });
-  Assert.equal(
-    IPPProxyManager.mode,
-    IPPMode.MODE_INCLUSION,
-    "The proxy should be up for included sites only"
-  );
+add_task(
+  NEEDS_INCLUSION_ACTIVATION,
+  async function test_unrelated_proxy_failure_keeps_proxy_error_page() {
+    await using test = await setupVPNErrorTest({
+      includedSites: ["https://example.com"],
+      prefs: brokenManualProxyPrefs(),
+    });
+    Assert.equal(
+      IPPProxyManager.mode,
+      IPPMode.MODE_INCLUSION,
+      "The proxy should be up for included sites only"
+    );
 
-  const { title } = await test.openErrorPage("https://example.org/");
-  Assert.equal(
-    title,
-    "proxyConnectFailure-title",
-    "The plain proxy error page should be shown"
-  );
-});
+    const { title } = await test.openErrorPage("https://example.org/");
+    Assert.equal(
+      title,
+      "proxyConnectFailure-title",
+      "The plain proxy error page should be shown"
+    );
+  }
+);

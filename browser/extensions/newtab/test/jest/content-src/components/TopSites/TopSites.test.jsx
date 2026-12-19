@@ -44,8 +44,6 @@ function renderTopSites(props, ref) {
 
 describe("<TopSites>", () => {
   beforeEach(() => {
-    // jsdom does not implement matchMedia; default to the narrow layout.
-    globalThis.matchMedia = () => ({ matches: false });
     // ComponentPerfTimer marks perf timestamps once it is actually mounted.
     Object.defineProperty(window.performance, "mark", {
       configurable: true,
@@ -63,8 +61,19 @@ describe("<TopSites>", () => {
     let ref;
     let instance;
     let dispatchStatsSpy;
+    let computedStyleSpy;
+
+    // Nova reads the sites-per-row from the rendered grid's columns; jsdom
+    // has no layout, so stub the computed column count.
+    function stubGridCols(cols) {
+      computedStyleSpy.mockReturnValue({
+        gridTemplateColumns: Array(cols).fill("1fr").join(" "),
+      });
+    }
 
     beforeEach(() => {
+      computedStyleSpy = jest.spyOn(globalThis, "getComputedStyle");
+      stubGridCols(TOP_SITES_MAX_SITES_PER_ROW);
       props = getDefaultProps();
       ref = React.createRef();
       renderTopSites(props, ref);
@@ -77,6 +86,7 @@ describe("<TopSites>", () => {
     });
     afterEach(() => {
       dispatchStatsSpy.mockRestore();
+      computedStyleSpy.mockRestore();
     });
     it("should call _dispatchTopSitesStats on componentDidMount", () => {
       instance.componentDidMount();
@@ -279,7 +289,7 @@ describe("<TopSites>", () => {
       );
     });
     it("should only count visible top sites on wide layout", () => {
-      globalThis.matchMedia = () => ({ matches: true });
+      stubGridCols(8);
       const rows = [
         {},
         {},
@@ -320,7 +330,7 @@ describe("<TopSites>", () => {
       );
     });
     it("should only count visible top sites on normal layout", () => {
-      globalThis.matchMedia = () => ({ matches: false });
+      stubGridCols(6);
       const rows = [
         {},
         {},

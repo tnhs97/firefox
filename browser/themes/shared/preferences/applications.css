@@ -3,6 +3,7 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
 #appList {
+  /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens -- no matching token */
   min-height: 212px;
 }
 
@@ -12,8 +13,8 @@
 
 #appList > richlistitem > image {
   margin: 5px;
-  width: 32px;
-  height: 32px;
+  width: var(--icon-size-xlarge);
+  height: var(--icon-size-xlarge);
 }
 
 #appList > richlistitem > label {

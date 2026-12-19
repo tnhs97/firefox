@@ -7,19 +7,44 @@
   display: flex;
   flex-direction: column;
   block-size: 100%;
+  overflow: auto;
+  /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens -- Variable set in sidebar-widget-studio.mjs */
+  scroll-padding-block-end: var(--footer-block-size);
 }
 
 #compose-button {
   --button-border-radius: var(--border-radius-circle);
   align-self: center;
-  margin-block: auto var(--space-large);
+  margin-block-end: var(--space-large);
+}
+
+.empty-state {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-medium);
+  padding-block: var(--space-large);
+  text-align: center;
+}
+
+.empty-state > img {
+  inline-size: 40%;
+}
+
+.empty-state > :is(h2, p) {
+  margin: 0;
+}
+
+.empty-state > h2 {
+  font-size: var(--font-size-large);
+  font-weight: var(--font-weight-bold);
 }
 
 .widgets {
   display: flex;
   flex-direction: column;
+  align-items: safe center;
   gap: var(--space-medium);
-  overflow: auto;
   padding: var(--space-large);
 
   &[hidden] {
@@ -27,31 +52,98 @@
   }
 }
 
-::slotted(moz-widget) {
+.widget-group {
+  --card-padding: 0;
+  --card-gap: var(--space-small);
+  --card-heading-padding-inline: var(--space-small);
   flex-shrink: 0;
-  inline-size: 100%;
-}
+  box-sizing: content-box;
+  inline-size: var(--size-layout-medium);
+  background-color: transparent;
+  box-shadow: none;
 
-::slotted(moz-widget[collapsed]) {
-  --button-border-radius: var(--border-radius-circle);
-}
+  @media not (prefers-contrast) {
+    border-style: none;
+  }
 
-::slotted(.add-to-homepage) {
-  align-self: center;
-}
-
-widget-placeholder {
-  margin-block-end: var(--space-large);
-  margin-inline: var(--space-large);
-
-  .widgets[hidden] + & {
-    margin-block-start: var(--space-small);
+  &::part(summary) {
+    padding-block: var(--space-medium);
+    outline-offset: var(--focus-outline-offset);
   }
 }
 
-widget-composer {
+.widget-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-medium);
+  padding-block-start: var(--space-small);
+}
+
+::slotted(moz-widget) {
+  flex-shrink: 0;
+}
+
+::slotted(moz-widget[selected]) {
+  outline: var(--focus-outline);
+  outline-offset: var(--focus-outline-offset);
+}
+
+::slotted(.card-actions) {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xxlarge);
+  box-sizing: border-box;
+  inline-size: var(--size-layout-medium);
+  padding-inline: var(--space-small);
+}
+
+.footer {
+  position: sticky;
+  inset-block-end: 0;
+  display: flex;
+  flex-direction: column;
   margin-block-start: auto;
+  background-color: var(--background-color-canvas);
+}
+
+widget-composer {
   padding: var(--space-large);
+}
+
+#sign-in-message {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-xxlarge);
+  padding: var(--space-large);
+}
+
+#sign-in-message-text {
+  display: grid;
+  grid-template-columns: var(--icon-size) 1fr;
+  align-self: stretch;
+  column-gap: var(--space-xsmall);
+  margin: 0;
+  padding-inline-start: var(--space-small);
+  color: var(--text-color-error);
+
+  &::before {
+    content: "";
+    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
+    block-size: 1lh;
+    background-image: url("chrome://global/skin/icons/error.svg");
+    background-position: center;
+    background-size: var(--icon-size);
+    background-repeat: no-repeat;
+    -moz-context-properties: fill;
+    fill: currentColor;
+  }
+}
+
+#sign-in-button {
+  #sign-in-message & {
+    --button-border-radius: var(--border-radius-circle);
+  }
 }
 
 #sign-in-prompt {

@@ -28,6 +28,8 @@ import "chrome://browser/content/aiwindow/components/aitab-text-block.mjs";
 // The same names the child and parent actors use, so a message can be traced
 // straight through without a translation table.
 const GET_PAGE_EVENT = "AITab:GetPage";
+const GET_PAGE_INFO_EVENT = "AITab:GetPageInfo";
+const HYDRATE_PAGE_EVENT = "AITab:HydratePage";
 const GET_HEADING_FONT_EVENT = "AITab:GetHeadingFont";
 const DELETE_PAGE_EVENT = "AITab:DeletePage";
 
@@ -46,6 +48,7 @@ const DELETE_PAGE_EVENT = "AITab:DeletePage";
  */
 export class AITabPage extends MozLitElement {
   #renderers;
+  #deleting = false;
 
   static properties = {
     page: { type: Object },
@@ -126,14 +129,76 @@ export class AITabPage extends MozLitElement {
   }
 
   /**
-   * Handles the AITab:RefreshPageData event so the page can be refreshed
+   * Whether this is an ai: AITab document, which reads its page from its
+   * own origin rather than receiving it from the parent.
    *
-   * @param {CustomEvent<AITabData>} event - Updated page data from the parent actor.
+   * @returns {boolean}
    */
-  #onRefreshPageData = event => {
-    this.page = event.detail;
-    this.status = this.page ? "ready" : "unavailable";
+  get #isAITabDocument() {
+    return window.location.protocol == "ai:";
+  }
+
+  /**
+   * Handles the AITab:RefreshPageData event so the page can be refreshed. A
+   * AITab document is told to refresh without data, and reads its page again.
+   *
+   * @param {CustomEvent<?AITabData>} event - Updated page data from the parent actor.
+   */
+  #onRefreshPageData = async event => {
+    try {
+      this.page = this.#isAITabDocument
+        ? await this.#fetchAITabPage()
+        : event.detail;
+      this.status = this.page ? "ready" : "unavailable";
+    } catch (error) {
+      console.error("Failed to refresh AI Tab page:", error);
+      this.status = "error";
+    }
   };
+
+  /**
+   * Reads the page of a AITab document from its own URL, has the parent
+   * prepare it for rendering, and asks the parent for its presentation
+   * details.
+   *
+   * @returns {Promise<AITabData>}
+   */
+  async #fetchAITabPage() {
+    const [response, info] = await Promise.all([
+      fetch(window.location.href),
+      this.#request(GET_PAGE_INFO_EVENT),
+    ]);
+    if (!response.ok) {
+      throw new Error(`Could not load the AITab document: ${response.status}`);
+    }
+    const { components } = await response.json();
+    const { page } = await this.#request(HYDRATE_PAGE_EVENT, {
+      surface: components?.surface,
+    });
+    return {
+      ...page,
+      createdAtLabel: info?.createdAtLabel ?? "",
+      editable: info?.editable ?? false,
+    };
+  }
+
+  /**
+   * Asks the parent for the page named in the about:smartpage URL.
+   *
+   * @returns {Promise<?AITabData>} Null when the URL names no page or the
+   *   page does not exist.
+   */
+  async #requestPage() {
+    if (!this.pageName) {
+      return null;
+    }
+
+    const response = await this.#request(GET_PAGE_EVENT);
+    if (!response?.success) {
+      throw new Error(response?.error ?? "No response from the parent process");
+    }
+    return response.page ?? null;
+  }
 
   /**
    * Loads the page data for the Smart Page and loads the
@@ -147,22 +212,12 @@ export class AITabPage extends MozLitElement {
 
     let font = "unavailable";
     try {
-      if (!this.pageName) {
-        this.status = "unavailable";
-        return;
-      }
-
       this.#loadHeadingFont().then(fontStatus => {
         font = fontStatus;
       });
-      const response = await this.#request(GET_PAGE_EVENT);
-      if (!response?.success) {
-        throw new Error(
-          response?.error ?? "No response from the parent process"
-        );
-      }
-
-      this.page = response.page ?? null;
+      this.page = this.#isAITabDocument
+        ? await this.#fetchAITabPage()
+        : await this.#requestPage();
       this.status = this.page ? "ready" : "unavailable";
     } catch (error) {
       console.error("Failed to load AI Tab page:", error);
@@ -180,18 +235,38 @@ export class AITabPage extends MozLitElement {
   }
 
   /**
-   * Deletes this page, and with it the conversation that produced it. The
-   * page stays open showing the unavailable state rather than closing the
-   * tab, so the deletion is visible.
+   * Deletes this page, and with it the conversation that produced it, once
+   * the user confirms in the parent's dialog. The parent then sends the tab to
+   * the Smart Window home page.
+   *
+   * A press while a delete is pending is ignored: replies are matched by
+   * name, so the parent's answer to a second request would settle the first.
+   *
+   * @param {object} options
+   * @param {boolean} options.byKeyboard - Whether the trash button was pressed
+   *   from the keyboard.
    */
-  async #deletePage() {
-    const response = await this.#request(DELETE_PAGE_EVENT);
-    if (!response?.success) {
-      throw new Error(response?.error ?? "No response from the parent process");
+  async #deletePage({ byKeyboard }) {
+    if (this.#deleting) {
+      return;
     }
+    this.#deleting = true;
+    try {
+      const response = await this.#request(DELETE_PAGE_EVENT, { byKeyboard });
+      if (!response?.success) {
+        throw new Error(
+          response?.error ?? "No response from the parent process"
+        );
+      }
+      if (response.cancelled) {
+        return;
+      }
 
-    this.page = null;
-    this.status = "unavailable";
+      this.page = null;
+      this.status = "unavailable";
+    } finally {
+      this.#deleting = false;
+    }
   }
 
   /**
@@ -235,10 +310,9 @@ export class AITabPage extends MozLitElement {
         .createdAt=${this.page?.createdAtLabel ?? ""}
         .editable=${this.page?.editable ?? true}
         .title=${header.title ?? ""}
-        .subhead=${header.subhead ?? ""}
         .references=${header.references?.items ?? []}
-        @aitab-page-actions:delete=${() => {
-          this.#deletePage().catch(error => {
+        @aitab-page-actions:delete=${event => {
+          this.#deletePage(event.detail).catch(error => {
             console.error("Failed to delete AI Tab page:", error);
             this.status = "error";
           });
@@ -268,6 +342,8 @@ export class AITabPage extends MozLitElement {
       .heading=${textBlock.lead ?? ""}
       .paragraphs=${textBlock.paragraphs ?? []}
       .references=${textBlock.references ?? []}
+      .image=${textBlock.image ?? null}
+      image-position=${textBlock.image_position ?? "left"}
     ></aitab-text-block>`;
 
     return this.#renderBlock(textBlock, markup);
@@ -327,7 +403,7 @@ export class AITabPage extends MozLitElement {
   }
 
   #renderStatus() {
-    if (this.status == "loading") {
+    if (this.status === "loading") {
       return nothing;
     }
 

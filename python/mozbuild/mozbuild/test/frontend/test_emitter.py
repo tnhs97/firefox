@@ -2,6 +2,7 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import copy
 import os
 import unittest
 
@@ -44,6 +45,7 @@ from mozbuild.frontend.data import (
     UnifiedSources,
     VariablePassthru,
     WasmSources,
+    WebIDLCollection,
 )
 from mozbuild.frontend.emitter import TreeMetadataEmitter
 from mozbuild.frontend.l10n_manifest import L10nManifestContext
@@ -609,7 +611,6 @@ class TestEmitterBasic(unittest.TestCase):
                 "MOZ_JPEG_CFLAGS": ["-I/jpeg/path"],
                 "MOZ_PNG_CFLAGS": ["-I/png/path"],
                 "MOZ_ZLIB_CFLAGS": ["-I/zlib/path"],
-                "MOZ_PIXMAN_CFLAGS": ["-I/pixman/path"],
             },
         )
         sources, ldflags, lib, flags = self.read_topsrcdir(reader)
@@ -624,7 +625,6 @@ class TestEmitterBasic(unittest.TestCase):
                 "-I/jpeg/path",
                 "-I/png/path",
                 "-I/zlib/path",
-                "-I/pixman/path",
             ],
         )
 
@@ -1176,6 +1176,19 @@ class TestEmitterBasic(unittest.TestCase):
         self.assertEqual(len(child.installs), 3)
         self.assertEqual(len(child.pattern_installs), 1)
 
+    def test_test_manifest_support_files_two_directories(self):
+        """Test manifests of two moz.build files can't install the same
+        support files."""
+        reader = self.reader("test-manifest-support-files-two-directories")
+
+        with self.assertRaisesRegex(
+            SandboxValidationError,
+            "support-file.txt in support-files is installed to "
+            "testing/mochitest/tests/shared by test manifests of both "
+            "a/moz.build and b/moz.build",
+        ):
+            self.read_topsrcdir(reader)
+
     def test_test_manifest_deffered_install_missing(self):
         """A non-existent shared support file reference produces an error."""
         reader = self.reader("test-manifest-shared-missing")
@@ -1358,6 +1371,31 @@ class TestEmitterBasic(unittest.TestCase):
         )
         expected = set(["bar/bar1.ipdl", "foo/foo1.ipdl"])
         self.assertEqual(pp_ipdls, expected)
+
+    def test_webidl_unified_source_mapping(self):
+        """Bindings are unified only when unified builds are enabled."""
+        for substs, expected in (
+            (
+                {"ENABLE_UNIFIED_BUILD": True},
+                [("UnifiedBindings0.cpp", ["BarBinding.cpp", "FooBinding.cpp"])],
+            ),
+            (
+                {},
+                [
+                    ("UnifiedBindings0.cpp", ["BarBinding.cpp"]),
+                    ("UnifiedBindings1.cpp", ["FooBinding.cpp"]),
+                ],
+            ),
+        ):
+            reader = self.reader(
+                "webidl",
+                extra_substs=dict(
+                    substs, WEBIDL_ROOT=mozpath.abspath("/path/to/topobjdir")
+                ),
+            )
+            objs = self.read_topsrcdir(reader)
+            [webidls] = [o for o in objs if isinstance(o, WebIDLCollection)]
+            self.assertEqual(webidls.unified_source_mapping, expected)
 
     def test_local_includes(self):
         """Test that LOCAL_INCLUDES is emitted correctly."""
@@ -2330,6 +2368,15 @@ class TestEmitterBasic(unittest.TestCase):
         self.assertEqual(shlib.symbols_file, "libfoo.so.def")
         self.assertEqual([str(d) for d in shlib.extra_link_deps], ["!libfoo.so.def"])
 
+    def test_symbols_file_defines(self):
+        """The defines given to the script generating a SYMBOLS_FILE can be
+        read by every backend."""
+        reader = self.reader("test-symbols-file-defines")
+        genfile = next(
+            o for o in self.read_topsrcdir(reader) if isinstance(o, GeneratedFile)
+        )
+        self.assertEqual(genfile.flags, ["-DFOO"])
+
     def test_symbols_file_objdir(self):
         """Test that a SYMBOLS_FILE in the objdir works"""
         reader = self.reader("test-symbols-file-objdir")
@@ -2463,6 +2510,53 @@ class TestEmitterBasic(unittest.TestCase):
         reader = self.reader("licenses-declared-twice")
         with self.assertRaisesRegex(SandboxValidationError, "declared twice here"):
             self.read_topsrcdir(reader)
+
+    def test_program_from_other_directory(self):
+        """Objdir files can be programs defined in a directory read before."""
+        reader = self.reader("program-from-other-directory")
+        objs = self.read_topsrcdir(reader)
+        files = [o for o in objs if isinstance(o, FinalTargetFiles)]
+        self.assertEqual(len(files), 1)
+        self.assertEqual(
+            [str(f) for _, fs in files[0].files.walk() for f in fs],
+            ["!test_program.prog"],
+        )
+
+        reader = self.reader("program-from-later-directory")
+        with self.assertRaisesRegex(
+            SandboxValidationError,
+            "Objdir file listed in FINAL_TARGET_FILES not in GENERATED_FILES: "
+            "!test_program.prog",
+        ):
+            self.read_topsrcdir(reader)
+
+    def test_emit_from_context_keeps_emitter_state(self):
+        """emit_from_context leaves the state of the emitter as it was, so
+        that it gives the same results for a context wherever it runs."""
+        for name in sorted(os.listdir(data_path)):
+            if not os.path.exists(mozpath.join(data_path, name, "moz.build")):
+                continue
+            reader = self.reader(name, enable_tests=True)
+            emitter = TreeMetadataEmitter(reader.config)
+            state = {
+                k: copy.deepcopy(v)
+                for k, v in vars(emitter).items()
+                # _file_existence only caches what is on the file system.
+                if k not in ("config", "info", "_logger", "_file_existence")
+            }
+            # Many of these trees are invalid on purpose, or need other
+            # substs: the state must be kept whatever happens.
+            try:
+                for context in reader.read_topsrcdir():
+                    try:
+                        for _ in emitter.emit_from_context(context):
+                            pass
+                    except Exception:
+                        pass
+            except Exception:
+                pass
+            for k, v in state.items():
+                self.assertEqual(getattr(emitter, k), v, f"{k} changed in {name}")
 
 
 if __name__ == "__main__":

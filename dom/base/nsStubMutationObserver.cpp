@@ -40,6 +40,8 @@ class MutationObserverWrapper final : public nsIMutationObserver {
  public:
   NS_DECL_ISUPPORTS
 
+  friend class nsMultiMutationObserver;
+
   explicit MutationObserverWrapper(nsMultiMutationObserver* aOwner)
       : mOwner(aOwner) {}
 
@@ -110,6 +112,12 @@ class MutationObserverWrapper final : public nsIMutationObserver {
     mOwner->ParentChainChanged(aContent);
   }
 
+  void ResolvedReferenceTargetChanged(
+      mozilla::dom::ShadowRoot* aRoot) override {
+    MOZ_ASSERT(mOwner);
+    mOwner->ResolvedReferenceTargetChanged(aRoot);
+  }
+
   MozExternalRefCountType AddRefWrapper() {
     nsrefcnt count = ++mRefCnt;
     NS_LOG_ADDREF(this, count, "MutationObserverWrapper", sizeof(*this));
@@ -159,6 +167,7 @@ void nsMultiMutationObserver::AddMutationObserverToNode(nsINode* aNode) {
     return;
   }
   auto* newWrapper = new MutationObserverWrapper{this};
+  newWrapper->SetEnabledCallbacks(EnabledCallbacks());
   newWrapper->AddRefWrapper();
   mWrapperForNode.InsertOrUpdate(aNode, newWrapper);
   aNode->AddMutationObserver(newWrapper);
@@ -178,6 +187,20 @@ void nsMultiMutationObserver::RemoveMutationObserverFromNode(nsINode* aNode) {
 
 bool nsMultiMutationObserver::ContainsNode(const nsINode* aNode) const {
   return mWrapperForNode.Contains(const_cast<nsINode*>(aNode));
+}
+
+void nsMultiMutationObserver::SetEnabledCallbacks(uint32_t aCallbacks) {
+  const bool enablesNewCallbacks = aCallbacks & ~EnabledCallbacks();
+  nsIMutationObserver::SetEnabledCallbacks(aCallbacks);
+  for (const auto& entry : mWrapperForNode) {
+    MutationObserverWrapper* wrapper = entry.GetData();
+    wrapper->SetEnabledCallbacks(aCallbacks);
+    // Disabled callbacks keep their bits until a full walk of the node's
+    // observers resets them.
+    if (enablesNewCallbacks) {
+      entry.GetKey()->AddMutationObserverCallbackBits(wrapper);
+    }
+  }
 }
 
 /******************************************************************************

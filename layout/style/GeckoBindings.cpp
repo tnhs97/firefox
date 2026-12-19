@@ -553,9 +553,8 @@ void Gecko_UpdateAnimations(const Element* aElement,
   }
 
   if (aTasks & UpdateAnimationsTasks::CSSTransitions) {
-    MOZ_ASSERT(aOldComputedData);
     presContext->TransitionManager()->UpdateTransitions(
-        const_cast<Element*>(element), pseudoRequest, *aOldComputedData,
+        const_cast<Element*>(element), pseudoRequest, aOldComputedData,
         *aComputedData);
   }
 
@@ -949,7 +948,7 @@ SERVO_IMPL_ELEMENT_ATTR_MATCHING_FUNCTIONS(Gecko_Snapshot,
 
 #undef SERVO_IMPL_ELEMENT_ATTR_MATCHING_FUNCTIONS
 
-nsAtom* Gecko_Atomize(const char* aString, uint32_t aLength) {
+nsAtom* Gecko_Atomize(const char* aString, size_t aLength) {
   nsDependentCSubstring str(aString, aLength);
   if (NS_IsMainThread()) {
     return NS_AtomizeMainThread(str).take();
@@ -1521,20 +1520,16 @@ void Gecko_ReportUnexpectedCSSError(const uint64_t aWindowId, nsIURI* aURI,
 
   if (prefix) {
     if (prefixParam) {
-      nsDependentCSubstring paramValue(prefixParam, prefixParamLen);
-      AutoTArray<nsString, 1> wideParam;
-      CopyUTF8toUTF16(paramValue, *wideParam.AppendElement());
-      reporter.ReportUnexpectedUnescaped(prefix, wideParam);
+      reporter.ReportUnexpectedUnescaped(
+          prefix, nsDependentCSubstring(prefixParam, prefixParamLen));
     } else {
       reporter.ReportUnexpected(prefix);
     }
   }
 
   if (param) {
-    nsDependentCSubstring paramValue(param, paramLen);
-    AutoTArray<nsString, 1> wideParam;
-    CopyUTF8toUTF16(paramValue, *wideParam.AppendElement());
-    reporter.ReportUnexpectedUnescaped(message, wideParam);
+    reporter.ReportUnexpectedUnescaped(message,
+                                       nsDependentCSubstring(param, paramLen));
   } else {
     reporter.ReportUnexpected(message);
   }

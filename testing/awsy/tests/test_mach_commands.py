@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 import sys
+from pathlib import Path
 from unittest import mock
 
 import mozunit
@@ -16,12 +17,12 @@ from marionette_harness import runtests
 from mozbuild.base import BinaryNotFoundException
 from mozlog.structured import commandline
 
-AWSY_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+AWSY_DIR = Path(__file__).absolute().parent.parent
 
 
 def load_mach_commands():
     spec = importlib.util.spec_from_file_location(
-        "awsy_mach_commands", os.path.join(AWSY_DIR, "mach_commands.py")
+        "awsy_mach_commands", str(AWSY_DIR / "mach_commands.py")
     )
     module = importlib.util.module_from_spec(spec)
     with mock.patch.multiple(
@@ -122,22 +123,22 @@ def test_run_awsy_default_and_base_runs_pass_expected_harness_arguments(
 
     assert ret == 0
     args = harness_args(harness)
-    src = os.path.join(context.topsrcdir, "testing", "awsy")
-    tests_dir = os.path.join(context.topobjdir, "_tests", "awsy")
-    runtime_path = os.path.join(tests_dir, "runtime-testvars.json")
-    assert args["tests"] == [os.path.join(src, "awsy", test_file)]
+    src = Path(context.topsrcdir, "testing", "awsy")
+    tests_dir = Path(context.topobjdir, "_tests", "awsy")
+    runtime_path = str(tests_dir / "runtime-testvars.json")
+    assert args["tests"] == [str(src / "awsy" / test_file)]
     assert args["binary"] == "/bin/firefox"
-    assert args["testvars"] == [os.path.join(src, "conf", testvars_file), runtime_path]
-    assert args["prefs_files"] == [os.path.join(src, "conf", prefs_file)]
+    assert args["testvars"] == [str(src / "conf" / testvars_file), runtime_path]
+    assert args["prefs_files"] == [str(src / "conf" / prefs_file)]
     assert args["logger"] == "log"
     assert read_runtime_testvars(runtime_path) == {
-        "webRootDir": os.path.join(tests_dir, "html"),
-        "resultsDir": os.path.join(tests_dir, "results"),
+        "webRootDir": str(tests_dir / "html"),
+        "resultsDir": str(tests_dir / "results"),
         "dmd": False,
         "bin": "/bin/firefox",
         "run_local": True,
     }
-    assert os.path.isdir(os.path.join(tests_dir, "results"))
+    assert (tests_dir / "results").is_dir()
     parser.verify_usage.assert_called_once()
     assert parser.verify_usage.call_args[0][0].tests == args["tests"]
     assert "DMD" not in os.environ
@@ -210,7 +211,7 @@ def test_run_awsy_dmd_sets_env_and_path_and_warns_about_sandbox_on_windows(
 ):
     monkeypatch.setattr(mach_commands.mozinfo, "os", os_name)
     bin_dir = str(tmp_path / "bin")
-    binary = os.path.join(bin_dir, "firefox")
+    binary = str(Path(bin_dir, "firefox"))
 
     mach_commands.run_awsy(context, [], binary=binary, **make_kwargs(dmd=True))
 
@@ -219,7 +220,7 @@ def test_run_awsy_dmd_sets_env_and_path_and_warns_about_sandbox_on_windows(
     runtime = read_runtime_testvars(args["testvars"][-1])
     assert runtime["dmd"] is True
     if os_name == "mac":
-        assert sys.path[-1] == os.path.join(bin_dir, "../Resources/")
+        assert sys.path[-1] == str(Path(bin_dir, "../Resources"))
     else:
         assert sys.path[-1] == bin_dir
     if os_name == "win":
@@ -234,7 +235,7 @@ def test_run_awsy_dmd_keeps_existing_env_and_path_entry(
 ):
     monkeypatch.setattr(mach_commands.mozinfo, "os", "linux")
     monkeypatch.setenv("DMD", "custom")
-    sys.path.append("/bin")
+    sys.path.append(str(Path("/bin")))
     path_len = len(sys.path)
 
     mach_commands.run_awsy(context, [], binary="/bin/firefox", **make_kwargs(dmd=True))

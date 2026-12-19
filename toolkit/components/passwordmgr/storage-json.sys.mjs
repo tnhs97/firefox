@@ -16,7 +16,10 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 ChromeUtils.defineLazyGetter(lazy, "logger", () => {
-  let logger = lazy.LoginHelper.createLogger("storage-json");
+  let logger = console.createInstance({
+    logModule: "storage-json",
+    maxLogLevelPref: "signon.loglevel",
+  });
   return logger;
 });
 
@@ -82,16 +85,23 @@ export class LoginManagerStorage_json {
   get decryptedPotentiallyVulnerablePasswords() {
     if (!this.__decryptedPotentiallyVulnerablePasswords) {
       this._store.ensureDataReady();
-      this.__decryptedPotentiallyVulnerablePasswords = [];
-      for (const potentiallyVulnerablePassword of this._store.data
-        .potentiallyVulnerablePasswords) {
-        const decryptedPotentiallyVulnerablePassword = this._crypto.decrypt(
-          potentiallyVulnerablePassword.encryptedPassword
-        );
-        this.__decryptedPotentiallyVulnerablePasswords.push(
-          decryptedPotentiallyVulnerablePassword
-        );
+      const decrypted = [];
+      for (const entry of this._store.data.potentiallyVulnerablePasswords) {
+        const encryptedPassword = entry?.encryptedPassword;
+        if (typeof encryptedPassword != "string") {
+          continue;
+        }
+        try {
+          decrypted.push(this._crypto.decrypt(encryptedPassword));
+        } catch (e) {
+          // Skip entries that can't be decrypted, but rethrow other errors
+          // like canceling the primary password prompt.
+          if (e.result != Cr.NS_ERROR_FAILURE) {
+            throw e;
+          }
+        }
       }
+      this.__decryptedPotentiallyVulnerablePasswords = decrypted;
     }
     return this.__decryptedPotentiallyVulnerablePasswords;
   }
@@ -204,7 +214,13 @@ export class LoginManagerStorage_json {
   }
 
   #incrementSyncCounter(login) {
-    login.syncCounter++;
+    login.syncCounter = (login.syncCounter || 0) + 1;
+  }
+
+  // Logins saved before Firefox 116 have no everSynced field. On a profile
+  // that has synced, they were uploaded along with everything else.
+  #mayBeOnServer(login) {
+    return login?.everSynced ?? Boolean(this._store.data.sync?.lastSync);
   }
 
   async resetSyncCounter(guid, value) {
@@ -371,7 +387,7 @@ export class LoginManagerStorage_json {
       if (!existingLogin.deleted) {
         if (fromSync) {
           this.#replaceLoginWithTombstone(existingLogin);
-        } else if (existingLogin.everSynced) {
+        } else if (this.#mayBeOnServer(existingLogin)) {
           // The login has been synced, so mark it as deleted.
           this.#incrementSyncCounter(existingLogin);
           this.#replaceLoginWithTombstone(existingLogin);
@@ -724,7 +740,7 @@ export class LoginManagerStorage_json {
         loginInfo.unknownFields = login.encryptedUnknownFields;
 
         removedLogins.push(loginInfo);
-        if (!fullyRemove && login?.everSynced) {
+        if (!fullyRemove && this.#mayBeOnServer(login)) {
           // The login has been synced, so mark it as deleted.
           this.#incrementSyncCounter(login);
           this.#replaceLoginWithTombstone(login);

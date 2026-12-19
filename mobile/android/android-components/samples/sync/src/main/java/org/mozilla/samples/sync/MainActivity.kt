@@ -4,6 +4,7 @@
 
 package org.mozilla.samples.sync
 
+import android.annotation.SuppressLint
 import android.os.Bundle
 import android.text.method.ScrollingMovementMethod
 import android.view.View
@@ -16,6 +17,7 @@ import kotlinx.coroutines.launch
 import mozilla.appservices.fxaclient.FxaServer
 import mozilla.components.browser.storage.sync.PlacesBookmarksStorage
 import mozilla.components.browser.storage.sync.PlacesHistoryStorage
+import mozilla.components.concept.fxa.FxaService
 import mozilla.components.concept.storage.BookmarkNode
 import mozilla.components.concept.sync.AccountEvent
 import mozilla.components.concept.sync.AccountEventsObserver
@@ -37,9 +39,8 @@ import mozilla.components.concept.sync.SyncConfig
 import mozilla.components.concept.sync.SyncEngine
 import mozilla.components.concept.sync.TabPrivacy
 import mozilla.components.lib.dataprotect.SecureAbove22Preferences
-import mozilla.components.lib.fetch.httpurlconnection.HttpURLConnectionClient
+import mozilla.components.lib.fetch.httpurlconnection.HttpUrlConnectionClient
 import mozilla.components.service.fxa.FxaAuthData
-import mozilla.components.service.fxa.FxaService
 import mozilla.components.service.fxa.ServerConfig
 import mozilla.components.service.fxa.manager.FxaAccountManager
 import mozilla.components.service.fxa.sync.GlobalSyncableStoreProvider
@@ -85,7 +86,7 @@ class MainActivity :
     private val passwordsKeyProvider by lazy { passwordsStorage.value.crypto }
 
     // Sample-only code with no injectable clock seam and no time-dependent behavior to test.
-    @Suppress("NoSystemCurrentTimeMillis")
+    @delegate:SuppressLint("NoSystemCurrentTimeMillis")
     private val accountManager by lazy {
         FxaAccountManager(
             this,
@@ -126,7 +127,7 @@ class MainActivity :
         window.setupPersistentInsets()
 
         AppServicesInitializer.init(AppServicesInitializer.Config(null))
-        RustHttpConfig.setClient(lazy { HttpURLConnectionClient() })
+        RustHttpConfig.setClient(lazy { HttpUrlConnectionClient() })
 
         Log.addSink(AndroidLogSink())
 
@@ -419,8 +420,8 @@ class MainActivity :
                         getString(
                             R.string.account_error,
                             when (error) {
-                                AuthFlowError.FailedToBeginAuth -> "Failed to begin authentication"
-                                AuthFlowError.FailedToCompleteAuth -> "Failed to complete authentication"
+                                is AuthFlowError.FailedToBeginAuth -> "Failed to begin authentication"
+                                is AuthFlowError.FailedToCompleteAuth -> "Failed to complete authentication"
                             },
                         )
                 }

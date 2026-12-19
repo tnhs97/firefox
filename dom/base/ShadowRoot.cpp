@@ -56,6 +56,9 @@ NS_IMPL_CYCLE_COLLECTION_TRAVERSE_BEGIN_INHERITED(ShadowRoot, DocumentFragment)
 NS_IMPL_CYCLE_COLLECTION_TRAVERSE_END
 
 NS_IMPL_CYCLE_COLLECTION_UNLINK_BEGIN(ShadowRoot)
+  if (Element* host = tmp->GetHost()) {
+    host->UnlinkShadowRoot(*tmp);
+  }
   DocumentOrShadowRoot::Unlink(tmp);
   CustomElementRegistry::RemoveScopedRegistry(*tmp);
 NS_IMPL_CYCLE_COLLECTION_UNLINK_END_INHERITED(DocumentFragment)
@@ -430,14 +433,14 @@ void ShadowRoot::RuleAdded(StyleSheet& aSheet, css::Rule& aRule) {
   ApplicableRulesChanged();
 }
 
-void ShadowRoot::RuleRemoved(StyleSheet& aSheet, css::Rule& aRule) {
+void ShadowRoot::RuleWillBeRemoved(StyleSheet& aSheet, css::Rule& aRule) {
   if (!aSheet.IsApplicable()) {
     return;
   }
 
   MOZ_ASSERT(mServoStyles);
   if (mStyleRuleMap) {
-    mStyleRuleMap->RuleRemoved(aSheet, aRule);
+    mStyleRuleMap->RuleWillBeRemoved(aSheet, aRule);
   }
   Servo_AuthorStyles_ForceDirty(mServoStyles.get());
   ApplicableRulesChanged();
@@ -671,30 +674,33 @@ void ShadowRoot::GetSlotNameFor(const nsIContent& aContent,
   }
 }
 
+HTMLSlotElement* ShadowRoot::SlotFor(const nsIContent& aContent) const {
+  if (SlotAssignment() == SlotAssignmentMode::Manual) {
+    HTMLSlotElement* slot = aContent.GetManualSlotAssignment();
+    if (!slot || slot->GetContainingShadow() != this) {
+      return nullptr;
+    }
+    return slot;
+  }
+  if (!HasSlots()) {
+    return nullptr;
+  }
+  nsAutoString slotName;
+  GetSlotNameFor(aContent, slotName);
+
+  SlotArray* slots = mSlotMap.Get(slotName);
+  if (!slots) {
+    return nullptr;
+  }
+  return (*slots).ElementAt(0);
+}
+
 ShadowRoot::SlotInsertionPoint ShadowRoot::SlotInsertionPointFor(
     nsIContent& aContent) {
-  HTMLSlotElement* slot = nullptr;
-
-  if (SlotAssignment() == SlotAssignmentMode::Manual) {
-    slot = aContent.GetManualSlotAssignment();
-    if (!slot || slot->GetContainingShadow() != this) {
-      return {};
-    }
-  } else {
-    if (!HasSlots()) {
-      return {};
-    }
-    nsAutoString slotName;
-    GetSlotNameFor(aContent, slotName);
-
-    SlotArray* slots = mSlotMap.Get(slotName);
-    if (!slots) {
-      return {};
-    }
-    slot = (*slots).ElementAt(0);
+  HTMLSlotElement* slot = SlotFor(aContent);
+  if (!slot) {
+    return {};
   }
-
-  MOZ_ASSERT(slot);
 
   if (SlotAssignment() == SlotAssignmentMode::Named) {
     if (!aContent.GetNextSibling()) {
@@ -716,11 +722,19 @@ ShadowRoot::SlotInsertionPoint ShadowRoot::SlotInsertionPointFor(
   // Find the appropriate position in the assigned node list for the newly
   // assigned content.
   if (SlotAssignment() == SlotAssignmentMode::Manual) {
-    const nsTArray<nsINode*>& manuallyAssignedNodes =
-        slot->ManuallyAssignedNodes();
-    auto index = manuallyAssignedNodes.IndexOf(&aContent);
-    if (index != manuallyAssignedNodes.NoIndex) {
-      return {slot, Some(index)};
+    // The assigned nodes are the manually assigned nodes which are children of
+    // the host, in the same order. Thus, the index of aContent is the number of
+    // assigned nodes before it in the manually assigned nodes.
+    // See step 5.1 of https://dom.spec.whatwg.org/#find-slotables
+    size_t index = 0;
+    for (nsINode* node : slot->ManuallyAssignedNodes()) {
+      if (node == &aContent) {
+        return {slot, Some(index)};
+      }
+      MOZ_ASSERT(node->IsContent());
+      if (node->AsContent()->GetAssignedSlot() == slot) {
+        ++index;
+      }
     }
     return {slot, Nothing()};
   }
@@ -937,15 +951,84 @@ void ShadowRoot::SetHTML(const nsAString& aHTML, const SetHTMLOptions& aOptions,
   nsContentUtils::SetHTML(this, host, aHTML, aOptions, aError);
 }
 
+/* https://html.spec.whatwg.org/#dom-shadowroot-appendhtml */
+void ShadowRoot::AppendHTML(const nsAString& aHTML,
+                            const SetHTMLOptions& aOptions,
+                            ErrorResult& aError) {
+  RefPtr<Element> host = GetHost();
+  nsContentUtils::SetHTML(this, host, aHTML, aOptions, aError,
+                          nsContentUtils::HTMLInsertMode::Insert);
+}
+
+/* https://html.spec.whatwg.org/#dom-shadowroot-prependhtml */
+void ShadowRoot::PrependHTML(const nsAString& aHTML,
+                             const SetHTMLOptions& aOptions,
+                             ErrorResult& aError) {
+  RefPtr<Element> host = GetHost();
+  nsContentUtils::SetHTML(this, host, aHTML, aOptions, aError,
+                          nsContentUtils::HTMLInsertMode::Insert,
+                          GetFirstChild());
+}
+
 /* https://html.spec.whatwg.org/#dom-shadowroot-sethtmlunsafe */
 void ShadowRoot::SetHTMLUnsafe(const TrustedHTMLOrString& aHTML,
                                const SetHTMLUnsafeOptions& aOptions,
                                nsIPrincipal* aSubjectPrincipal,
                                ErrorResult& aError) {
+  // Trusted Types enforcement must run against the host: the UA widget
+  // exemption is keyed off the shadow root, not its host.
   RefPtr<Element> host = GetHost();
-  nsContentUtils::SetHTMLUnsafe(this, host, aHTML, aOptions,
-                                true /*aIsShadowRoot*/, aSubjectPrincipal,
-                                aError);
+  Maybe<nsAutoString> compliantStringHolder;
+  const nsAString* html = nsContentUtils::GetCompliantHTMLForInsertion(
+      aHTML, u"ShadowRoot setHTMLUnsafe"_ns, *host, aSubjectPrincipal,
+      compliantStringHolder, aError);
+  if (aError.Failed()) {
+    return;
+  }
+  nsContentUtils::SetHTMLUnsafe(this, host, *html, aOptions, aError);
+}
+
+/* https://html.spec.whatwg.org/#dom-shadowroot-appendhtmlunsafe */
+void ShadowRoot::AppendHTMLUnsafe(const TrustedHTMLOrString& aHTML,
+                                  const SetHTMLUnsafeOptions& aOptions,
+                                  nsIPrincipal* aSubjectPrincipal,
+                                  ErrorResult& aError) {
+  RefPtr<Element> host = GetHost();
+  Maybe<nsAutoString> compliantStringHolder;
+  const nsAString* html = nsContentUtils::GetCompliantHTMLForInsertion(
+      aHTML, u"ShadowRoot appendHTMLUnsafe"_ns, *host, aSubjectPrincipal,
+      compliantStringHolder, aError);
+  if (aError.Failed()) {
+    return;
+  }
+  nsContentUtils::SetHTMLUnsafe(this, host, *html, aOptions, aError,
+                                nsContentUtils::HTMLInsertMode::Insert);
+}
+
+/* https://html.spec.whatwg.org/#dom-shadowroot-prependhtmlunsafe */
+void ShadowRoot::PrependHTMLUnsafe(const TrustedHTMLOrString& aHTML,
+                                   const SetHTMLUnsafeOptions& aOptions,
+                                   nsIPrincipal* aSubjectPrincipal,
+                                   ErrorResult& aError) {
+  RefPtr<Element> host = GetHost();
+  Maybe<nsAutoString> compliantStringHolder;
+  const nsAString* html = nsContentUtils::GetCompliantHTMLForInsertion(
+      aHTML, u"ShadowRoot prependHTMLUnsafe"_ns, *host, aSubjectPrincipal,
+      compliantStringHolder, aError);
+  if (aError.Failed()) {
+    return;
+  }
+  RefPtr<nsINode> firstChild = GetFirstChild();
+  nsContentUtils::SetHTMLUnsafe(this, host, *html, aOptions, aError,
+                                nsContentUtils::HTMLInsertMode::Insert,
+                                firstChild);
+}
+
+/* https://html.spec.whatwg.org/#dom-shadowroot-streamappendhtmlunsafe */
+already_AddRefed<WritableStream> ShadowRoot::StreamAppendHTMLUnsafe(
+    const SetHTMLUnsafeOptions& aOptions, ErrorResult& aError) {
+  RefPtr<Element> host = GetHost();
+  return nsContentUtils::StreamAppendHTMLUnsafe(this, host, aOptions, aError);
 }
 
 void ShadowRoot::GetInnerHTML(

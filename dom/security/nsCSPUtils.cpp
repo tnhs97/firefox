@@ -186,28 +186,11 @@ bool CSP_IsBrowserXHTML(nsIURI* aURI) {
   return spec.EqualsLiteral("chrome://browser/content/browser.xhtml");
 }
 
-void CSP_GetLocalizedStr(const char* aName, const nsTArray<nsString>& aParams,
+void CSP_GetLocalizedStr(const nsACString& aL10nId,
+                         const nsTArray<mozilla::intl::FluentArg>& aArgs,
                          nsAString& outResult) {
-  nsCOMPtr<nsIStringBundle> keyStringBundle;
-  nsCOMPtr<nsIStringBundleService> stringBundleService =
-      mozilla::components::StringBundle::Service();
-
-  NS_ASSERTION(stringBundleService, "String bundle service must be present!");
-  stringBundleService->CreateBundle(
-      "chrome://global/locale/security/csp.properties",
-      getter_AddRefs(keyStringBundle));
-
-  NS_ASSERTION(keyStringBundle, "Key string bundle must be available!");
-
-  if (!keyStringBundle) {
-    return;
-  }
-
-  if (aParams.IsEmpty()) {
-    keyStringBundle->GetStringFromName(aName, outResult);
-  } else {
-    keyStringBundle->FormatStringFromName(aName, aParams, outResult);
-  }
+  (void)NS_WARN_IF(NS_FAILED(nsContentUtils::FormatFluentString(
+      dom::FluentResourceFile::DOM_CSP, aL10nId, aArgs, outResult)));
 }
 
 void CSP_LogStrMessage(const nsAString& aMsg) {
@@ -235,10 +218,7 @@ void CSP_LogMessage(const nsAString& aMessage, const nsACString& aSourceName,
     return;
   }
 
-  // Prepending CSP to the outgoing console message
-  nsString cspMsg;
-  CSP_GetLocalizedStr("CSPMessagePrefix",
-                      AutoTArray<nsString, 1>{nsString(aMessage)}, cspMsg);
+  nsString cspMsg(aMessage);
 
   // Currently 'aSourceLine' is not logged to the console, because similar
   // information is already included within the source link of the message.
@@ -291,14 +271,15 @@ CSPDirective CSP_StringToCSPDirective(const nsAString& aDir) {
 /**
  * Combines CSP_LogMessage and CSP_GetLocalizedStr into one call.
  */
-void CSP_LogLocalizedStr(const char* aName, const nsTArray<nsString>& aParams,
+void CSP_LogLocalizedStr(const nsACString& aL10nId,
+                         const nsTArray<mozilla::intl::FluentArg>& aArgs,
                          const nsACString& aSourceName,
                          const nsAString& aSourceLine, uint32_t aLineNumber,
                          uint32_t aColumnNumber, uint32_t aFlags,
                          const nsACString& aCategory, uint64_t aInnerWindowID,
                          bool aFromPrivateWindow) {
   nsAutoString logMsg;
-  CSP_GetLocalizedStr(aName, aParams, logMsg);
+  CSP_GetLocalizedStr(aL10nId, aArgs, logMsg);
   CSP_LogMessage(logMsg, aSourceName, aSourceLine, aLineNumber, aColumnNumber,
                  aFlags, aCategory, aInnerWindowID, aFromPrivateWindow);
 }
@@ -314,6 +295,7 @@ CSPDirective CSP_ContentTypeToDirective(nsContentPolicyType aType) {
     case nsIContentPolicy::TYPE_IMAGESET:
     case nsIContentPolicy::TYPE_INTERNAL_IMAGE:
     case nsIContentPolicy::TYPE_INTERNAL_IMAGE_PRELOAD:
+    case nsIContentPolicy::TYPE_INTERNAL_IMAGESET_PRELOAD:
     case nsIContentPolicy::TYPE_INTERNAL_IMAGE_FAVICON:
     case nsIContentPolicy::TYPE_INTERNAL_IMAGE_NOTIFICATION:
     case nsIContentPolicy::TYPE_INTERNAL_EXTERNAL_RESOURCE:
@@ -835,7 +817,7 @@ bool nsCSPHostSrc::permits(nsIURI* aUri, bool aWasRedirected, bool aReportOnly,
   // 4.9) Path matching: If there is a path, we have to enforce
   // path-level matching, unless the channel got redirected, see:
   // http://www.w3.org/TR/CSP11/#source-list-paths-and-redirects
-  if (!aWasRedirected && !mPath.IsEmpty()) {
+  if (!aWasRedirected && !mDecodedPath.IsEmpty()) {
     // converting aUri into nsIURL so we can strip query and ref
     // example.com/test#foo     -> example.com/test
     // example.com/test?val=foo -> example.com/test
@@ -856,20 +838,13 @@ bool nsCSPHostSrc::permits(nsIURI* aUri, bool aWasRedirected, bool aReportOnly,
     nsString decodedUriPath;
     CSP_PercentDecodeStr(NS_ConvertUTF8toUTF16(uriPath), decodedUriPath);
 
-    // check if the last character of mPath is '/'; if so
-    // we just have to check loading resource is within
-    // the allowed path.
-    if (mPath.Last() == '/') {
-      if (!StringBeginsWith(decodedUriPath, mPath)) {
+    // A trailing slash allows any resource within the source directory.
+    if (mDecodedPath.Last() == '/') {
+      if (!StringBeginsWith(decodedUriPath, mDecodedPath)) {
         return false;
       }
-    }
-    // otherwise mPath refers to a specific file, and we have to
-    // check if the loading resource matches the file.
-    else {
-      if (!mPath.Equals(decodedUriPath)) {
-        return false;
-      }
+    } else if (!mDecodedPath.Equals(decodedUriPath)) {
+      return false;
     }
   }
 
@@ -917,7 +892,13 @@ void nsCSPHostSrc::setScheme(const nsAString& aScheme) {
 
 void nsCSPHostSrc::setPort(const nsAString& aPort) { mPort = aPort; }
 
-void nsCSPHostSrc::appendPath(const nsAString& aPath) { mPath.Append(aPath); }
+void nsCSPHostSrc::appendPath(const nsAString& aPath) {
+  mPath.Append(aPath);
+
+  nsAutoString decodedPart;
+  CSP_PercentDecodeStr(aPath, decodedPart);
+  mDecodedPath.Append(decodedPart);
+}
 
 /* ===== nsCSPKeywordSrc ===================== */
 

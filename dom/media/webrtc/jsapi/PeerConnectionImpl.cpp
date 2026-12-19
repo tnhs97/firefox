@@ -3554,12 +3554,24 @@ void PeerConnectionImpl::IceConnectionStateChange(
     //      selected, and null otherwise.
     RefPtr<RTCIceCandidatePair> newCandidatePair;
     if (aSelectedPair.isSome()) {
+      nsString mid;
+      mid.SetIsVoid(true);
+      Nullable<uint16_t> level;
+      Maybe<const JsepTransceiver> owner =
+          mJsepSession->GetTransceiverWithTransport(aTransportId);
+      if (owner) {
+        level.SetValue(owner->GetLevel());
+        if (owner->IsAssociated()) {
+          CopyUTF8toUTF16(owner->GetMid(), mid);
+        }
+      }
+
       nsCOMPtr<nsIGlobalObject> global = do_QueryInterface(mWindow);
       RefPtr<RTCIceCandidate> local = RTCIceCandidate::FromAttribute(
-          global, aSelectedPair->local,
+          global, aSelectedPair->local, mid, level,
           /*aHidePrflx=*/GetPrefObfuscateHostAddresses());
       RefPtr<RTCIceCandidate> remote = RTCIceCandidate::FromAttribute(
-          global, aSelectedPair->remote, /*aHidePrflx=*/true);
+          global, aSelectedPair->remote, mid, level, /*aHidePrflx=*/true);
       newCandidatePair = new RTCIceCandidatePair(global, local, remote);
     }
 
@@ -4609,14 +4621,7 @@ void PeerConnectionImpl::UpdateTransport(const JsepTransceiver& aTransceiver,
         candidates.end());
   }
 
-  nsTArray<uint8_t> keyDer;
-  nsTArray<uint8_t> certDer;
-  nsresult rv = Identity()->Serialize(&keyDer, &certDer);
-  if (NS_FAILED(rv)) {
-    CSFLogError(LOGTAG, "%s: Failed to serialize DTLS identity: %d",
-                __FUNCTION__, (int)rv);
-    return;
-  }
+  RefPtr<DtlsIdentity> identity = Identity();
 
   DtlsDigestList digests;
   for (const auto& fingerprint :
@@ -4627,7 +4632,7 @@ void PeerConnectionImpl::UpdateTransport(const JsepTransceiver& aTransceiver,
 
   mTransportHandler->ActivateTransport(
       transport.mTransportId, transport.mLocalUfrag, transport.mLocalPwd,
-      components, ufrag, pwd, keyDer, certDer, Identity()->auth_type(),
+      components, ufrag, pwd, identity,
       transport.mDtls->GetRole() == JsepDtlsTransport::kJsepDtlsClient, digests,
       PrivacyRequested());
 

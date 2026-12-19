@@ -4,7 +4,6 @@
 
 package org.mozilla.gecko;
 
-import android.annotation.SuppressLint;
 import android.content.Context;
 import android.content.res.Configuration;
 import android.content.res.Resources;
@@ -150,6 +149,7 @@ public class GeckoThread extends Thread {
   public static final int FLAG_DISABLE_LOW_MEMORY_DETECTION =
       1 << 3; // Disable low-memory detection and notifications.
   public static final int FLAG_CHILD = 1 << 4; // This is a child process.
+  public static final int FLAG_THROW_JAVA_EXCEPTION_BEFORE_LOAD = 1 << 5; // Test-only.
 
   /* package */ static final String EXTRA_ARGS = "args";
 
@@ -316,7 +316,6 @@ public class GeckoThread extends Thread {
     setState(State.LIBS_READY);
   }
 
-  @SuppressLint("AppBundleLocaleChanges")
   @SuppressWarnings("deprecation")
   private static void useTraditionalChineseLocale(final Resources res) {
     final Locale mappedLocale = Locale.TRADITIONAL_CHINESE;
@@ -467,6 +466,10 @@ public class GeckoThread extends Thread {
 
     final Context context = GeckoAppShell.getApplicationContext();
     final List<String> env = getEnvFromExtras(mInitInfo.extras);
+
+    if ((mInitInfo.flags & FLAG_THROW_JAVA_EXCEPTION_BEFORE_LOAD) != 0) {
+      throw new RuntimeException("Throwing due to FLAG_THROW_JAVA_EXCEPTION_BEFORE_LOAD");
+    }
 
     // In Gecko, the native crash reporter is enabled by default in opt builds, and
     // disabled by default in debug builds. This may be inconsistent with whether a GeckoView
@@ -819,24 +822,6 @@ public class GeckoThread extends Thread {
       nativeOnResume();
     } else {
       queueNativeCallUntil(State.PROFILE_READY, GeckoThread.class, "nativeOnResume");
-    }
-  }
-
-  @WrapForJNI(stubName = "CreateServices", dispatchTo = "gecko")
-  private static native void nativeCreateServices(String category, String data);
-
-  public static void createServices(final String category, final String data) {
-    if (isStateAtLeast(State.PROFILE_READY)) {
-      nativeCreateServices(category, data);
-    } else {
-      queueNativeCallUntil(
-          State.PROFILE_READY,
-          GeckoThread.class,
-          "nativeCreateServices",
-          String.class,
-          category,
-          String.class,
-          data);
     }
   }
 

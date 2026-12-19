@@ -106,7 +106,6 @@ class FuzzyParser(BaseTryParser):
     common_groups = ["push", "task", "preset"]
     task_configs = [
         "artifact",
-        "browsertime",
         "chemspill-prio",
         "disable-pgo",
         "do-not-optimize",
@@ -127,7 +126,7 @@ class FuzzyParser(BaseTryParser):
     ]
 
 
-def run(
+def run(  # noqa: PLR0913
     metrics,
     update=False,
     query=None,

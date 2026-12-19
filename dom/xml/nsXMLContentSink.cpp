@@ -1040,8 +1040,7 @@ nsresult nsXMLContentSink::HandleStartElement(
 
   // Some HTML nodes need DoneCreatingElement() called to initialize
   // properly (eg form state restoration).
-  if (nsIContent::RequiresDoneCreatingElement(nodeInfo->NamespaceID(),
-                                              nodeInfo->NameAtom())) {
+  if (nsIContent::RequiresDoneCreatingElement(nodeInfo)) {
     content->DoneCreatingElement();
   }
 
@@ -1383,18 +1382,18 @@ nsXMLContentSink::ReportError(const char16_t* aErrorText,
 }
 
 nsresult nsXMLContentSink::AddAttributes(const char16_t** aAtts,
-                                         Element* aContent) {
+                                         Element* aElement) {
   // Add tag attributes to the content attributes
   RefPtr<nsAtom> prefix, localName;
   // Custom element constructors might have set our attributes already.
-  const bool mightHaveAttrs = aContent->HasCustomElementData();
+  const bool mightHaveAttrs = aElement->HasCustomElementData();
   while (*aAtts) {
     int32_t nameSpaceID;
     nsContentUtils::SplitExpatName(aAtts[0], getter_AddRefs(prefix),
                                    getter_AddRefs(localName), &nameSpaceID);
 
     // Add attribute to content
-    aContent->SetAttr(nameSpaceID, localName, prefix,
+    aElement->SetAttr(nameSpaceID, localName, prefix,
                       nsDependentString(aAtts[1]), mightHaveAttrs,
                       IsKnownNewAttr(!mightHaveAttrs));
     aAtts += 2;

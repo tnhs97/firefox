@@ -14,6 +14,7 @@ import mozilla.components.concept.engine.Engine
 import mozilla.components.concept.engine.mediaquery.PreferredColorScheme
 import mozilla.components.support.ktx.android.content.PreferencesHolder
 import mozilla.components.support.ktx.android.content.booleanPreference
+import mozilla.components.support.ktx.android.content.floatPreference
 import org.mozilla.focus.R
 import org.mozilla.focus.components.EngineProvider.NO_VALUE
 import org.mozilla.focus.nimbus.FocusNimbus
@@ -101,6 +102,27 @@ class Settings(private val context: Context) : PreferencesHolder {
             default = FocusNimbus.features.searchConfigV3.value().enabled,
         )
 
+    /** Indicates whether the engine adjusts the font size automatically. Defaults to true. */
+    var shouldUseAutoSize by
+        booleanPreference(
+            key = getPreferenceKey(R.string.pref_key_accessibility_auto_size),
+            default = true,
+        )
+
+    /** The font size factor that the engine uses when automatic font sizing is off. Defaults to 1. */
+    var fontSizeFactor by
+        floatPreference(
+            key = getPreferenceKey(R.string.pref_key_accessibility_font_scale),
+            default = 1f,
+        )
+
+    /** Indicates whether the engine allows zoom on all websites. Defaults to false. */
+    var forceEnableZoom by
+        booleanPreference(
+            key = getPreferenceKey(R.string.pref_key_accessibility_force_enable_zoom),
+            default = false,
+        )
+
     /** Checks if remote debugging via USB is enabled. Defaults to false. */
     fun shouldEnableRemoteDebugging(): Boolean =
         preferences.getBoolean(
@@ -115,6 +137,13 @@ class Settings(private val context: Context) : PreferencesHolder {
             false,
         )
 
+    /** Persists whether search suggestions are enabled. */
+    fun setShowSearchSuggestions(enabled: Boolean) {
+        preferences.edit {
+            putBoolean(getPreferenceKey(R.string.pref_key_show_search_suggestions), enabled)
+        }
+    }
+
     /** Checks if web fonts should be blocked for performance. Defaults to false. */
     fun shouldBlockWebFonts(): Boolean =
         preferences.getBoolean(
@@ -122,12 +151,22 @@ class Settings(private val context: Context) : PreferencesHolder {
             false,
         )
 
+    /** Persists whether web fonts should be blocked. */
+    fun setBlockWebFonts(enabled: Boolean) {
+        preferences.edit { putBoolean(getPreferenceKey(R.string.pref_key_performance_block_webfonts), enabled) }
+    }
+
     /** Checks if JavaScript should be blocked. Defaults to false. */
     fun shouldBlockJavaScript(): Boolean =
         preferences.getBoolean(
             getPreferenceKey(R.string.pref_key_performance_block_javascript),
             false,
         )
+
+    /** Persists whether JavaScript should be blocked. */
+    fun setBlockJavaScript(enabled: Boolean) {
+        preferences.edit { putBoolean(getPreferenceKey(R.string.pref_key_performance_block_javascript), enabled) }
+    }
 
     /**
      * Gets or sets the raw string value for the cookie blocking preference. It is recommended to use a typed version of
@@ -153,11 +192,21 @@ class Settings(private val context: Context) : PreferencesHolder {
      */
     fun shouldUseBiometrics(): Boolean = preferences.getBoolean(getPreferenceKey(R.string.pref_key_biometric), false)
 
+    /** Persists whether the app should be secured using biometric authentication. */
+    fun setUseBiometrics(enabled: Boolean) {
+        preferences.edit { putBoolean(getPreferenceKey(R.string.pref_key_biometric), enabled) }
+    }
+
     /**
      * Checks if the app should be in "secure mode", preventing screenshots and hiding content in the recent apps
      * switcher. Defaults to false.
      */
     fun shouldUseSecureMode(): Boolean = preferences.getBoolean(getPreferenceKey(R.string.pref_key_secure), false)
+
+    /** Persists whether the app should be in "secure mode". */
+    fun setUseSecureMode(enabled: Boolean) {
+        preferences.edit { putBoolean(getPreferenceKey(R.string.pref_key_secure), enabled) }
+    }
 
     /** Persists the name of the default search engine. */
     fun setDefaultSearchEngineByName(name: String) {
@@ -173,12 +222,26 @@ class Settings(private val context: Context) : PreferencesHolder {
             true,
         )
 
+    /** Persists whether URL autocomplete should use the shipped (pre-installed) domain list. */
+    fun setAutocompleteFromShippedDomainList(enabled: Boolean) {
+        preferences.edit {
+            putBoolean(getPreferenceKey(R.string.pref_key_autocomplete_preinstalled), enabled)
+        }
+    }
+
     /** Checks if URL autocomplete should use the custom (user-added) domain list. Defaults to true. */
     fun shouldAutocompleteFromCustomDomainList() =
         preferences.getBoolean(
             getPreferenceKey(R.string.pref_key_autocomplete_custom),
             true,
         )
+
+    /** Persists whether URL autocomplete should use the custom (user-added) domain list. */
+    fun setAutocompleteFromCustomDomainList(enabled: Boolean) {
+        preferences.edit {
+            putBoolean(getPreferenceKey(R.string.pref_key_autocomplete_custom), enabled)
+        }
+    }
 
     /** Checks if ad trackers should be blocked. Defaults to true. */
     fun shouldBlockAdTrackers() =
@@ -187,12 +250,22 @@ class Settings(private val context: Context) : PreferencesHolder {
             true,
         )
 
+    /** Persists whether ad trackers should be blocked. */
+    fun setBlockAdTrackers(enabled: Boolean) {
+        preferences.edit { putBoolean(getPreferenceKey(R.string.pref_key_privacy_block_ads), enabled) }
+    }
+
     /** Determines whether safe browsing should be enabled based on the user's preference. Defaults to true. */
     fun shouldUseSafeBrowsing() =
         preferences.getBoolean(
             getPreferenceKey(R.string.pref_key_safe_browsing),
             true,
         )
+
+    /** Persists whether safe browsing should be enabled. */
+    fun setUseSafeBrowsing(enabled: Boolean) {
+        preferences.edit { putBoolean(getPreferenceKey(R.string.pref_key_safe_browsing), enabled) }
+    }
 
     /** Checks if analytic trackers should be blocked. Defaults to true. */
     fun shouldBlockAnalyticTrackers() =
@@ -201,6 +274,11 @@ class Settings(private val context: Context) : PreferencesHolder {
             true,
         )
 
+    /** Persists whether analytic trackers should be blocked. */
+    fun setBlockAnalyticTrackers(enabled: Boolean) {
+        preferences.edit { putBoolean(getPreferenceKey(R.string.pref_key_privacy_block_analytics), enabled) }
+    }
+
     /** Checks if social media trackers should be blocked. Defaults to true. */
     fun shouldBlockSocialTrackers() =
         preferences.getBoolean(
@@ -208,12 +286,22 @@ class Settings(private val context: Context) : PreferencesHolder {
             true,
         )
 
+    /** Persists whether social media trackers should be blocked. */
+    fun setBlockSocialTrackers(enabled: Boolean) {
+        preferences.edit { putBoolean(getPreferenceKey(R.string.pref_key_privacy_block_social), enabled) }
+    }
+
     /** Checks if "other" trackers (e.g., content trackers) should be blocked. Defaults to false. */
     fun shouldBlockOtherTrackers() =
         preferences.getBoolean(
             getPreferenceKey(R.string.pref_key_privacy_block_other3),
             false,
         )
+
+    /** Persists whether "other" trackers should be blocked. */
+    fun setBlockOtherTrackers(enabled: Boolean) {
+        preferences.edit { putBoolean(getPreferenceKey(R.string.pref_key_privacy_block_other3), enabled) }
+    }
 
     /** Checks if the user has ever manually toggled the search suggestions setting. */
     fun userHasToggledSearchSuggestions(): Boolean =
@@ -330,6 +418,11 @@ class Settings(private val context: Context) : PreferencesHolder {
         } else {
             Engine.HttpsOnlyMode.DISABLED
         }
+    }
+
+    /** Persists whether HTTPS-Only Mode is enabled. */
+    fun setHttpsOnlyModeEnabled(enabled: Boolean) {
+        preferences.edit { putBoolean(getPreferenceKey(R.string.pref_key_https_only), enabled) }
     }
 
     /** Determines whether the daily usage ping for telemetry is enabled. */

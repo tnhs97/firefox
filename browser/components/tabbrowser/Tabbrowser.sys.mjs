@@ -5,6 +5,10 @@
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
+/**
+ * @import { AsyncTabSwitcher } from "./AsyncTabSwitcher.sys.mjs"
+ */
+
 const lazy = XPCOMUtils.declareLazy({
   AIWindow:
     "moz-src:///browser/components/aiwindow/ui/modules/AIWindow.sys.mjs",
@@ -26,6 +30,7 @@ const lazy = XPCOMUtils.declareLazy({
     "moz-src:///browser/components/miniwindow/MiniWindowManager.sys.mjs",
   NewTabPagePreloading:
     "moz-src:///browser/components/tabbrowser/NewTabPagePreloading.sys.mjs",
+  NimbusFeatures: "resource://nimbus/ExperimentAPI.sys.mjs",
   notificationEnableDelay: {
     pref: "security.notification_enable_delay",
     default: 500,
@@ -109,6 +114,9 @@ const {
 const DIRECTION_FORWARD = 1;
 const DIRECTION_BACKWARD = -1;
 const TAB_LABEL_MAX_LENGTH = 256;
+
+/** @type {WeakSet<MozBrowser>} */
+const browsersInitiatedFromNonWebControlled = new WeakSet();
 
 /**
  * Updates the User Context UI indicators if the browser is in a non-default context
@@ -222,27 +230,55 @@ export class Tabbrowser {
     },
   });
 
+  /**
+   * Creates the window's `Tabbrowser` as `window.gBrowser` and initializes it.
+   * Runs once per browser window, from the
+   * `browser-window-domcontentloaded-tabbrowser` category.
+   *
+   * @param {Window} window
+   */
   static create(window) {
     window.gBrowser = new Tabbrowser(window);
-    window.gBrowser.init();
+    window.gBrowser.#init();
   }
 
+  /**
+   * Tears down the window's `Tabbrowser` as the window unloads, from the
+   * `browser-window-unload-tabbrowser` category.
+   *
+   * @param {Window} window
+   */
   static destroy(window) {
-    window.gBrowser.destroy();
+    window.gBrowser.#uninit();
   }
 
-  init() {
-    /** @type {MozTabbrowserTabs} */
-    this.tabContainer = this.document.getElementById("tabbrowser-tabs");
-    this.tabGroupMenu = this.document.getElementById("tab-group-editor");
-    this.tabNoteMenu = this.document.getElementById("tab-note-menu");
-    this.tabbox = this.document.getElementById("tabbrowser-tabbox");
-    this.tabpanels = this.document.getElementById("tabbrowser-tabpanels");
-    this.pinnedTabsContainer = this.document.getElementById(
-      "pinned-tabs-container"
+  /**
+   * Finds the tab strip's elements, starts listening for the window events and
+   * observer notifications the class handles, and sets up the initial tab and
+   * its browser. `create` calls this.
+   */
+  #init() {
+    this.tabContainer = /** @type {MozTabbrowserTabs} */ (
+      this.document.getElementById("tabbrowser-tabs")
     );
-    this.splitViewCommandSet =
-      this.document.getElementById("splitViewCommands");
+    this.tabGroupMenu = /** @type {MozTabbrowserTabGroupMenu} */ (
+      this.document.getElementById("tab-group-editor")
+    );
+    this.tabNoteMenu = /** @type {MozTabbrowserTabNoteMenu} */ (
+      this.document.getElementById("tab-note-menu")
+    );
+    this.tabbox = /** @type {MozTabbox} */ (
+      this.document.getElementById("tabbrowser-tabbox")
+    );
+    this.tabpanels = /** @type {MozTabpanels} */ (
+      this.document.getElementById("tabbrowser-tabpanels")
+    );
+    this.pinnedTabsContainer = /** @type {MozArrowScrollbox} */ (
+      this.document.getElementById("pinned-tabs-container")
+    );
+    this.splitViewCommandSet = /** @type {XULElement} */ (
+      this.document.getElementById("splitViewCommands")
+    );
 
     Services.obs.addObserver(this, "contextual-identity-updated");
     Services.obs.addObserver(this, "intl:app-locales-changed");
@@ -300,22 +336,54 @@ export class Tabbrowser {
     this._initialized = true;
   }
 
+  /**
+   * The browser window this instance belongs to.
+   *
+   * @type {BrowserWindow}
+   */
   documentGlobal;
 
+  /**
+   * The document of the browser window this instance belongs to.
+   *
+   * @type {Document}
+   */
   document;
 
-  // `ownerDocument` stays available to consumers outside this module, which
-  // are updated separately.
-  get ownerDocument() {
-    return this.document;
-  }
+  /** @type {MozTabbrowserTabs} */
+  tabContainer;
 
-  // `TabMetrics` and `tabLocalization` are read from outside this module as
-  // `gBrowser.TabMetrics` and `gBrowser.tabLocalization`.
+  /** @type {MozTabbrowserTabGroupMenu} */
+  tabGroupMenu;
+
+  /** @type {MozTabbrowserTabNoteMenu} */
+  tabNoteMenu;
+
+  /** @type {MozTabbox} */
+  tabbox;
+
+  /** @type {MozTabpanels} */
+  tabpanels;
+
+  /** @type {MozArrowScrollbox} */
+  pinnedTabsContainer;
+
+  /** @type {XULElement} */
+  splitViewCommandSet;
+
+  /**
+   * The `TabMetrics` module, for callers outside this module that read it as
+   * `gBrowser.TabMetrics`.
+   */
   get TabMetrics() {
     return lazy.TabMetrics;
   }
 
+  /**
+   * A synchronous `Localization` for `browser/tabbrowser.ftl` and the brand
+   * name, for callers outside this module that read it as
+   * `gBrowser.tabLocalization`.
+   */
   get tabLocalization() {
     return lazy.tabLocalization;
   }
@@ -325,6 +393,13 @@ export class Tabbrowser {
     this.document = window.document;
   }
 
+  /**
+   * The kinds of tab closing. `warnAboutClosingTabs` uses this to decide
+   * whether to ask at all and which pref controls its dialog. `ALL` is closing
+   * a window; the others are the commands that close the other tabs, the tabs
+   * before or after a tab, the selected tabs, the duplicates of a tab, and
+   * every duplicate in the window.
+   */
   static closingTabsEnum = {
     ALL: 0,
     OTHER: 1,
@@ -362,6 +437,9 @@ export class Tabbrowser {
   /** @type {WeakSet<MozTabbrowserTab>} */
   static #tabsPendingPermitUnload = new WeakSet();
 
+  /** @type {WeakSet<MozTabbrowserTab>} */
+  static #unloadingTabs = new WeakSet();
+
   /** @type {WeakMap<MozTabbrowserTab, {uriIsAboutBlank: boolean, remoteType: string, usingPreloadedContent: boolean}>} */
   static #browserParams = new WeakMap();
 
@@ -373,6 +451,13 @@ export class Tabbrowser {
 
   /** @type {WeakMap<MozTabbrowserTab, Promise<MozFindbar | null>>} */
   static #pendingFindBars = new WeakMap();
+
+  /**
+   * Tabs whose find bar had focus when another tab was selected.
+   *
+   * @type {WeakSet<MozTabbrowserTab>}
+   */
+  static #tabsWithFocusedFindBar = new WeakSet();
 
   /**
    * The timestamp part of the last generated tab group ID, shared by all
@@ -392,6 +477,18 @@ export class Tabbrowser {
   /** @type {WeakMap<MozTabbrowserTab, string>} */
   static #fullLabels = new WeakMap();
 
+  /** @type {WeakMap<MozBrowser, MozNotificationBox>} */
+  static #notificationBoxes = new WeakMap();
+
+  /** @type {WeakMap<MozBrowser, string>} */
+  static #urlbarOverrideValuesAtBeforeTabSwitch = new WeakMap();
+
+  /** @type {WeakMap<MozBrowser, Promise<void>>} */
+  #pendingUrlbarFocus = new WeakMap();
+
+  /** @type {WeakMap<MozBrowser, nsIURI>} */
+  static #lazyBrowserURIs = new WeakMap();
+
   /** @type {WeakMap<MozTabbrowserTab, MozTabbrowserTab>} */
   static #successors = new WeakMap();
 
@@ -401,28 +498,54 @@ export class Tabbrowser {
   /** @type {WeakMap<MozTabbrowserTab, MozTabbrowserTab>} */
   #lastRelatedTabMap = new WeakMap();
 
+  /** @type {TabbrowserProgressListener[]} */
   #progressListeners = [];
 
+  /** @type {TabbrowserTabsProgressListener[]} */
   #tabsProgressListeners = [];
 
+  /**
+   * Whether the selected tab is loading, as last reported to the window's
+   * progress listeners. A tab switch compares it with the target tab's `busy`
+   * attribute and sends the listeners a start or stop for the difference.
+   */
   _isBusy = false;
 
   #awaitingToggleCaretBrowsingPrompt = false;
 
+  #destroyed = false;
+
+  /**
+   * Whether `previewTab` has selected a tab temporarily. `previewTab` describes
+   * what a tab switch skips in preview mode.
+   */
   #previewMode = false;
 
+  /**
+   * Whether `updateCurrentBrowser` is inside its call to the async tab
+   * switcher's `requestTab`. The switcher can show the target tab and adjust focus
+   * within that call, before the address bar has been updated for the target
+   * tab.
+   */
   #asyncTabSwitching = false;
 
   /** @type {Function} */
   #defaultDropLinkHandler;
 
+  /**
+   * The search text that the last open find bar had when its tab was switched
+   * away from. A newly created find bar starts with it.
+   */
   #lastFindValue = "";
 
+  /** @type {MozTabbrowserTab[]} */
   _tabLayerCache = [];
 
   /**
    * Binding from browser to tab. Per window, because callers of
    * getTabForBrowser treat a miss as the browser belonging to another window.
+   *
+   * @type {WeakMap<MozBrowser, MozTabbrowserTab>}
    */
   #tabForBrowser = new WeakMap();
 
@@ -480,22 +603,42 @@ export class Tabbrowser {
     "audioMuted",
   ];
 
+  /** @type {Set<MozTabbrowserTab>} */
   _removingTabs = new Set();
 
+  /** @type {WeakSet<MozTabbrowserTab>} */
   #multiSelectedTabsSet = new WeakSet();
 
+  /** @type {WeakReferenceTo<MozTabbrowserTab>|null} */
   #lastMultiSelectedTabRef = null;
 
+  /**
+   * Whether `clearMultiSelectedTabs` does nothing. `removeTabs` and
+   * `#switchToNextMultiSelectedTab` hold it while they select tabs, since
+   * selecting a tab clears the multiselection otherwise.
+   */
   #clearMultiSelectionLocked = false;
 
+  /**
+   * Whether `lockClearMultiSelectionOnce` took the lock, so that the next
+   * `clearMultiSelectedTabs` call releases it. When false, the lock stays
+   * until its holder releases it.
+   */
   #clearMultiSelectionLockedOnce = false;
 
   #multiSelectChangeStarted = false;
 
+  /** @type {Set<MozTabbrowserTab>} */
   #multiSelectChangeAdditions = new Set();
 
+  /** @type {Set<MozTabbrowserTab>} */
   #multiSelectChangeRemovals = new Set();
 
+  /**
+   * Whether the selected tab changed during the open batch of multiselection
+   * changes, so that `#endMultiSelectChange` dispatches `TabMultiSelect` even
+   * if the multiselection didn't change.
+   */
   #multiSelectChangeSelected = false;
 
   /**
@@ -504,6 +647,15 @@ export class Tabbrowser {
    */
   #windowIsClosing = false;
 
+  /**
+   * A browser that has loaded the new tab page ahead of time, for the next new
+   * tab to take over. It has no tab. NewTabPagePreloading creates it, and sets
+   * it back to null when a tab or another window takes it over. It also removes
+   * the browser when the window closes, when the window switches into or out of
+   * AI window mode, and when the browser's content process crashes.
+   *
+   * @type {MozBrowser|null}
+   */
   preloadedBrowser = null;
 
   /**
@@ -531,15 +683,14 @@ export class Tabbrowser {
     },
   });
 
-  /**
-   * List of browsers whose docshells must be active in order for print preview
-   * to work.
-   */
-  _printPreviewBrowsers = new Set();
-
   /** @type {MozTabSplitViewWrapper} */
   #activeSplitView = null;
 
+  /**
+   * The split view shown in the content area, or null if none is.
+   *
+   * @type {MozTabSplitViewWrapper|null}
+   */
   get activeSplitView() {
     return this.#activeSplitView;
   }
@@ -559,6 +710,7 @@ export class Tabbrowser {
     return browsers;
   }
 
+  /** @type {AsyncTabSwitcher|null} */
   _switcher = null;
 
   /**
@@ -566,18 +718,40 @@ export class Tabbrowser {
    */
   #tabSelectTimestamps = [];
 
+  /**
+   * All tabs in this window, in tab strip order. Includes hidden tabs, tabs in
+   * collapsed groups, closing tabs and the Firefox View tab.
+   *
+   * @type {MozTabbrowserTab[]}
+   */
   get tabs() {
     return this.tabContainer.allTabs;
   }
 
+  /**
+   * The tab groups in this window, in tab strip order.
+   *
+   * @type {MozTabbrowserTabGroup[]}
+   */
   get tabGroups() {
     return this.tabContainer.allGroups;
   }
 
+  /**
+   * The split views in this window, in tab strip order, including split views
+   * inside tab groups.
+   *
+   * @type {MozTabSplitViewWrapper[]}
+   */
   get splitViews() {
     return this.tabContainer.allSplitViews;
   }
 
+  /**
+   * The tabs in collapsed tab groups, excluding hidden and closing tabs.
+   *
+   * @type {MozTabbrowserTab[]}
+   */
   get tabsInCollapsedTabGroups() {
     return this.tabGroups
       .filter(tabGroup => tabGroup.collapsed)
@@ -585,16 +759,45 @@ export class Tabbrowser {
       .filter(tab => !tab.hidden && !tab.closing);
   }
 
-  addEventListener(...args) {
-    this.tabpanels.addEventListener(...args);
+  /**
+   * Adds the listener to the element that holds every tab's browser, so it
+   * receives the events that bubble up from the tabs' browsers.
+   *
+   * @param {string} type
+   * @param {EventListenerOrEventListenerObject} listener
+   * @param {boolean | AddEventListenerOptions} [options]
+   * @param {boolean} [wantsUntrusted]
+   */
+  addEventListener(type, listener, options, wantsUntrusted) {
+    /** @type {GeckoEventTarget} */ (this.tabpanels).addEventListener(
+      type,
+      listener,
+      options,
+      wantsUntrusted
+    );
   }
 
-  removeEventListener(...args) {
-    this.tabpanels.removeEventListener(...args);
+  /**
+   * Removes a listener added with `addEventListener` from the element that
+   * holds every tab's browser.
+   *
+   * @param {string} type
+   * @param {EventListenerOrEventListenerObject} listener
+   * @param {boolean | EventListenerOptions} [options]
+   */
+  removeEventListener(type, listener, options) {
+    this.tabpanels.removeEventListener(type, listener, options);
   }
 
-  dispatchEvent(...args) {
-    return this.tabpanels.dispatchEvent(...args);
+  /**
+   * Dispatches the event on the element that holds every tab's browser, where
+   * listeners added with `addEventListener` receive it.
+   *
+   * @param {Event} event
+   * @returns {boolean}
+   */
+  dispatchEvent(event) {
+    return this.tabpanels.dispatchEvent(event);
   }
 
   /**
@@ -648,6 +851,11 @@ export class Tabbrowser {
     return this.tabContainer.visibleTabs;
   }
 
+  /**
+   * The number of pinned tabs in `tabs`, which lists pinned tabs first.
+   *
+   * @type {number}
+   */
   get pinnedTabCount() {
     for (var i = 0; i < this.tabs.length; i++) {
       if (!this.tabs[i].pinned) {
@@ -657,6 +865,17 @@ export class Tabbrowser {
     return i;
   }
 
+  /**
+   * Selects a tab. `selectedTab`, `selectedBrowser` and the `TabSelect` event
+   * update before this returns; the async tab switcher shows the tab's
+   * content later.
+   *
+   * Does nothing while a window-modal dialog is open, or when the window or
+   * screen is being shared and the shared-tab warning shows instead.
+   *
+   * @param {MozTabbrowserTab} val
+   * @param {TabMetricsContext} [metricsContext]
+   */
   setSelectedTab(val, metricsContext = null) {
     if (this.selectedTab === val) {
       return;
@@ -664,8 +883,7 @@ export class Tabbrowser {
 
     if (
       this.documentGlobal.gSharedTabWarning.willShowSharedTabWarning(val) ||
-      this.document.documentElement.hasAttribute("window-modal-open") ||
-      this.documentGlobal.gNavToolbox.collapsed
+      this.document.documentElement.hasAttribute("window-modal-open")
     ) {
       return;
     }
@@ -678,23 +896,41 @@ export class Tabbrowser {
     );
   }
 
+  /** @type {MozTabbrowserTab} */
   #selectedTab = null;
 
   /** @type {MozBrowser} */
   #selectedBrowser = null;
 
-  set selectedTab(val) {
-    this.setSelectedTab(val);
-  }
-
+  /**
+   * The selected tab. Setting it calls `setSelectedTab` without a metrics
+   * context.
+   *
+   * @returns {MozTabbrowserTab}
+   */
   get selectedTab() {
     return this.#selectedTab;
   }
 
+  set selectedTab(val) {
+    this.setSelectedTab(val);
+  }
+
+  /**
+   * The browser of the selected tab.
+   *
+   * @returns {MozBrowser}
+   */
   get selectedBrowser() {
     return this.#selectedBrowser;
   }
 
+  /**
+   * The browsers showing content: those of the active split view, or else
+   * just `selectedBrowser`.
+   *
+   * @returns {MozBrowser[]}
+   */
   get selectedBrowsers() {
     const splitViewBrowsers = this.splitViewBrowsers;
     return splitViewBrowsers.length
@@ -702,6 +938,14 @@ export class Tabbrowser {
       : [this.#selectedBrowser];
   }
 
+  /**
+   * Creates the browser for the tab the window starts with and links the two.
+   * The browser's remote type comes from a tab the window adopts, else from the
+   * window's opener, else from the first URI the window loads. When that URI is
+   * still waiting on the session store, it falls back to the privileged about
+   * process. This can't wait for the URI, since `selectedBrowser` has to exist
+   * from the start.
+   */
   #setupInitialBrowserAndTab() {
     // See browser.js for the meaning of window.arguments.
     // Bug 1485961 covers making this more sane.
@@ -890,6 +1134,12 @@ export class Tabbrowser {
     );
   }
 
+  /**
+   * Shows the selected tab's container in the toolbar's container indicator,
+   * with its label, color and icon, and hides the indicator for a tab outside a
+   * container. While the container creation panel is open, the indicator stays
+   * shown, since the panel anchors to it.
+   */
   #updateUserContextUIIndicator() {
     function replaceContainerClass(classType, element, value) {
       let prefix = "identity-" + classType + "-";
@@ -906,14 +1156,16 @@ export class Tabbrowser {
       }
     }
 
-    let hbox = this.document.getElementById("userContext-icons");
+    let hbox = /** @type {XULElement} */ (
+      this.document.getElementById("userContext-icons")
+    );
 
     let userContextId = this.selectedBrowser.getAttribute("usercontextid");
     if (!userContextId) {
       // The container-creation panel can temporarily reveal this indicator to
       // use it as its anchor; don't hide it again while that panel is up.
-      let creationPanel = this.document.getElementById(
-        "containerCreation-panel"
+      let creationPanel = /** @type {XULPopupElement} */ (
+        this.document.getElementById("containerCreation-panel")
       );
       if (creationPanel && creationPanel.state != "closed") {
         return;
@@ -1001,6 +1253,21 @@ export class Tabbrowser {
     return this.selectedBrowser.reload();
   }
 
+  /**
+   * Reloads the selected tab and any other multiselected tabs.
+   *
+   * A tab that needs a different process for its URL gets a new browser,
+   * which loads the URL with `reloadFlags` and keeps the tab's temporary
+   * permissions.
+   *
+   * Any other tab reloads its current browser, adding
+   * `LOAD_FLAGS_USER_ACTIVATION` to `reloadFlags` when the reload comes from a
+   * click or key press in the window moments earlier, and clears the tab's
+   * temporarily blocked permissions.
+   *
+   * @param {number} reloadFlags
+   *   `nsIWebNavigation` `LOAD_FLAGS_*` values.
+   */
   reloadWithFlags(reloadFlags) {
     const unchangedRemoteness = [];
 
@@ -1045,8 +1312,14 @@ export class Tabbrowser {
       // Also reset DOS mitigations for the basic auth prompt on reload.
       delete tab.linkedBrowser.authPromptAbuseCounter;
     }
-    this.documentGlobal.gIdentityHandler.hidePopup();
-    this.documentGlobal.gPermissionPanel.hidePopup();
+
+    // When remoteness changes, the new browser starts out at about:blank, so
+    // gIdentityHandler.updateIdentity sees a location change and closes these
+    // panels.
+    if (unchangedRemoteness.includes(this.selectedTab)) {
+      this.documentGlobal.gIdentityHandler.hidePopup();
+      this.documentGlobal.gPermissionPanel.hidePopup();
+    }
 
     if (this.document.hasValidTransientUserGestureActivation) {
       reloadFlags |= Ci.nsIWebNavigation.LOAD_FLAGS_USER_ACTIVATION;
@@ -1247,6 +1520,12 @@ export class Tabbrowser {
     return this.selectedBrowser.urlbarOverrideValue;
   }
 
+  /**
+   * Shares the find shortcut's key and modifiers with content processes as
+   * `Findbar:Shortcut`, once per parent process. `FindBarChild` matches key
+   * presses against it to tell when the find bar is opening in the parent, so
+   * it can pass on the key presses that follow instead of losing them.
+   */
   #setFindbarData() {
     // Ensure we know what the find bar key is in the content process:
     let { sharedData } = Services.ppmm;
@@ -1327,10 +1606,12 @@ export class Tabbrowser {
    * @return the created findbar, or null if the window or tab is closed/closing.
    */
   async #createFindBar(aTab) {
-    let findBar = this.document.createXULElement("findbar");
+    let findBar = /** @type {MozFindbar} */ (
+      this.document.createXULElement("findbar")
+    );
     let browser = this.getBrowserForTab(aTab);
 
-    browser.parentNode.insertAdjacentElement("afterend", findBar);
+    browser.parentElement.insertAdjacentElement("afterend", findBar);
 
     await new Promise(r => this.documentGlobal.requestAnimationFrame(r));
     Tabbrowser.#pendingFindBars.delete(aTab);
@@ -1350,6 +1631,15 @@ export class Tabbrowser {
     return findBar;
   }
 
+  /**
+   * Moves the window's status panel, the overlay that shows a hovered link's
+   * URL, next to a browser. There is one per window, which sits next to the
+   * selected browser, except in split view, where it moves to the panel the
+   * mouse is over and back to the selected browser when the mouse leaves.
+   *
+   * @param {MozBrowser} [browser]
+   *   Defaults to the selected browser.
+   */
   appendStatusPanel(browser = this.selectedBrowser) {
     browser.insertAdjacentElement(
       "afterend",
@@ -1363,6 +1653,15 @@ export class Tabbrowser {
     this.tabContainer._updateCloseButtons();
   }
 
+  /**
+   * Reports a pin or unpin that has already happened: tells the tab's browsing
+   * context whether it is an app tab, records the metric and dispatches
+   * `TabPinned` or `TabUnpinned` on the tab.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @param {object} [options]
+   * @param {TabMetricsContext} [options.metricsContext]
+   */
   #notifyPinnedStatus(
     aTab,
     { metricsContext = this.TabMetrics.UNKNOWN_CONTEXT } = {}
@@ -1448,6 +1747,17 @@ export class Tabbrowser {
     this.#notifyPinnedStatus(aTab, { metricsContext });
   }
 
+  /**
+   * Selects `aTab` while `aCallback` runs, then selects the previously
+   * selected tab again, even if `aCallback` throws. Neither switch dispatches
+   * `TabSelect` or changes the multiselection, last-accessed times or the
+   * window title. When `setSelectedTab` refuses the switch,
+   * `aCallback` runs with the selection unchanged.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @param {Function} aCallback
+   *   Called synchronously with no arguments.
+   */
   previewTab(aTab, aCallback) {
     let currentTab = this.selectedTab;
     try {
@@ -1461,10 +1771,25 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Returns the browser of the tab at a given index in `tabs`.
+   *
+   * @param {number} aIndex
+   * @returns {MozBrowser|undefined}
+   *   The browser, or undefined if no tab has that index.
+   */
   getBrowserAtIndex(aIndex) {
     return this.browsers[aIndex];
   }
 
+  /**
+   * Returns the browser in this window with the given outer window ID.
+   *
+   * @param {number} aID
+   *   The outer window ID of the browser's top-level content window.
+   * @returns {MozBrowser|null}
+   *   The browser, or null if no tab's browser has that ID.
+   */
   getBrowserForOuterWindowID(aID) {
     for (let b of this.browsers) {
       if (b.outerWindowID == aID) {
@@ -1475,47 +1800,99 @@ export class Tabbrowser {
     return null;
   }
 
+  /**
+   * Returns the tab that a browser belongs to.
+   *
+   * @param {MozBrowser} aBrowser
+   * @returns {MozTabbrowserTab|undefined}
+   *   The tab, or undefined if `aBrowser` isn't the browser of a tab in this
+   *   window.
+   */
   getTabForBrowser(aBrowser) {
     return this.#tabForBrowser.get(aBrowser);
   }
 
+  /**
+   * Returns the panel that holds a browser, the `<tabpanels>` child that a
+   * tab's `linkedPanel` names by its id.
+   *
+   * @param {MozBrowser} [aBrowser]
+   *   Defaults to the selected browser.
+   * @returns {XULElement}
+   */
   getPanel(aBrowser) {
-    return this.getBrowserContainer(aBrowser).parentNode;
+    return /** @type {XULElement} */ (
+      this.getBrowserContainer(aBrowser).parentNode
+    );
   }
 
+  /**
+   * Returns the `.browserContainer` element that wraps a browser's stack
+   * inside its panel. Split view puts a panel's notification box here.
+   *
+   * @param {MozBrowser} [aBrowser]
+   *   Defaults to the selected browser.
+   * @returns {XULElement}
+   */
   getBrowserContainer(aBrowser) {
-    return (aBrowser || this.selectedBrowser).parentNode.parentNode;
+    return /** @type {XULElement} */ (
+      (aBrowser || this.selectedBrowser).parentNode.parentNode
+    );
   }
 
+  /** @type {MozNamedDeck|null} */
   #tabNotificationDeck = null;
+  /**
+   * Returns the deck that shows the selected tab's notification box above
+   * the content area, creating it on first use. This deck doesn't handle
+   * split view: a notification box of a tab in the active split view goes
+   * into that tab's `getBrowserContainer` instead, so that each panel shows
+   * its own, and moves between there and this deck as the split view
+   * activates and deactivates.
+   *
+   * @returns {MozNamedDeck}
+   */
   getTabNotificationDeck() {
     if (!this.#tabNotificationDeck) {
-      let template = this.document.getElementById(
-        "tab-notification-deck-template"
+      let template = /** @type {HTMLTemplateElement} */ (
+        this.document.getElementById("tab-notification-deck-template")
       );
       template.replaceWith(template.content);
-      this.#tabNotificationDeck = this.document.getElementById(
-        "tab-notification-deck"
+      this.#tabNotificationDeck = /** @type {MozNamedDeck} */ (
+        this.document.getElementById("tab-notification-deck")
       );
     }
     return this.#tabNotificationDeck;
   }
 
   #nextNotificationBoxId = 0;
+  /**
+   * Returns the box that holds a tab's notification bars, creating it on
+   * first use. Use `readNotificationBox` to check for notifications without
+   * creating one.
+   *
+   * @param {MozBrowser} [aBrowser]
+   *   Defaults to the selected browser.
+   * @returns {MozNotificationBox}
+   */
   getNotificationBox(aBrowser) {
     let browser = aBrowser || this.selectedBrowser;
-    if (!browser._notificationBox) {
-      browser._notificationBox =
-        new this.documentGlobal.MozElements.NotificationBox(element => {
+    let notificationBox = Tabbrowser.#notificationBoxes.get(browser);
+    if (!notificationBox) {
+      notificationBox = new this.documentGlobal.MozElements.NotificationBox(
+        element => {
           element.setAttribute("notificationside", "top");
           element.setAttribute(
             "name",
             `tab-notification-box-${this.#nextNotificationBoxId++}`
           );
           this.#insertNotificationBox(browser, element);
-        }, lazy.notificationEnableDelay);
+        },
+        lazy.notificationEnableDelay
+      );
+      Tabbrowser.#notificationBoxes.set(browser, notificationBox);
     }
-    return browser._notificationBox;
+    return notificationBox;
   }
 
   /**
@@ -1553,11 +1930,26 @@ export class Tabbrowser {
     return this.#activeSplitView && tab?.splitview === this.#activeSplitView;
   }
 
+  /**
+   * Returns a tab's notification box if `getNotificationBox` has created
+   * one, or null.
+   *
+   * @param {MozBrowser} [aBrowser]
+   *   Defaults to the selected browser.
+   * @returns {MozNotificationBox|null}
+   */
   readNotificationBox(aBrowser) {
     let browser = aBrowser || this.selectedBrowser;
-    return browser._notificationBox || null;
+    return Tabbrowser.#notificationBoxes.get(browser) || null;
   }
 
+  /**
+   * Shows the browser's notification box in the shared tab notification deck,
+   * or no box if the browser has none. Does nothing before the deck exists, or
+   * when the box sits elsewhere, e.g. in a split view's panel.
+   *
+   * @param {MozBrowser} aBrowser
+   */
   #updateVisibleNotificationBox(aBrowser) {
     if (!this.#tabNotificationDeck) {
       // If the deck hasn't been created we don't need to create it here.
@@ -1576,6 +1968,13 @@ export class Tabbrowser {
       : "";
   }
 
+  /**
+   * Returns the `TabDialogBox` of the given browser, creating it on first use.
+   * It opens tab-level and content-level dialogs over the browser's content.
+   *
+   * @param {MozBrowser} aBrowser
+   * @throws {Error} If `aBrowser` is missing.
+   */
   getTabDialogBox(aBrowser) {
     // Must not use `this`: ContentDispatchChooser reads this method off
     // window.gBrowser and calls it without a receiver.
@@ -1591,16 +1990,42 @@ export class Tabbrowser {
     return aBrowser.tabDialogBox;
   }
 
-  getTabFromAudioEvent(aEvent) {
+  /**
+   * Returns the tab of the browser that dispatched an audio playback event.
+   *
+   * @param {Event} aEvent
+   * @returns {MozTabbrowserTab|null}
+   *   The tab, or null for an untrusted event.
+   */
+  #getTabFromAudioEvent(aEvent) {
     if (!aEvent.isTrusted) {
       return null;
     }
 
-    var browser = aEvent.originalTarget;
+    var browser = /** @type {MozBrowser} */ (aEvent.originalTarget);
     var tab = this.getTabForBrowser(browser);
     return tab;
   }
 
+  /**
+   * Calls `aMethod` on every progress listener that implements it, reporting a
+   * listener's error to the console without stopping the others. Listeners added
+   * with `addProgressListener` hear only about the selected browser. Listeners
+   * added with `addTabsProgressListener` hear about every browser, which is
+   * prepended to `aArguments` for them.
+   *
+   * @param {MozBrowser|null} aBrowser
+   *   Defaults to the selected browser.
+   * @param {string} aMethod
+   * @param {any[]} aArguments
+   * @param {boolean} [aCallGlobalListeners]
+   *   Whether to call the `addProgressListener` listeners.
+   * @param {boolean} [aCallTabsListeners]
+   *   Whether to call the `addTabsProgressListener` listeners.
+   * @returns {boolean}
+   *   False if any listener returned a falsy value, which lets a listener block
+   *   a refresh from `onRefreshAttempted`.
+   */
   _callProgressListeners(
     aBrowser,
     aMethod,
@@ -1652,12 +2077,33 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Sets the tab's icon and tells progress listeners through
+   * `onLinkIconAvailable`. Only `chrome:`, `about:`, `resource:` and `data:`
+   * URLs are accepted; anything else is reported to the console and ignored,
+   * so a remote icon has to be fetched first, as `LinkHandlerParent` does.
+   * Dispatches `TabAttrModified` for `image` when the icon changed.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @param {string|nsIURI|null} [aIconURL]
+   *   The icon. An empty value or null clears it.
+   * @param {string|nsIURI} [aOriginalURL]
+   *   The URL the icon was loaded from, passed on to the progress listeners.
+   * @param {boolean} [aClearImageFirst]
+   *   Whether to remove the old icon before showing the new one. By default
+   *   the icon is replaced in place, which avoids a flicker when a page sets
+   *   its icon repeatedly.
+   */
   setIcon(
     aTab,
     aIconURL = "",
     aOriginalURL = aIconURL,
     aClearImageFirst = false
   ) {
+    /**
+     * @param {string|nsIURI|null} url
+     * @returns {string|null}
+     */
     let makeString = url => (url instanceof Ci.nsIURI ? url.spec : url);
 
     aIconURL = makeString(aIconURL);
@@ -1704,7 +2150,11 @@ export class Tabbrowser {
     ]);
   }
 
-  // Used for refreshing the icons when the color scheme changes.
+  /**
+   * Has the content processes render the tabs' SVG icons again when the color
+   * scheme changes. Does nothing unless `browser.tabs.remoteSVGIconDecoding` is
+   * set.
+   */
   #maybeRefreshIcons() {
     if (!lazy.remoteSVGIconDecoding) {
       return;
@@ -1727,6 +2177,15 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Returns a URL that has the browser's content process render the SVG icon
+   * at `aUrl`, at tab icon size for the current device pixel ratio and color
+   * scheme, so that the parent process never decodes the page's SVG.
+   *
+   * @param {MozBrowser} browser
+   * @param {string} aUrl
+   * @returns {string}
+   */
   #getMozRemoteImageURLForSvg(browser, aUrl) {
     let options = {
       // 16px is hardcoded for .tab-icon-image in tabs.css
@@ -1748,11 +2207,31 @@ export class Tabbrowser {
     return lazy.FaviconUtils.getMozRemoteImageURL(aUrl, options);
   }
 
+  /**
+   * The icon URL last passed to `setIcon`, which can differ from the tab's
+   * `image` attribute.
+   *
+   * @param {MozTabbrowserTab} [aTab]
+   *   Defaults to the selected tab.
+   * @returns {string|null}
+   */
   getIcon(aTab) {
     let browser = aTab ? this.getBrowserForTab(aTab) : this.selectedBrowser;
     return browser.mIconURL;
   }
 
+  /**
+   * Records a page's description and preview image, as read from its meta
+   * tags by `ContentMetaChild`: in the Places history entry for `aURL`, and
+   * the description in the tab's `description` property.
+   *
+   * @param {MozTabbrowserTab} [tab]
+   * @param {string} [aURL]
+   *   The page URL. Without one, history isn't updated.
+   * @param {string} [aDescription]
+   * @param {string} [aPreviewImage]
+   *   The preview image URL.
+   */
   setPageInfo(tab, aURL, aDescription, aPreviewImage) {
     if (aURL) {
       let pageInfo = {
@@ -1767,9 +2246,22 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * @typedef {{
+   *   mainWindowTitle: string,
+   *   privateWindowTitle: string,
+   *   privateWindowSuffixForContent: string,
+   * }} CachedTitleInfo
+   */
+
+  /** @type {CachedTitleInfo|null} */
   #cachedTitleInfo = null;
+  /**
+   * Caches the localized strings that window titles are built from. The cache
+   * is filled on first use and again when the app locale changes.
+   */
   #populateTitleCache() {
-    this.#cachedTitleInfo = {};
+    this.#cachedTitleInfo = /** @type {CachedTitleInfo} */ ({});
     for (let id of [
       "mainWindowTitle",
       "privateWindowTitle",
@@ -1832,6 +2324,20 @@ export class Tabbrowser {
     );
   }
 
+  /**
+   * Returns the part of the window title that comes from the page: the window's
+   * title preface and the tab's label when that is the page's title. A
+   * chromeless window or an extension's popup window, which has no address
+   * bar, first shows where the page is from, to prevent spoofing: its origin,
+   * the full URL of an about: page, or the extension's name for its own pages.
+   * Returns an empty string when `privacy.exposeContentTitleInWindow` is
+   * false, when `privacy.exposeContentTitleInWindow.pbm` is false in a private
+   * window, or in a private window that `WindowLock` has locked, e.g. when the
+   * screen locked, until the user authenticates with the operating system.
+   *
+   * @param {MozBrowser} browser
+   * @returns {string}
+   */
   #determineContentTitle(browser) {
     let title = "";
     if (
@@ -1859,8 +2365,8 @@ export class Tabbrowser {
         } else if (uri.scheme == "moz-extension") {
           const ext = WebExtensionPolicy.getByHostname(uri.host);
           if (ext && ext.name) {
-            let extensionLabel = this.document.getElementById(
-              "urlbar-label-extension"
+            let extensionLabel = /** @type {XULTextElement} */ (
+              this.document.getElementById("urlbar-label-extension")
             );
             prefix = `${extensionLabel.value} (${ext.name})`;
           }
@@ -1885,6 +2391,22 @@ export class Tabbrowser {
     return title;
   }
 
+  /**
+   * The window title to show for a browser: its page title, then the profile
+   * name when there are several profiles, then the brand name, joined with
+   * " — ". In a Taskbar Tab window, the Taskbar Tab's title, which includes
+   * the profile and brand names, follows the page title instead.
+   *
+   * The page title is left out when the tab's label isn't a content title,
+   * when the content-title prefs hide it (in a private window, a separate
+   * pref), and while the window is locked. Extension popup and chromeless
+   * windows prefix it with the page's scheme and host to prevent spoofing.
+   * On macOS the brand name shows only without a page title, and a private
+   * window adds a suffix after a page title.
+   *
+   * @param {MozBrowser} browser
+   * @returns {string}
+   */
   getWindowTitleForBrowser(browser) {
     if (!this.#cachedTitleInfo) {
       this.#populateTitleCache();
@@ -1931,10 +2453,25 @@ export class Tabbrowser {
     return parts.filter(p => !!p).join(" — ");
   }
 
+  /**
+   * Updates the window title for the selected tab.
+   */
   updateTitlebar() {
     this.document.title = this.getWindowTitleForBrowser(this.selectedBrowser);
   }
 
+  /**
+   * Brings the window up to date with the tab selected in `tabContainer`:
+   * `selectedTab` and `selectedBrowser`, the replay to global progress
+   * listeners, the `TabSelect` event and the window title. The tabbrowser
+   * calls it when the selection changes, so callers select a tab through
+   * `selectedTab` instead.
+   *
+   * @param {boolean} [aForceUpdate]
+   *   Whether to update even when the selected browser hasn't changed, as
+   *   after swapping another browser's content into the selected tab. A
+   *   forced update doesn't start the async tab switcher.
+   */
   updateCurrentBrowser(aForceUpdate) {
     let newBrowser = this.getBrowserAtIndex(this.tabContainer.selectedIndex);
     if (this.selectedBrowser == newBrowser && !aForceUpdate) {
@@ -2252,6 +2789,26 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Prepares focus for a tab switch, just before the switch shows the target
+   * tab. Remembers whether the address bar and the previous tab's find bar had
+   * focus, so that `_adjustFocusAfterTabSwitch` can restore it when the user
+   * comes back to the previous tab. Moves focus to the target tab if it was on
+   * the previous tab. In a multiprocess window, it otherwise clears focus, so
+   * that `_adjustFocusAfterTabSwitch` can tell whether something took focus
+   * during the switch. Focus stays where it is if it's on the target tab or
+   * its browser, or on the address bar when that had focus in the target tab
+   * too. Does nothing in preview mode.
+   *
+   * With async tab switching, it also records the target browser's
+   * `urlbarOverrideValue`, so that `_adjustFocusAfterTabSwitch` won't select
+   * the address bar's text if the user types there during the switch.
+   *
+   * @param {MozTabbrowserTab} oldTab
+   *   The previous tab.
+   * @param {MozTabbrowserTab} newTab
+   *   The target tab.
+   */
   _adjustFocusBeforeTabSwitch(oldTab, newTab) {
     if (this.#previewMode) {
       return;
@@ -2264,14 +2821,22 @@ export class Tabbrowser {
       this.documentGlobal.gURLBar.focused;
 
     if (this.#asyncTabSwitching) {
-      newBrowser._urlbarOverrideValueAtBeforeTabSwitch =
-        newBrowser.urlbarOverrideValue;
+      Tabbrowser.#urlbarOverrideValuesAtBeforeTabSwitch.set(
+        newBrowser,
+        newBrowser.urlbarOverrideValue
+      );
     }
 
     if (this.isFindBarInitialized(oldTab)) {
       let findBar = this.getCachedFindBar(oldTab);
-      oldTab._findBarFocused =
-        !findBar.hidden && findBar._findField.getAttribute("focused") == "true";
+      if (
+        !findBar.hidden &&
+        findBar._findField.getAttribute("focused") == "true"
+      ) {
+        Tabbrowser.#tabsWithFocusedFindBar.add(oldTab);
+      } else {
+        Tabbrowser.#tabsWithFocusedFindBar.delete(oldTab);
+      }
     }
 
     let activeEl = this.document.activeElement;
@@ -2293,11 +2858,41 @@ export class Tabbrowser {
       if (!keepFocusOnUrlBar) {
         // Clear focus so that _adjustFocusAfterTabSwitch can detect if
         // some element has been focused and respect that.
-        this.document.activeElement.blur();
+        /** @type {HTMLElement | XULElement} */ (
+          this.document.activeElement
+        ).blur();
       }
     }
   }
 
+  /**
+   * After switching to a tab that had focus in the address bar, Tabbrowser may
+   * restore that focus only later, e.g. once a setURI() call or leaving DOM
+   * fullscreen has happened.
+   *
+   * @param {MozBrowser} browser
+   * @returns {?Promise<void>}
+   *   Resolves once the switch to the browser's tab has decided whether to
+   *   focus the address bar, or null if that has already happened.
+   */
+  getPendingUrlbarFocus(browser) {
+    return this.#pendingUrlbarFocus.get(browser) ?? null;
+  }
+
+  /**
+   * Restores focus for the tab that was just switched to, to the first of
+   * these that applies: the tab's dialog, the address bar or the find bar if
+   * it had focus when the user last left the tab, or else the content area.
+   * While a page is in DOM fullscreen, the address bar waits for that to end
+   * before it gets focus. Otherwise, in full screen mode the address bar gets
+   * focus only for an empty tab. Leaves focus alone when it is on
+   * that tab, e.g. after the user switched tabs with the keyboard in the
+   * tab strip. In a multiprocess window, it doesn't focus the content area if
+   * something else took focus during the switch.
+   *
+   * @param {MozTabbrowserTab} newTab
+   *   The tab that was switched to.
+   */
   _adjustFocusAfterTabSwitch(newTab) {
     // Don't steal focus from the tab bar.
     if (this.document.activeElement == newTab) {
@@ -2314,11 +2909,17 @@ export class Tabbrowser {
     // In full screen mode, only bother making the location bar visible
     // if the tab is a blank one.
     if (this.documentGlobal.gURLBar.getBrowserState(newBrowser).urlbarFocused) {
+      let { promise, resolve } = Promise.withResolvers();
+      this.#pendingUrlbarFocus.set(newBrowser, promise);
+      let settle = () => {
+        if (this.#pendingUrlbarFocus.get(newBrowser) == promise) {
+          this.#pendingUrlbarFocus.delete(newBrowser);
+        }
+        resolve();
+      };
       let selectURL = () => {
         if (this.#asyncTabSwitching) {
-          // Set _awaitingSetURI flag to suppress popup notification
-          // explicitly while tab switching asynchronously.
-          newBrowser._awaitingSetURI = true;
+          newBrowser.awaitingSetURI = true;
 
           // The onLocationChange event called in updateCurrentBrowser() will
           // be captured in browser.js, then it calls gURLBar.setURI(). In case
@@ -2330,15 +2931,19 @@ export class Tabbrowser {
           this.documentGlobal.gURLBar.inputField.addEventListener(
             "SetURI",
             () => {
-              delete newBrowser._awaitingSetURI;
+              newBrowser.awaitingSetURI = false;
 
               // If the user happened to type into the URL bar for this browser
               // by the time we got here, focusing will cause the text to be
               // selected which could cause them to overwrite what they've
               // already typed in.
               let urlbarOverrideValueAtBeforeTabSwitch =
-                newBrowser._urlbarOverrideValueAtBeforeTabSwitch;
-              delete newBrowser._urlbarOverrideValueAtBeforeTabSwitch;
+                Tabbrowser.#urlbarOverrideValuesAtBeforeTabSwitch.get(
+                  newBrowser
+                );
+              Tabbrowser.#urlbarOverrideValuesAtBeforeTabSwitch.delete(
+                newBrowser
+              );
               if (
                 newBrowser.urlbarOverrideValue &&
                 newBrowser.urlbarOverrideValue !=
@@ -2356,10 +2961,16 @@ export class Tabbrowser {
             },
             { once: true }
           );
+          this.documentGlobal.gURLBar.inputField.addEventListener(
+            "SetURI",
+            settle,
+            { once: true }
+          );
         } else {
           this.documentGlobal.gURLBar.restoreSelectionStateForBrowser(
             newBrowser
           );
+          settle();
         }
       };
 
@@ -2386,13 +2997,14 @@ export class Tabbrowser {
         selectURL();
         return;
       }
+      settle();
     }
 
     // Focus the find bar if it was previously focused for that tab.
     if (
       this.documentGlobal.gFindBarInitialized &&
       !this.documentGlobal.gFindBar.hidden &&
-      this.selectedTab._findBarFocused
+      Tabbrowser.#tabsWithFocusedFindBar.has(this.selectedTab)
     ) {
       this.documentGlobal.gFindBar._findField.focus();
       return;
@@ -2435,6 +3047,15 @@ export class Tabbrowser {
     fm.setFocus(newBrowser, focusFlags);
   }
 
+  /**
+   * Dispatches `TabAttrModified` on the tab for the attributes that changed,
+   * unless the tab is closing. UI that mirrors tabs, e.g. the All Tabs menu,
+   * listens for it to follow the change.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @param {string[]} aChanged
+   *   The names of the attributes that changed.
+   */
   _tabAttrModified(aTab, aChanged) {
     if (aTab.closing) {
       return;
@@ -2450,45 +3071,151 @@ export class Tabbrowser {
     aTab.dispatchEvent(event);
   }
 
+  /**
+   * Returns the value the tab's `sharing` attribute should have, which selects
+   * the sharing indicator that alternates with the tab's favicon.
+   *
+   * While the screenSharing Nimbus feature is disabled, this is what the page
+   * in the tab is sharing: its most intrusive WebRTC device, or else a serial
+   * port.
+   *
+   * While the feature is enabled, sharing a tab is indicated on the tab being
+   * shared (which has the `is-being-shared` attribute) and no longer on the
+   * tab doing the sharing. The latter still indicates anything else it shares.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @returns {"tab"|"screen"|"camera"|"microphone"|"serial"|null}
+   *   `"tab"` if the tab itself is being shared, or else what the page in the
+   *   tab is sharing. Null if no indicator should be shown.
+   */
+  #getTabSharingIndicator(aTab) {
+    let { webRTC, serial } = aTab.linkedBrowser?.sharingState ?? {};
+    let sharing = webRTC?.sharing && !webRTC.paused ? webRTC.sharing : null;
+    let isBeingShared = aTab.hasAttribute("is-being-shared");
+    // `sharing` is "screen" for any kind of screen sharing. A tab is only
+    // reported as what's shared if no screen or window is shared as well.
+    let isSharingTab = sharing == "screen" && webRTC.screen == "Browser";
+
+    // The feature only changes the outcome in these two cases, so don't look
+    // it up for any other tab.
+    if (
+      (isBeingShared || isSharingTab) &&
+      lazy.NimbusFeatures.screenSharing.getVariable("enabled")
+    ) {
+      if (isBeingShared) {
+        return "tab";
+      }
+      // The shared tab shows the indicator for the tab share. Fall back to
+      // the next most intrusive device that's enabled, if any.
+      const { STATE_CAPTURE_ENABLED } = Ci.nsIMediaManagerService;
+      if (webRTC.camera == STATE_CAPTURE_ENABLED) {
+        sharing = "camera";
+      } else if (webRTC.microphone == STATE_CAPTURE_ENABLED) {
+        sharing = "microphone";
+      } else {
+        sharing = null;
+      }
+    }
+
+    // If both are being shared, prefer showing the webRTC
+    // sharing icon since microphone/camera/screen are
+    // more sensitive than a serial device.
+    return sharing ?? (serial ? "serial" : null);
+  }
+
+  /**
+   * Sets or removes the tab's `sharing` attribute, and with it the sharing
+   * indicator that alternates with the tab's favicon.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @returns {boolean}
+   *   Whether the attribute changed. The caller is responsible for calling
+   *   `_tabAttrModified`.
+   */
+  #updateTabSharingAttribute(aTab) {
+    let sharing = this.#getTabSharingIndicator(aTab);
+    if (sharing == aTab.getAttribute("sharing")) {
+      return false;
+    }
+    if (sharing) {
+      aTab.setAttribute("sharing", sharing);
+    } else {
+      aTab.removeAttribute("sharing");
+    }
+    return true;
+  }
+
+  /**
+   * Updates the sharing indicator of a tab that has started or stopped being
+   * shared, i.e. after its `is-being-shared` attribute has changed.
+   *
+   * @param {MozTabbrowserTab} aTab
+   */
+  updateTabSharingIndicator(aTab) {
+    if (this.#updateTabSharingAttribute(aTab)) {
+      this._tabAttrModified(aTab, ["sharing"]);
+    }
+  }
+
+  /**
+   * Clears a browser's device sharing state, so neither the tab nor the site
+   * permission panel shows an indicator for it. The tab's `sharing` attribute
+   * is removed, unless the tab itself is being shared and indicates that
+   * instead. Called when a tab's browser is discarded and
+   * whenever a browser's top-level document is replaced, e.g. by navigating or
+   * reloading, but not on a same-document navigation such as `pushState`. A
+   * browser that has used WebRTC keeps an empty `webRTC` entry in its state.
+   *
+   * @param {MozBrowser} aBrowser
+   *   The browser to reset. Does nothing for a browser without a tab.
+   */
   resetBrowserSharing(aBrowser) {
     let tab = this.getTabForBrowser(aBrowser);
     if (!tab) {
       return;
     }
     // If WebRTC was used, leave object to enable tracking of grace periods.
-    aBrowser._sharingState = aBrowser._sharingState?.webRTC
-      ? { webRTC: {} }
-      : {};
-    tab.removeAttribute("sharing");
+    aBrowser.sharingState = aBrowser.sharingState?.webRTC ? { webRTC: {} } : {};
+    this.#updateTabSharingAttribute(tab);
     this._tabAttrModified(tab, ["sharing"]);
     if (aBrowser == this.selectedBrowser) {
       this.documentGlobal.gPermissionPanel.updateSharingIndicator();
     }
   }
 
+  /**
+   * Merges device sharing state into a browser's `sharingState` and updates
+   * the indicators. Only WebRTC and serial sharing set the tab's `sharing`
+   * attribute, and WebRTC is prioritized over serial; geolocation and XR show
+   * only in the site permission panel.
+   *
+   * @param {MozBrowser} aBrowser
+   *   The browser that is sharing. Does nothing for a browser without a tab.
+   * @param {object} aState
+   *   The kinds of sharing to replace. Kinds left out keep their state.
+   * @param {WebRTCSharingState} [aState.webRTC]
+   *   The camera, microphone and screen sharing state from `webrtcUI`.
+   * @param {boolean} [aState.geo]
+   *   Whether the page is using the location.
+   * @param {boolean} [aState.xr]
+   *   Whether the page is using a virtual reality device.
+   * @param {"serial"|false|null} [aState.serial]
+   *   `"serial"` while the page is connected to a serial port, otherwise
+   *   falsy.
+   */
   updateBrowserSharing(aBrowser, aState) {
     let tab = this.getTabForBrowser(aBrowser);
     if (!tab) {
       return;
     }
 
-    if (aBrowser._sharingState == null) {
-      aBrowser._sharingState = {};
+    if (aBrowser.sharingState == null) {
+      aBrowser.sharingState = {};
     }
-    aBrowser._sharingState = Object.assign(aBrowser._sharingState, aState);
+    aBrowser.sharingState = Object.assign(aBrowser.sharingState, aState);
 
     if ("webRTC" in aState || "serial" in aState) {
-      let { webRTC, serial } = aBrowser._sharingState;
-      // If both are being shared, prefer showing the webRTC
-      // sharing icon since microphone/camera/screen are
-      // more sensitive than a serial device.
-      if (webRTC?.sharing && !webRTC.paused) {
-        tab.setAttribute("sharing", webRTC.sharing);
-      } else if (serial) {
-        tab.setAttribute("sharing", "serial");
-      } else {
-        tab.removeAttribute("sharing");
-      }
+      this.#updateTabSharingAttribute(tab);
       this._tabAttrModified(tab, ["sharing"]);
     }
 
@@ -2497,12 +3224,22 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Returns a tab's WebRTC sharing state in the shape the extension `tabs` API
+   * reports. Geolocation, XR and serial sharing are left out.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @returns {{camera: boolean, microphone: boolean, screen: string|undefined}}
+   *   Whether the tab shares the camera and the microphone, and what it shares
+   *   of the screen (i.e. `"Screen"`, `"Window"` or `"Browser"`). A paused
+   *   device is reported as shared.
+   */
   static getTabSharingState(aTab) {
     // Normalize the state object for consumers (ie.extensions).
     let browser = aTab.linkedBrowser;
     let state = Object.assign(
       {},
-      browser._sharingState && browser._sharingState.webRTC
+      browser.sharingState && browser.sharingState.webRTC
     );
     return {
       camera: !!state.camera,
@@ -2554,8 +3291,17 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Matches a base64 data URI. A tab label longer than 500 characters gets
+   * truncated when it is such a URI, since unescaping or displaying it whole
+   * can hang the browser.
+   */
   static #dataURLRegEx = /^data:[^,]+;base64,/i;
 
+  /**
+   * Matches the scheme and a leading `www.`, which a tab label made from a URL
+   * drops.
+   */
   static #shortenURLRegEx = /^[^:]+:\/\/(?:www\.)?/;
 
   // Regex to test if a string (potential tab label) consists of only non-
@@ -2574,6 +3320,17 @@ export class Tabbrowser {
   static #nonPrintingRegEx =
     /^[\p{Z}\p{C}\p{M}\u{115f}\u{1160}\u{2800}\u{3164}\u{ffa0}]*$/u;
 
+  /**
+   * Labels a tab from its browser's content title, or in customize mode the
+   * localized customize-mode title. Without a printable title, the label
+   * falls back to the browser's URL, and for a blank page to the empty tab
+   * title. A label set by `setInitialTabTitle` stays until the tab has a
+   * content title.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @returns {boolean}
+   *   Whether the label changed.
+   */
   setTabTitle(aTab) {
     var browser = this.getBrowserForTab(aTab);
     var title = browser.contentTitle;
@@ -2640,10 +3397,18 @@ export class Tabbrowser {
     return this.#setTabLabel(aTab, title, { isContentTitle, isURL });
   }
 
-  // While an auth prompt from a base domain different than the current sites is open, we do not want to show the tab title of the current site,
-  // but of the origin that is requesting authentication.
-  // This is to prevent possible auth spoofing scenarios.
-  // See bug 791594 for reference.
+  /**
+   * Sets a tab's label the way a URL label is set: without its protocol and
+   * leading "www.", clamped in length, and not counted as a content title, so
+   * the window title leaves it out. While a cross-domain auth prompt is open,
+   * `PromptParent` labels the tab with the URL requesting authentication, to
+   * prevent auth spoofing (bug 791594), and restores the old label afterwards.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @param {string} aLabel
+   * @returns {boolean}
+   *   Whether the label changed.
+   */
   setTabLabelForAuthPrompts(aTab, aLabel) {
     return this.#setTabLabel(aTab, aLabel);
   }
@@ -2760,6 +3525,9 @@ export class Tabbrowser {
    *   The policy container that should apply to the loads.
    * @param {number} [options.userContextId]
    *   The userContextId (container identifier) to open the tabs in.
+   * @param {number[]} [options.userContextIds]
+   *   The userContextId of each tab, in the same order as `aURIs`. Entries that
+   *   are not set fall back to `userContextId`.
    * @param {boolean} [options.fromExternal]
    *   Whether the URIs were supplied to Firefox from an external application.
    * @param {boolean} [options.newWindowLoad]
@@ -2783,6 +3551,7 @@ export class Tabbrowser {
       triggeringPrincipal,
       policyContainer,
       userContextId,
+      userContextIds,
       fromExternal,
       newWindowLoad,
     } = {}
@@ -2853,7 +3622,7 @@ export class Tabbrowser {
         loadFlags |= LOAD_FLAGS_FROM_EXTERNAL;
       }
       if (newWindowLoad) {
-        browser.initiatedFromNonWebControlled = true;
+        browsersInitiatedFromNonWebControlled.add(browser);
       }
       try {
         browser.fixupAndLoadURIString(aURIs[0], {
@@ -2874,7 +3643,7 @@ export class Tabbrowser {
         skipAnimation: multiple,
         allowThirdPartyFixup,
         postData: postDatas && postDatas[0],
-        userContextId,
+        userContextId: userContextIds?.[0] ?? userContextId,
         triggeringPrincipal,
         bulkOrderedOpen: multiple,
         policyContainer,
@@ -2898,7 +3667,7 @@ export class Tabbrowser {
         skipAnimation: true,
         allowThirdPartyFixup,
         postData: postDatas && postDatas[i],
-        userContextId,
+        userContextId: userContextIds?.[i] ?? userContextId,
         triggeringPrincipal,
         bulkOrderedOpen: true,
         policyContainer,
@@ -3173,7 +3942,7 @@ export class Tabbrowser {
     }
 
     if (userContextId) {
-      b.setAttribute("usercontextid", userContextId);
+      b.setAttribute("usercontextid", String(userContextId));
     }
 
     if (remoteType) {
@@ -3206,7 +3975,7 @@ export class Tabbrowser {
     if (initialBrowsingContextGroupId) {
       b.setAttribute(
         "initialBrowsingContextGroupId",
-        initialBrowsingContextGroupId
+        String(initialBrowsingContextGroupId)
       );
     }
 
@@ -3231,7 +4000,7 @@ export class Tabbrowser {
     }
 
     Services.obs.notifyObservers(
-      b,
+      /** @type {nsISupports} */ (b),
       "tabbrowser-browser-element-will-be-inserted"
     );
 
@@ -3256,6 +4025,16 @@ export class Tabbrowser {
     return b;
   }
 
+  /**
+   * Makes the tab's browser lazy by defining stand-ins on it for the properties
+   * in `#browserBindingProperties`. The stand-ins answer what they can from the
+   * tab and the session store's data for it, e.g. `currentURI` and
+   * `contentTitle`. Any other property, and a reload, inserts the browser first,
+   * which removes the stand-ins. On Nightly, an insertion through a property
+   * logs a message to the browser console.
+   *
+   * @param {MozTabbrowserTab} aTab
+   */
   #createLazyBrowser(aTab) {
     let browser = aTab.linkedBrowser;
 
@@ -3275,12 +4054,15 @@ export class Tabbrowser {
         case "currentURI":
           getter = () => {
             // Avoid recreating the same nsIURI object over and over again...
-            if (browser._cachedCurrentURI) {
-              return browser._cachedCurrentURI;
+            let uri = Tabbrowser.#lazyBrowserURIs.get(browser);
+            if (uri) {
+              return uri;
             }
             let url =
               lazy.SessionStore.getLazyTabValue(aTab, "url") || "about:blank";
-            return (browser._cachedCurrentURI = Services.io.newURI(url));
+            uri = Services.io.newURI(url);
+            Tabbrowser.#lazyBrowserURIs.set(browser, uri);
+            return uri;
           };
           break;
         case "loadStartedSinceUrlbarOverride":
@@ -3324,7 +4106,7 @@ export class Tabbrowser {
               lazy.SessionStore.getLazyTabValue(aTab, "url") || "about:blank";
             return ChromeUtils.predictRemoteTypeForURI(url, {
               window: this.documentGlobal,
-              userContextId: aTab.getAttribute("usercontextid"),
+              userContextId: aTab.userContextId,
             });
           };
           break;
@@ -3369,6 +4151,18 @@ export class Tabbrowser {
     this.#insertBrowser(tab);
   }
 
+  /**
+   * Does the work of `insertBrowser`: puts the tab's browser in the document,
+   * gives the tab its panel id and progress listener, and fires
+   * `TabBrowserInserted` on the tab. Does nothing for a tab that already has a
+   * panel, or in a closed window.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @param {boolean} [aInsertedOnTabCreation]
+   *   True when the tab is created with its browser, false when a lazy tab gets
+   *   its browser later, e.g. when it is first selected. Passed on in the
+   *   event's detail.
+   */
   #insertBrowser(aTab, aInsertedOnTabCreation) {
     // If browser is already inserted or window is closed don't do anything.
     if (aTab.linkedPanel || this.documentGlobal.closed) {
@@ -3387,7 +4181,7 @@ export class Tabbrowser {
     let { uriIsAboutBlank, usingPreloadedContent } =
       Tabbrowser.#browserParams.get(aTab);
     Tabbrowser.#browserParams.delete(aTab);
-    delete browser._cachedCurrentURI;
+    Tabbrowser.#lazyBrowserURIs.delete(browser);
 
     let panel = this.getPanel(browser);
     let uniqueId = Tabbrowser.#generateUniquePanelID();
@@ -3457,7 +4251,7 @@ export class Tabbrowser {
     }
 
     if (aTab.userContextId) {
-      browser.setAttribute("usercontextid", aTab.userContextId);
+      browser.setAttribute("usercontextid", String(aTab.userContextId));
     }
 
     browser.browsingContext.isAppTab = aTab.pinned;
@@ -3479,6 +4273,18 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Whether `discardBrowser` may discard the tab. It may not for the selected
+   * tab, a closing tab, a tab in a closing window, or a browser that is
+   * disconnected or not remote. Otherwise this runs the page's beforeunload
+   * handlers, spinning the event loop until they finish, but never shows the
+   * leave page prompt they can ask for. Unless `aForceDiscard` is set, a
+   * handler that would show it, or an open tab dialog, prevents the discard.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @param {boolean} aForceDiscard
+   * @returns {boolean}
+   */
   #mayDiscardBrowser(aTab, aForceDiscard) {
     let browser = aTab.linkedBrowser;
     let action = aForceDiscard ? "unload" : "dontUnload";
@@ -3507,6 +4313,17 @@ export class Tabbrowser {
     return true;
   }
 
+  /**
+   * Flushes the tab's state to session store ahead of `discardBrowser`, so the
+   * tab restores from the latest data. It runs no beforeunload handlers and
+   * must stay safe to call for a tab that is then not discarded: the tab
+   * unloader, `tabs.discard` and `explicitUnloadTabs` call it before
+   * `discardBrowser`, which can refuse. Does nothing for a tab that is
+   * closing, a tab in a closing window or a non-remote tab.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @returns {Promise<void>}
+   */
   async prepareDiscardBrowser(aTab) {
     let browser = aTab.linkedBrowser;
     // This is similar to the checks in #mayDiscardBrowser, but
@@ -3600,6 +4417,7 @@ export class Tabbrowser {
     let attributesToRemove = [
       "activemedia-blocked",
       "busy",
+      "is-being-shared",
       "pendingicon",
       "progress",
       "soundplaying",
@@ -3613,6 +4431,9 @@ export class Tabbrowser {
     }
     if (removedAttributes.length) {
       this._tabAttrModified(aTab, removedAttributes);
+    }
+    if (removedAttributes.includes("is-being-shared")) {
+      this.updateTabSharingIndicator(aTab);
     }
 
     browser.destroy();
@@ -4115,6 +4936,15 @@ export class Tabbrowser {
     return t;
   }
 
+  /**
+   * Converts a position among the tab strip's `dragAndDropElements` into an
+   * index into `tabs`. A tab group label or a split view maps to its first
+   * tab, a position past the end to `tabs.length`, and a negative position
+   * to -1.
+   *
+   * @param {number} elementIndex
+   * @returns {number}
+   */
   #elementIndexToTabIndex(elementIndex) {
     if (elementIndex < 0) {
       return -1;
@@ -4143,9 +4973,11 @@ export class Tabbrowser {
     if (!id) {
       id = lazy.SessionStore.getNextSplitViewId();
     }
-    let splitview = this.document.createXULElement("tab-split-view-wrapper", {
-      is: "tab-split-view-wrapper",
-    });
+    let splitview = /** @type {MozTabSplitViewWrapper} */ (
+      this.document.createXULElement("tab-split-view-wrapper", {
+        is: "tab-split-view-wrapper",
+      })
+    );
     splitview.splitViewId = id;
     return splitview;
   }
@@ -4283,33 +5115,64 @@ export class Tabbrowser {
       return;
     }
     if (panelEl) {
-      const footer = this.document.createXULElement("address-footer");
+      const footer = /** @type {MozAddressFooter} */ (
+        this.document.createXULElement("address-footer")
+      );
       footer.setTab(tab);
       panelEl.querySelector(".browserStack").appendChild(footer);
     }
   }
 
+  /**
+   * Shows or hides the footer with the page address in the corner of a tab's
+   * panel, for when the address bar doesn't show the page address, e.g. when a
+   * page loads while the user is editing the address bar value.
+   *
+   * @param {MozTabbrowserTab} tab
+   * @param {boolean} show
+   */
+  toggleAddressFooter(tab, show) {
+    if (show) {
+      this.#insertAddressFooter(tab);
+    }
+    this.document
+      .getElementById(tab.linkedPanel)
+      ?.toggleAttribute("addressfooter", show);
+  }
+
+  /**
+   * Opens the split view menu at the given element. The menu's commands act on
+   * the active split view, and their telemetry records whether the menu was
+   * opened from an address footer or from the toolbar button.
+   *
+   * @param {Element} anchorElement
+   *   The split view toolbar button, or the menu button of an address footer.
+   */
   openSplitViewMenu(anchorElement) {
-    const menu = this.document.getElementById("split-view-menu");
-    const isFromFooter =
-      anchorElement?.localName === "toolbarbutton" &&
-      anchorElement?.parentElement?.localName === "address-footer";
+    const menu = /** @type {XULPopupElement} */ (
+      this.document.getElementById("split-view-menu")
+    );
+    const isFromFooter = anchorElement.classList.contains(
+      "split-view-options-button"
+    );
     menu.setAttribute("data-trigger-source", isFromFooter ? "footer" : "icon");
     menu.openPopup(anchorElement, "after_start");
   }
 
   /**
    * @param {string} id
-   * @param {string} color
+   * @param {TabGroupColor} color
    * @param {boolean} collapsed
    * @param {string} [label]
    * @param {boolean} [adopting=false]
    * @returns {MozTabbrowserTabGroup}
    */
   #createTabGroup(id, color, collapsed, label = "", adopting = false) {
-    let group = this.document.createXULElement("tab-group", {
-      is: "tab-group",
-    });
+    let group = /** @type {MozTabbrowserTabGroup} */ (
+      this.document.createXULElement("tab-group", {
+        is: "tab-group",
+      })
+    );
     group.id = id;
     group.collapsed = collapsed;
     group.color = color;
@@ -4328,7 +5191,7 @@ export class Tabbrowser {
    *   Optionally assign an ID to the tab group. Useful when rebuilding an
    *   existing group e.g. when restoring. A pseudorandom string will be
    *   generated if not set.
-   * @param {string} [options.color]
+   * @param {TabGroupColor} [options.color]
    *   Color for the group label. See tabgroup-menu.js for possible values.
    *   If no color specified, will attempt to assign an unused group color.
    * @param {string} [options.label]
@@ -4497,9 +5360,16 @@ export class Tabbrowser {
     );
   }
 
+  /**
+   * Moves a split view out of its tab group, to just after the group.
+   *
+   * @param {MozTabSplitViewWrapper} splitView
+   *   The split view to move. It must be in a tab group.
+   * @throws {Error} If `splitView` is not a split view.
+   */
   ungroupSplitView(splitView) {
     if (!Tabbrowser.isSplitViewWrapper(splitView)) {
-      return;
+      throw new Error("ungroupSplitView needs a split view");
     }
 
     this.#handleTabMove(splitView, () =>
@@ -4676,6 +5546,14 @@ export class Tabbrowser {
     return groups;
   }
 
+  /**
+   * Finds an open tab group by ID in this window or in another window with the
+   * same privateness.
+   *
+   * @param {string} id
+   * @returns {MozTabbrowserTabGroup|null}
+   *   The tab group, or null if no open tab group has that ID.
+   */
   getTabGroupById(id) {
     for (const win of lazy.BrowserWindowTracker.getOrderedWindows({
       private: lazy.PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal),
@@ -4689,6 +5567,20 @@ export class Tabbrowser {
     return null;
   }
 
+  /**
+   * Parses `uriString`, the URI a new tab opens with, and works out what its
+   * browser starts with. A lazy browser starts as about:blank, unless
+   * `uriString` is about:blank or about:opentabs. The returned
+   * `lazyBrowserURI` then holds the URI, which the tab registers as a
+   * switch-to-tab candidate and stores for the session store to load once
+   * the browser is inserted.
+   *
+   * @param {string} [uriString]
+   *   Defaults to about:blank.
+   * @param {boolean} [createLazyBrowser]
+   * @returns {{uri: nsIURI|null, uriIsAboutBlank: boolean, lazyBrowserURI: nsIURI|null|undefined, uriString: string}}
+   *   `uri` is null when `uriString` doesn't parse, for fixup to deal with later.
+   */
   #determineURIToLoad(uriString, createLazyBrowser) {
     uriString = uriString || "about:blank";
     let aURIObject = null;
@@ -4741,9 +5633,11 @@ export class Tabbrowser {
     skipBackgroundNotify,
     animate,
   }) {
-    var t = this.document.createXULElement("tab", {
-      is: "tabbrowser-tab",
-    });
+    var t = /** @type {MozTabbrowserTab} */ (
+      this.document.createXULElement("tab", {
+        is: "tabbrowser-tab",
+      })
+    );
     t.openerTab = openerTab;
 
     // Related tab inherits current tab's user context unless a different
@@ -4765,12 +5659,12 @@ export class Tabbrowser {
     }
 
     if (userContextId) {
-      t.setAttribute("usercontextid", userContextId);
+      t.setAttribute("usercontextid", String(userContextId));
       lazy.ContextualIdentityService.setTabStyle(t);
     }
 
     if (skipBackgroundNotify) {
-      t.setAttribute("skipbackgroundnotify", true);
+      t.setAttribute("skipbackgroundnotify", "true");
     }
 
     if (pinned) {
@@ -5153,7 +6047,6 @@ export class Tabbrowser {
     let tabs = [];
     let tabsFragment = this.document.createDocumentFragment();
     let tabToSelect = null;
-    let hiddenTabs = new Map();
     /** @type {Map<TabGroupId, TabGroupWorkingData>} */
     let tabGroupWorkingData = new Map();
     /** @type {Map<TabSplitViewId, SplitViewWorkingData>} */
@@ -5291,19 +6184,9 @@ export class Tabbrowser {
           tabsFragment.appendChild(tabGroup.node);
         }
       } else {
-        if (tab.hidden) {
-          tab.hidden = true;
-          hiddenTabs.set(tab, tabData.extData && tabData.extData.hiddenBy);
-        }
-
         if (!splitView) {
           tabsFragment.appendChild(tab);
         } else if (splitView?.node) {
-          // Treat split views as a unit for hiding purposes -- both tabs and
-          // the split view wrapper itself should be hidden.
-          if (splitView.tabs.some(t => t.hidden)) {
-            splitView.node.toggleAttribute("hidden", true);
-          }
           tabsFragment.appendChild(splitView.node);
         }
 
@@ -5327,15 +6210,6 @@ export class Tabbrowser {
     for (const splitView of splitViewWorkingData.values()) {
       if (splitView.node) {
         splitView.node.addTabs(splitView.tabs, { isSessionRestore: true });
-      }
-    }
-
-    for (let [tab, hiddenBy] of hiddenTabs) {
-      let event = this.document.createEvent("Events");
-      event.initEvent("TabHide", true, false);
-      tab.dispatchEvent(event);
-      if (hiddenBy) {
-        lazy.SessionStore.setCustomTabValue(tab, "hiddenBy", hiddenBy);
       }
     }
 
@@ -5426,6 +6300,27 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Asks the user to confirm closing tabs when the prefs and the count call
+   * for it, and returns whether to go ahead. The dialog is modal, and the call
+   * returns once the user answers it.
+   *
+   * The first time a profile closes every duplicate, it asks whatever the
+   * count. Otherwise a single tab never asks. `ALL` follows
+   * `browser.tabs.warnOnClose`, or `browser.tabs.warnOnClose.pbmode` in a
+   * private window outside permanent private browsing, and its dialog has a
+   * checkbox that turns that pref off. The other kinds follow
+   * `browser.tabs.warnOnCloseOtherTabs` and ask only for more tabs than
+   * `browser.sessionstore.max_tabs_undo`, the number of closed tabs sessionstore
+   * keeps per window for reopening.
+   *
+   * @param {number} tabsToClose
+   *   How many tabs would close.
+   * @param {number} aCloseTabs
+   *   A value of `Tabbrowser.closingTabsEnum`.
+   * @returns {boolean}
+   *   Whether to close the tabs.
+   */
   warnAboutClosingTabs(tabsToClose, aCloseTabs) {
     // We want to warn about closing duplicates even if there was only a
     // single duplicate, so we intentionally place this above the check for
@@ -5457,7 +6352,7 @@ export class Tabbrowser {
 
       // buttonPressed will be 0 for close tabs, 1 for cancel.
       const buttonPressed = ps.confirmEx(
-        this.documentGlobal,
+        /** @type {mozIDOMWindowProxy} */ (this.documentGlobal),
         title,
         text,
         flags,
@@ -5525,7 +6420,7 @@ export class Tabbrowser {
     let checkboxLabel =
       aCloseTabs == Tabbrowser.closingTabsEnum.ALL ? checkbox : null;
     var buttonPressed = ps.confirmEx(
-      this.documentGlobal,
+      /** @type {mozIDOMWindowProxy} */ (this.documentGlobal),
       title,
       null,
       flags,
@@ -5832,6 +6727,17 @@ export class Tabbrowser {
     return uri;
   }
 
+  /**
+   * Returns the other tabs that show the same URL as `aTab` in the same
+   * container, or as any selected tab when `aTab` is one of them. Pinned tabs,
+   * closing tabs and tabs waiting for a restored page are left out, and so are
+   * the selected tabs when `aTab` is one of them.
+   * Smart Window chat tabs are duplicates only when they show the same
+   * conversation.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @returns {MozTabbrowserTab[]}
+   */
   getDuplicateTabsToClose(aTab) {
     // One would think that a set is better, but it would need to copy all
     // the strings instead of just keeping references to the nsIURI objects,
@@ -5890,6 +6796,15 @@ export class Tabbrowser {
     return duplicateTabs;
   }
 
+  /**
+   * Returns every unpinned tab in the window that shows the same URL in the
+   * same container as a tab selected more recently, so that closing them keeps
+   * the most recently selected tab of each set. Closing tabs and tabs waiting
+   * for a restored page are left out, and Smart Window chat tabs are
+   * duplicates only when they show the same conversation.
+   *
+   * @returns {MozTabbrowserTab[]}
+   */
   getAllDuplicateTabsToClose() {
     let lastSeenTabs = this.tabs.toSorted(
       (a, b) => b.lastSeenActive - a.lastSeenActive
@@ -5920,6 +6835,15 @@ export class Tabbrowser {
     return duplicateTabs;
   }
 
+  /**
+   * Closes the tabs that `getDuplicateTabsToClose` returns for `aTab`, unless
+   * the user cancels the `warnAboutClosingTabs` dialog, and shows a hint
+   * anchored on `aTab` that says how many closed.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @param {object} [options]
+   *   Passed on to `removeTabs`.
+   */
   removeDuplicateTabs(aTab, options) {
     this.#removeDuplicateTabs(
       aTab,
@@ -5929,6 +6853,18 @@ export class Tabbrowser {
     );
   }
 
+  /**
+   * Closes the tabs, asking the user first if `warnAboutClosingTabs` wants to,
+   * then shows a hint that says how many closed.
+   *
+   * @param {Element} aConfirmationAnchor
+   *   What the hint points at.
+   * @param {MozTabbrowserTab[]} tabs
+   * @param {number} aCloseTabs
+   *   The `closingTabsEnum` value for the warning.
+   * @param {object} [options]
+   *   Passed on to `removeTabs`.
+   */
   #removeDuplicateTabs(aConfirmationAnchor, tabs, aCloseTabs, options) {
     if (!tabs.length) {
       return;
@@ -6749,6 +7685,18 @@ export class Tabbrowser {
     return closed;
   }
 
+  /**
+   * Whether the tab's page or one of its frames has a beforeunload handler.
+   * Callers check this to skip `permitUnload`, which for a remote browser
+   * spins the event loop for a round trip to the content process. Reports
+   * false for a browser with no content process, i.e. one that isn't remote or
+   * has no frame loader. For a non-remote browser, `permitUnload` runs
+   * synchronously in the parent process, so `#beginRemoveTab` calls it
+   * without asking.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @returns {boolean}
+   */
   static #hasBeforeUnload(aTab) {
     let browser = aTab.linkedBrowser;
     if (browser.isRemoteBrowser && browser.frameLoader) {
@@ -6853,7 +7801,7 @@ export class Tabbrowser {
     // Delay hiding the the active tab if we're screen sharing.
     // See Bug 1642747.
     let screenShareInActiveTab =
-      aTab == this.selectedTab && browser._sharingState?.webRTC?.screen;
+      aTab == this.selectedTab && browser.sharingState?.webRTC?.screen;
 
     if (!screenShareInActiveTab) {
       this.#blurTab(aTab);
@@ -7032,6 +7980,16 @@ export class Tabbrowser {
     return Tabbrowser.isTab(item) ? item : null;
   }
 
+  /**
+   * Finishes closing a tab that `#beginRemoveTab` started: selects another tab
+   * if it was selected, then removes the tab, its browser and its panel. It runs
+   * once the closing animation ends, or right away when there is none. If the
+   * tab's closing closes the window, this first finishes closing every other
+   * closing tab, and closes the window last. Does nothing for a tab that isn't
+   * being closed, so a second call is harmless.
+   *
+   * @param {MozTabbrowserTab} aTab
+   */
   _endRemoveTab(aTab) {
     let endRemoveArgs = Tabbrowser.#endRemoveArgs.get(aTab);
     if (!endRemoveArgs) {
@@ -7211,7 +8169,70 @@ export class Tabbrowser {
     return closedCount;
   }
 
-  async explicitUnloadTabs(tabs) {
+  /**
+   * Returns the tabs that explicitUnloadTabs would unload: loaded remote tabs
+   * that aren't already being unloaded.
+   *
+   * @param {MozTabbrowserTab[]} tabs
+   * @returns {MozTabbrowserTab[]}
+   */
+  getUnloadableTabs(tabs) {
+    return tabs.filter(
+      t =>
+        t.linkedPanel &&
+        t.linkedBrowser?.isRemoteBrowser &&
+        !Tabbrowser.#unloadingTabs.has(t)
+    );
+  }
+
+  /**
+   * Unloads tabs at the user's request, e.g. from the tab context menu's
+   * unload command. Tabs that getUnloadableTabs leaves out are skipped. The
+   * tabs' beforeunload handlers run first. Tabs with a handler that asks to
+   * prompt the user prompt one at a time, and declining any of them cancels
+   * the whole unload.
+   *
+   * If the selected tab is being unloaded, another loaded tab is selected
+   * first. The same happens when a tab in the selected tab's split view is
+   * being unloaded; the new selection is never in the split view of a tab
+   * being unloaded. If there is no such tab, Firefox View opens if it is
+   * available, and a new tab otherwise. The tabs are then discarded even if
+   * they have open dialogs.
+   *
+   * @param {MozTabbrowserTab[]} tabs
+   * @param {object} [options]
+   * @param {boolean} [options.openTabIfNeeded=true]
+   *   If false and no other loaded tab can be selected, nothing is unloaded
+   *   instead of opening Firefox View or a new tab.
+   * @returns {Promise<void>}
+   */
+  async explicitUnloadTabs(tabs, { openTabIfNeeded = true } = {}) {
+    tabs = this.getUnloadableTabs(tabs);
+    if (!tabs.length) {
+      return;
+    }
+    for (let tab of tabs) {
+      Tabbrowser.#unloadingTabs.add(tab);
+    }
+    try {
+      await this.#explicitUnloadTabs(tabs, { openTabIfNeeded });
+    } finally {
+      for (let tab of tabs) {
+        Tabbrowser.#unloadingTabs.delete(tab);
+      }
+    }
+  }
+
+  /**
+   * Does the work of `explicitUnloadTabs` for tabs it has filtered and marked
+   * as unloading, and records the `tabExplicitUnload` telemetry event.
+   *
+   * @param {MozTabbrowserTab[]} tabs
+   * @param {object} options
+   * @param {boolean} options.openTabIfNeeded
+   * @returns {Promise<void>}
+   */
+  async #explicitUnloadTabs(tabs, { openTabIfNeeded }) {
     let unloadBlocked = await this.runBeforeUnloadForTabs(tabs);
     if (unloadBlocked) {
       return;
@@ -7237,6 +8258,8 @@ export class Tabbrowser {
       let newTab = this._findTabToBlurTo(this.selectedTab, tabsToExclude);
       if (newTab) {
         this.selectedTab = newTab;
+      } else if (!openTabIfNeeded) {
+        return;
       } else {
         allTabsUnloaded = true;
         // all tabs are unloaded - show Firefox View if it's present, otherwise open a new tab
@@ -7409,6 +8432,12 @@ export class Tabbrowser {
     return tab;
   }
 
+  /**
+   * Moves the selection off the tab, if it is selected, to the tab that
+   * `_findTabToBlurTo` picks.
+   *
+   * @param {MozTabbrowserTab} aTab
+   */
   #blurTab(aTab) {
     this.selectedTab = this._findTabToBlurTo(aTab);
   }
@@ -7533,11 +8562,24 @@ export class Tabbrowser {
       aOurTab.setUserContextId(aOtherTab.userContextId);
       modifiedAttrs.push("usercontextid");
     }
-    if (aOtherTab.hasAttribute("sharing")) {
-      aOurTab.setAttribute("sharing", aOtherTab.getAttribute("sharing"));
-      modifiedAttrs.push("sharing");
-      ourBrowser._sharingState = otherBrowser._sharingState;
+    // A tab can be sharing something without having the `sharing` attribute,
+    // e.g. while it's sharing a tab that shows the indicator instead, so
+    // don't rely on the attribute to move the sharing state.
+    let isSharing = !!(
+      otherBrowser.sharingState?.webRTC?.sharing ||
+      otherBrowser.sharingState?.serial
+    );
+    if (isSharing || aOtherTab.hasAttribute("sharing")) {
+      ourBrowser.sharingState = otherBrowser.sharingState;
       lazy.webrtcUI.swapBrowserForNotification(otherBrowser, ourBrowser);
+    }
+    if (aOtherTab.hasAttribute("is-being-shared")) {
+      aOurTab.toggleAttribute("is-being-shared", true);
+      modifiedAttrs.push("is-being-shared");
+    }
+    // The indicator depends on both of the above.
+    if (this.#updateTabSharingAttribute(aOurTab) || isSharing) {
+      modifiedAttrs.push("sharing");
     }
     if (aOtherTab.hasAttribute("pictureinpicture")) {
       aOurTab.toggleAttribute("pictureinpicture", true);
@@ -7573,7 +8615,7 @@ export class Tabbrowser {
       // are triggered amidst the tab/browser restoration process
       // (TabHide, TabPinned, TabUnpinned, "muted" attribute changes, etc.).
       aOurTab.initializing = true;
-      delete ourBrowser._cachedCurrentURI;
+      Tabbrowser.#lazyBrowserURIs.delete(ourBrowser);
       lazy.SessionStore.setTabState(
         aOurTab,
         lazy.SessionStore.getTabState(aOtherTab)
@@ -7657,6 +8699,16 @@ export class Tabbrowser {
     return true;
   }
 
+  /**
+   * Swaps two tabs' browsers and their content, keeping both open. They may be
+   * in different windows. `nsIBrowser.swapBrowsers` calls this when both
+   * browsers belong to a tab. Unlike `swapBrowsersAndCloseOther`, nothing here
+   * checks whether the swap is permitted.
+   *
+   * @param {MozTabbrowserTab} aOurTab
+   *   A tab in this window.
+   * @param {MozTabbrowserTab} aOtherTab
+   */
   swapBrowsers(aOurTab, aOtherTab) {
     let otherBrowser = aOtherTab.linkedBrowser;
 
@@ -7683,6 +8735,19 @@ export class Tabbrowser {
     otherBrowser.webProgress.addProgressListener(filter, notifyAll);
   }
 
+  /**
+   * Swaps the docshells of the tab's browser and `aOtherBrowser`, along with
+   * their permanent keys and the URIs they registered as open tabs, and gives the
+   * tab a new progress listener and audible change handler for its new browsing
+   * context. Inserts the tab's browser first if the tab is lazy. Works while
+   * either window's browser area is hidden, e.g. in customize mode.
+   *
+   * @param {MozTabbrowserTab} aOurTab
+   * @param {MozBrowser} aOtherBrowser
+   *   May be in another window.
+   * @param {number} [aStateFlags]
+   *   The other browser's progress state flags, for the new progress listener.
+   */
   #swapBrowserDocShells(aOurTab, aOtherBrowser, aStateFlags) {
     // aOurTab's browser needs to be inserted now if it hasn't already.
     this.#insertBrowser(aOurTab);
@@ -7703,10 +8768,12 @@ export class Tabbrowser {
       aOtherBrowser.docShellIsActive = this.shouldActivateDocShell(ourBrowser);
     }
 
-    let ourBrowserContainer =
-      ourBrowser.ownerDocument.getElementById("browser");
-    let otherBrowserContainer =
-      aOtherBrowser.ownerDocument.getElementById("browser");
+    let ourBrowserContainer = /** @type {XULElement} */ (
+      ourBrowser.ownerDocument.getElementById("browser")
+    );
+    let otherBrowserContainer = /** @type {XULElement} */ (
+      aOtherBrowser.ownerDocument.getElementById("browser")
+    );
     let ourBrowserContainerWasHidden = ourBrowserContainer.hidden;
     let otherBrowserContainerWasHidden = otherBrowserContainer.hidden;
 
@@ -7714,16 +8781,17 @@ export class Tabbrowser {
     // so we need to toggle 'hidden' to make swapping work in this case.
     ourBrowserContainer.hidden = otherBrowserContainer.hidden = false;
 
+    // Swap permanentKey properties before the docshells. The docshell swap
+    // notifies observers that read the permanentKey of each new embedder.
+    let ourPermanentKey = ourBrowser.permanentKey;
+    ourBrowser.permanentKey = aOtherBrowser.permanentKey;
+    aOtherBrowser.permanentKey = ourPermanentKey;
+
     // Swap the docshells
     ourBrowser.swapDocShells(aOtherBrowser);
 
     ourBrowserContainer.hidden = ourBrowserContainerWasHidden;
     otherBrowserContainer.hidden = otherBrowserContainerWasHidden;
-
-    // Swap permanentKey properties.
-    let ourPermanentKey = ourBrowser.permanentKey;
-    ourBrowser.permanentKey = aOtherBrowser.permanentKey;
-    aOtherBrowser.permanentKey = ourPermanentKey;
 
     // Restore the progress listener
     tabListener = new TabProgressListener(
@@ -7744,6 +8812,13 @@ export class Tabbrowser {
     aOurTab.registerAudibleChangeHandler();
   }
 
+  /**
+   * Swaps the URIs the two browsers registered with the address bar's open tabs
+   * provider, so that switch-to-tab results follow the content.
+   *
+   * @param {MozBrowser} aOurBrowser
+   * @param {MozBrowser} aOtherBrowser
+   */
   static #swapRegisteredOpenURIs(aOurBrowser, aOtherBrowser) {
     // Swap the registeredOpenURI properties of the two browsers
     let tmp = aOurBrowser.registeredOpenURI;
@@ -7757,10 +8832,19 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Reloads the selected tabs with `reloadTabs`.
+   */
   reloadMultiSelectedTabs() {
     this.reloadTabs(this.selectedTabs);
   }
 
+  /**
+   * Reloads each tab's browser, carrying on past a tab that fails to reload.
+   * Unlike `reloadTab`, this keeps temporary permissions.
+   *
+   * @param {MozTabbrowserTab[]} tabs
+   */
   reloadTabs(tabs) {
     for (let tab of tabs) {
       try {
@@ -7771,6 +8855,12 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Reloads a tab as a user reload: it clears the tab's temporary block
+   * permissions and closes the identity and permission panels.
+   *
+   * @param {MozTabbrowserTab} aTab
+   */
   reloadTab(aTab) {
     let browser = this.getBrowserForTab(aTab);
     // Reset temporary permissions on the current tab. This is done here
@@ -7791,7 +8881,7 @@ export class Tabbrowser {
    * `docs/progress-listeners.md` covers what is delivered when, and what a tab
    * switch replays.
    *
-   * @param {object} aListener
+   * @param {TabbrowserProgressListener} aListener
    *   The listener to add.
    */
   addProgressListener(aListener) {
@@ -7811,7 +8901,7 @@ export class Tabbrowser {
   /**
    * Removes a listener added with `addProgressListener`.
    *
-   * @param {object} aListener
+   * @param {TabbrowserProgressListener} aListener
    *   The listener to remove.
    */
   removeProgressListener(aListener) {
@@ -7826,7 +8916,7 @@ export class Tabbrowser {
    * As `addProgressListener`, except that each method takes the browser the
    * notification belongs to as an extra leading argument.
    *
-   * @param {object} aListener
+   * @param {TabbrowserTabsProgressListener} aListener
    *   The listener to add.
    */
   addTabsProgressListener(aListener) {
@@ -7836,7 +8926,7 @@ export class Tabbrowser {
   /**
    * Removes a listener added with `addTabsProgressListener`.
    *
-   * @param {object} aListener
+   * @param {TabbrowserTabsProgressListener} aListener
    *   The listener to remove.
    */
   removeTabsProgressListener(aListener) {
@@ -7845,10 +8935,25 @@ export class Tabbrowser {
     );
   }
 
+  /**
+   * Returns the browser of a tab, i.e. its `linkedBrowser`.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @returns {MozBrowser|null}
+   *   The browser, or null once the tab has been removed.
+   */
   getBrowserForTab(aTab) {
     return aTab.linkedBrowser;
   }
 
+  /**
+   * Shows a hidden tab and dispatches `TabShow` on it. Showing a tab in a
+   * split view shows the whole view. Does nothing for a tab that isn't hidden
+   * or for the Firefox View tab, which is always hidden.
+   * The session forgets which extension hid the tab.
+   *
+   * @param {MozTabbrowserTab} aTab
+   */
   showTab(aTab) {
     if (!aTab.hidden || aTab == this.documentGlobal.FirefoxViewHandler.tab) {
       return;
@@ -7879,6 +8984,20 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Hides a tab from the tab strip and dispatches `TabHide` on it. Hiding a
+   * tab in a split view hides the whole view, though a selected tab in it
+   * doesn't get the `hidden` attribute. Silently does nothing for a tab
+   * that is pinned, selected, closing or sharing the camera, microphone or
+   * screen, so a caller that needs to know checks `aTab.hidden` afterwards.
+   * A hidden tab drops out of every line of succession.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @param {string} [aSource]
+   *   The ID of the extension hiding the tab, kept in the session so the tab
+   *   is shown again when that extension is disabled or loses the `tabHide`
+   *   permission.
+   */
   hideTab(aTab, aSource) {
     if (
       aTab.hidden ||
@@ -7886,7 +9005,7 @@ export class Tabbrowser {
       aTab.selected ||
       aTab.closing ||
       // Tabs that are sharing the screen, microphone or camera cannot be hidden.
-      aTab.linkedBrowser._sharingState?.webRTC?.sharing
+      aTab.linkedBrowser.sharingState?.webRTC?.sharing
     ) {
       return;
     }
@@ -8166,6 +9285,10 @@ export class Tabbrowser {
     return !!(element?.tagName == "tab-split-view-wrapper");
   }
 
+  /**
+   * Renumbers every tab's `_index` after tabs were added or moved, and marks
+   * `selectedTab` as the only selected tab again.
+   */
   #updateTabsAfterInsert() {
     for (let i = 0; i < this.tabs.length; i++) {
       this.tabs[i]._index = i;
@@ -8264,6 +9387,7 @@ export class Tabbrowser {
     this.#handleTabMove(
       element,
       () => {
+        /** @type {MozTabbrowserTab | MozTabbrowserTabGroup | MozTabSplitViewWrapper | undefined} */
         let neighbor = this.tabs[tabIndex];
         if (forceUngrouped && neighbor?.group) {
           neighbor = neighbor.group;
@@ -8288,9 +9412,9 @@ export class Tabbrowser {
   }
 
   /**
-   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabbrowserTabGroupLabel} element
+   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabSplitViewWrapper|MozTabbrowserTabGroupLabel} element
    *   A tab group label stands in for its group.
-   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabbrowserTabGroupLabel} targetElement
+   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabSplitViewWrapper|MozTabbrowserTabGroupLabel} targetElement
    * @param {object} [options]
    * @param {TabMetricsContext} [options.metricsContext]
    *   The context for the operation for telemetry purposes.
@@ -8301,7 +9425,7 @@ export class Tabbrowser {
 
   /**
    * @param {Array<MozTabbrowserTab|MozTabbrowserTabGroup>} elements
-   * @param {MozTabbrowserTab|MozTabbrowserTabGroup} targetElement
+   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabSplitViewWrapper|MozTabbrowserTabGroupLabel} targetElement
    * @param {object} [options]
    * @param {TabMetricsContext} [options.metricsContext]
    *   The context for the operation for telemetry purposes.
@@ -8311,9 +9435,9 @@ export class Tabbrowser {
   }
 
   /**
-   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabbrowserTabGroupLabel} element
+   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabSplitViewWrapper|MozTabbrowserTabGroupLabel} element
    *   A tab group label stands in for its group.
-   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabbrowserTabGroupLabel} targetElement
+   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabSplitViewWrapper|MozTabbrowserTabGroupLabel} targetElement
    * @param {object} [options]
    * @param {TabMetricsContext} [options.metricsContext]
    *   The context for the operation for telemetry purposes.
@@ -8324,7 +9448,7 @@ export class Tabbrowser {
 
   /**
    * @param {Array<MozTabbrowserTab|MozTabbrowserTabGroup>} elements
-   * @param {MozTabbrowserTab|MozTabbrowserTabGroup} targetElement
+   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabSplitViewWrapper|MozTabbrowserTabGroupLabel} targetElement
    * @param {object} [options]
    * @param {TabMetricsContext} [options.metricsContext]
    *   The context for the operation for telemetry purposes.
@@ -8416,7 +9540,7 @@ export class Tabbrowser {
 
   /**
    * @param {Array<MozTabbrowserTab|MozTabbrowserTabGroup>} elements
-   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabSplitViewWrapper} targetElement
+   * @param {MozTabbrowserTab|MozTabbrowserTabGroup|MozTabSplitViewWrapper|MozTabbrowserTabGroupLabel} targetElement
    * @param {boolean} [moveBefore=false]
    * @param {object} [options]
    * @param {TabMetricsContext} [options.metricsContext]
@@ -8804,13 +9928,14 @@ export class Tabbrowser {
   moveTabForward({ metricsContext } = {}) {
     let { selectedTab } = this;
     let selectedTabOrSplitview = selectedTab.splitview || selectedTab;
-    let nextTab = this.tabContainer.findNextTab(
-      selectedTab.splitview?.lastElementChild || selectedTab,
-      {
-        direction: DIRECTION_FORWARD,
-        filter: tab => !tab.hidden && selectedTab.pinned == tab.pinned,
-      }
-    );
+    let startTab =
+      /** @type {MozTabbrowserTab} */ (
+        selectedTab.splitview?.lastElementChild
+      ) || selectedTab;
+    let nextTab = this.tabContainer.findNextTab(startTab, {
+      direction: DIRECTION_FORWARD,
+      filter: tab => !tab.hidden && selectedTab.pinned == tab.pinned,
+    });
     let nextTabOrSplitview = nextTab?.splitview || nextTab;
     if (nextTab) {
       this.#handleTabMove(
@@ -8855,13 +9980,14 @@ export class Tabbrowser {
   moveTabBackward({ metricsContext } = {}) {
     let { selectedTab } = this;
     let selectedTabOrSplitview = selectedTab.splitview || selectedTab;
-    let previousTab = this.tabContainer.findNextTab(
-      selectedTab.splitview?.firstElementChild || selectedTab,
-      {
-        direction: DIRECTION_BACKWARD,
-        filter: tab => !tab.hidden && selectedTab.pinned == tab.pinned,
-      }
-    );
+    let startTab =
+      /** @type {MozTabbrowserTab} */ (
+        selectedTab.splitview?.firstElementChild
+      ) || selectedTab;
+    let previousTab = this.tabContainer.findNextTab(startTab, {
+      direction: DIRECTION_BACKWARD,
+      filter: tab => !tab.hidden && selectedTab.pinned == tab.pinned,
+    });
     let previousTabOrSplitview = previousTab?.splitview || previousTab;
     if (previousTab) {
       this.#handleTabMove(
@@ -8930,7 +10056,7 @@ export class Tabbrowser {
   /**
    * @param   {MozTabbrowserTab} aTab
    *          Can be from a different window as well
-   * @param   {boolean} aRestoreTabImmediately
+   * @param   {boolean} [aRestoreTabImmediately]
    *          Can defer loading of the tab contents
    * @param   {object} [options]
    *          Takes `inBackground` and `tabIndex`, as
@@ -9064,6 +10190,10 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Removes every tab from the multiselection, leaving only the selected tab
+   * selected. Does nothing while `lockClearMultiSelectionOnce` holds.
+   */
   clearMultiSelectedTabs() {
     if (this.#clearMultiSelectionLocked) {
       if (this.#clearMultiSelectionLockedOnce) {
@@ -9083,6 +10213,9 @@ export class Tabbrowser {
     this.#lastMultiSelectedTabRef = null;
   }
 
+  /**
+   * Multiselects every visible tab.
+   */
   selectAllTabs() {
     let visibleTabs = this.visibleTabs;
     this.addRangeToMultiSelectedTabs(
@@ -9091,6 +10224,12 @@ export class Tabbrowser {
     );
   }
 
+  /**
+   * Whether every visible tab is selected, which is also true when there is
+   * only one.
+   *
+   * @returns {boolean}
+   */
   allTabsSelected() {
     return (
       this.visibleTabs.length == 1 ||
@@ -9098,11 +10237,21 @@ export class Tabbrowser {
     );
   }
 
+  /**
+   * Keeps the multiselection through the next `clearMultiSelectedTabs` call,
+   * e.g. the one a tab switch makes, so that selecting a tab that is already
+   * multiselected keeps the others selected. That call releases the lock, and
+   * so does `unlockClearMultiSelection`.
+   */
   lockClearMultiSelectionOnce() {
     this.#clearMultiSelectionLockedOnce = true;
     this.#clearMultiSelectionLocked = true;
   }
 
+  /**
+   * Releases a lock that `lockClearMultiSelectionOnce` took, if no
+   * `clearMultiSelectedTabs` call has released it yet.
+   */
   unlockClearMultiSelection() {
     this.#clearMultiSelectionLockedOnce = false;
     this.#clearMultiSelectionLocked = false;
@@ -9140,6 +10289,13 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Selects another multiselected tab once the selected tab has left the
+   * multiselection: `lastMultiSelectedTab` if that isn't the selected tab,
+   * or else one of the visible multiselected tabs. It holds
+   * `#clearMultiSelectionLocked` during the switch, since selecting a tab
+   * would otherwise clear the multiselection.
+   */
   #switchToNextMultiSelectedTab() {
     this.#clearMultiSelectionLocked = true;
 
@@ -9171,6 +10327,14 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * The selected tab and the visible multiselected tabs, in tab strip order.
+   * It's never empty; without multiselection, it holds the selected tab.
+   * Setting it selects the first of the given tabs and multiselects the rest,
+   * replacing the current multiselection.
+   *
+   * @returns {MozTabbrowserTab[]}
+   */
   get selectedTabs() {
     let { selectedTab } = this;
     let tabs = ChromeUtils.nondeterministicGetWeakSetKeys(
@@ -9202,12 +10366,26 @@ export class Tabbrowser {
     return Array.from(selectedElements.values());
   }
 
+  /**
+   * The number of visible multiselected tabs. This is 0, not 1, when only one
+   * tab is selected.
+   *
+   * @returns {number}
+   */
   get multiSelectedTabsCount() {
     return ChromeUtils.nondeterministicGetWeakSetKeys(
       this.#multiSelectedTabsSet
     ).filter(Tabbrowser.#mayTabBeMultiselected).length;
   }
 
+  /**
+   * The anchor that a Shift+click selects a range from: the tab last added
+   * to the multiselection with Ctrl+click (Cmd+click on macOS). Once that tab
+   * leaves the multiselection or the tab strip, the selected tab takes its
+   * place.
+   *
+   * @returns {MozTabbrowserTab}
+   */
   get lastMultiSelectedTab() {
     let tab = this.#lastMultiSelectedTabRef
       ? this.#lastMultiSelectedTabRef.get()
@@ -9224,10 +10402,24 @@ export class Tabbrowser {
     this.#lastMultiSelectedTabRef = Cu.getWeakReference(aTab);
   }
 
+  /**
+   * Whether the tab counts as multiselected when it is in
+   * `#multiSelectedTabsSet`. A hidden tab stays in the set, but drops out of
+   * `selectedTabs` and `multiSelectedTabsCount` until it is shown again.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @returns {boolean}
+   */
   static #mayTabBeMultiselected(aTab) {
     return aTab.visible;
   }
 
+  /**
+   * Opens a batch of multiselection changes, unless one is already open, and
+   * closes it with `#endMultiSelectChange` in a microtask. The changes made
+   * synchronously, e.g. while selecting a range of tabs, thus land in one
+   * batch.
+   */
   #startMultiSelectChange() {
     if (!this.#multiSelectChangeStarted) {
       this.#multiSelectChangeStarted = true;
@@ -9235,6 +10427,14 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Closes the batch of multiselection changes that `#startMultiSelectChange`
+   * opened. After an addition, it multiselects the selected tab too. After a
+   * removal, it selects another multiselected tab if the selected tab left
+   * the multiselection, and clears a multiselection that is down to one tab.
+   * Dispatches `TabMultiSelect` on the tab container if the multiselection
+   * or the selected tab changed.
+   */
   #endMultiSelectChange() {
     let noticeable = false;
     let { selectedTab } = this;
@@ -9269,7 +10469,20 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Toggles muting on each selected tab that is in the same muted state as
+   * `aTab`, so that the whole selection ends up in the state `aTab` toggles
+   * to.
+   *
+   * @param {MozTabbrowserTab} aTab
+   *   One of `selectedTabs`, usually the tab the user acted on.
+   * @throws {Error}
+   *   If `aTab` is neither selected nor multiselected.
+   */
   toggleMuteAudioOnMultiSelectedTabs(aTab) {
+    if (!aTab.selected && !aTab.multiselected) {
+      throw new Error("aTab must be selected or multiselected");
+    }
     let tabMuted = aTab.linkedBrowser.audioMuted;
     let tabsToToggle = this.selectedTabs.filter(
       tab => tab.linkedBrowser.audioMuted == tabMuted
@@ -9279,6 +10492,10 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Plays the media that each selected tab holds back from playing,
+   * equivalent to pressing each tab's audio button.
+   */
   resumeDelayedMediaOnMultiSelectedTabs() {
     for (let tab of this.selectedTabs) {
       tab.resumeDelayedMedia();
@@ -9329,22 +10546,6 @@ export class Tabbrowser {
     }
   }
 
-  activateBrowserForPrintPreview(aBrowser) {
-    this._printPreviewBrowsers.add(aBrowser);
-    if (this._switcher) {
-      this._switcher.activateBrowserForPrintPreview(aBrowser);
-    }
-    aBrowser.docShellIsActive = true;
-  }
-
-  deactivatePrintPreviewBrowsers() {
-    let browsers = this._printPreviewBrowsers;
-    this._printPreviewBrowsers = new Set();
-    for (let browser of browsers) {
-      browser.docShellIsActive = this.shouldActivateDocShell(browser);
-    }
-  }
-
   /**
    * Returns true if a given browser's docshell should be active.
    *
@@ -9356,12 +10557,18 @@ export class Tabbrowser {
     }
     return (
       (aBrowser == this.selectedBrowser && !this.document.hidden) ||
-      this._printPreviewBrowsers.has(aBrowser) ||
       lazy.PictureInPicture.isOriginatingBrowser(aBrowser) ||
       this.splitViewBrowsers.includes(aBrowser)
     );
   }
 
+  /**
+   * Returns the async tab switcher, creating it if there is none. The
+   * switcher destroys itself once it has no tab switch or warming left to
+   * handle, and clears `_switcher` as it does.
+   *
+   * @returns {AsyncTabSwitcher}
+   */
   _getSwitcher() {
     if (!this._switcher) {
       this._switcher = new lazy.AsyncTabSwitcher(this);
@@ -9369,6 +10576,18 @@ export class Tabbrowser {
     return this._switcher;
   }
 
+  /**
+   * Warms the tab: has the async tab switcher render and upload its layers to
+   * the compositor ahead of a likely switch to it, e.g. while the mouse hovers
+   * over the tab. If the tab isn't selected, the switcher unloads its layers
+   * again, normally after `browser.tabs.remote.warmup.unloadDelayMs`.
+   * Does nothing when warming is disabled, and for a tab that can't be warmed
+   * or doesn't need it, e.g. in a non-multiprocess window or for a tab that is
+   * lazy, closing or not remote, or that already has its layers loaded or
+   * loading.
+   *
+   * @param {MozTabbrowserTab} aTab
+   */
   warmupTab(aTab) {
     if (this.documentGlobal.gMultiProcessBrowser) {
       this._getSwitcher().warmupTab(aTab);
@@ -9403,13 +10622,24 @@ export class Tabbrowser {
     return false;
   }
 
+  /**
+   * Handles the keyboard shortcuts that `ShortcutUtils` maps to moving and
+   * closing tabs. Moving acts on the selected tab, and closing acts on the
+   * multiselected tabs, or on the selected tab unless it is pinned. For F7 it
+   * lets a page in a remote browser see the key first, and `on_keypress`
+   * toggles caret browsing.
+   *
+   * @param {KeyboardEvent & { defaultCancelled?: boolean }} aEvent
+   * @private
+   */
   on_keydown(aEvent) {
     if (!aEvent.isTrusted) {
       // Don't let untrusted events mess with tabs.
       return;
     }
 
-    // Skip this only if something has explicitly cancelled it.
+    // Skip this only if something has explicitly cancelled it, e.g. the
+    // add-ons manager while the user records a shortcut.
     if (aEvent.defaultCancelled) {
       return;
     }
@@ -9419,7 +10649,10 @@ export class Tabbrowser {
       return;
     }
 
-    // We only want to request reply if this is an actual action.
+    // A page in fullscreen that holds the keyboard lock sees the key before
+    // the tab shortcuts do, and may consume the key. Only a key that
+    // ShortcutUtils maps to a shortcut waits for the page; this handler
+    // ignores every other key.
     const action = lazy.ShortcutUtils.getSystemActionForEvent(aEvent);
     if (
       action != null &&
@@ -9429,7 +10662,9 @@ export class Tabbrowser {
     }
 
     // Don't check if the event was already consumed because tab
-    // navigation should always work for better user experience.
+    // navigation should always work for better user experience, so that a
+    // page can't keep the user from managing their tabs unless it holds the
+    // keyboard lock.
     switch (action) {
       case lazy.ShortcutUtils.TOGGLE_CARET_BROWSING:
         Tabbrowser.#maybeRequestReplyFromRemoteContent(aEvent);
@@ -9469,6 +10704,17 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Toggles caret browsing, i.e. the `accessibility.browsewithcaret` pref, for
+   * the F7 shortcut. Does nothing while
+   * `accessibility.browsewithcaret_shortcut.enabled` is false, which turns off
+   * only the shortcut, or while the confirmation prompt is already showing.
+   * Turning caret browsing on asks for confirmation unless
+   * `accessibility.warn_on_browsewithcaret` is false; turning it off never
+   * asks. The prompt's "Do not show me this dialog box again" checkbox sets
+   * that pref to false when the user accepts, and the shortcut pref to false
+   * when they decline.
+   */
   #toggleCaretBrowsing() {
     const kPrefShortcutEnabled =
       "accessibility.browsewithcaret_shortcut.enabled";
@@ -9499,7 +10745,7 @@ export class Tabbrowser {
             "tabbrowser-confirm-caretbrowsing-checkbox",
           ]);
         var buttonPressed = promptService.confirmEx(
-          this.documentGlobal,
+          /** @type {mozIDOMWindowProxy} */ (this.documentGlobal),
           title,
           message,
           // Make "No" the default:
@@ -9536,18 +10782,26 @@ export class Tabbrowser {
     } catch (ex) {}
   }
 
+  /**
+   * Handles F7, which toggles caret browsing, and on macOS Command+{ and
+   * Command+}, which select the previous and next tab.
+   *
+   * @param {KeyboardEvent & { defaultCancelled?: boolean }} aEvent
+   * @private
+   */
   on_keypress(aEvent) {
     if (!aEvent.isTrusted) {
       // Don't let untrusted events mess with tabs.
       return;
     }
 
-    // Skip this only if something has explicitly cancelled it.
+    // Skip this only if something has explicitly cancelled it, e.g. the
+    // add-ons manager while the user records a shortcut.
     if (aEvent.defaultCancelled) {
       return;
     }
 
-    // Skip if chrome code has cancelled this:
+    // Skip if chrome code has cancelled this, e.g. an open context menu:
     if (aEvent.defaultPreventedByChrome) {
       return;
     }
@@ -9558,6 +10812,8 @@ export class Tabbrowser {
       })
     ) {
       case lazy.ShortcutUtils.TOGGLE_CARET_BROWSING:
+        // A page in a remote browser sees the key first, so that a page that
+        // uses F7 itself can keep it.
         if (
           aEvent.defaultPrevented ||
           Tabbrowser.#maybeRequestReplyFromRemoteContent(aEvent)
@@ -9567,6 +10823,9 @@ export class Tabbrowser {
         this.#toggleCaretBrowsing();
         break;
 
+      // Only a keypress identifies Command+{ and Command+}, by the character
+      // they type, since that depends on the keyboard layout. tabbox.js
+      // handles the other tab selection shortcuts on keydown.
       case lazy.ShortcutUtils.NEXT_TAB:
         if (AppConstants.platform == "macosx") {
           this.tabContainer.advanceSelectedTab(DIRECTION_FORWARD, true, aEvent);
@@ -9586,6 +10845,13 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Selects a background tab and focuses the window when its page asks to be
+   * focused, e.g. by calling `window.focus()`.
+   *
+   * @param {Event & { target: MozBrowser }} aEvent
+   * @private
+   */
   on_framefocusrequested(aEvent) {
     let tab = this.getTabForBrowser(aEvent.target);
     if (!tab || tab == this.selectedTab) {
@@ -9598,7 +10864,15 @@ export class Tabbrowser {
     aEvent.preventDefault();
   }
 
+  /**
+   * Makes the selected browsers inactive while the window is hidden, i.e.
+   * minimized or fully covered by other windows, and active again once it is
+   * visible. An inactive browser stops painting and throttles its timers.
+   *
+   * @private
+   */
   on_visibilitychange() {
+    // During a tab switch the async tab switcher does this.
     if (!this._switcher) {
       const inactive = this.document.hidden;
       for (const browser of this.selectedBrowsers) {
@@ -9608,20 +10882,46 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Removes the tabs of a collapsing group from the multiselection, so that
+   * actions on the selected tabs don't reach tabs the user can no longer see.
+   *
+   * @param {CustomEvent & { target: MozTabbrowserTabGroup }} aEvent
+   * @private
+   */
   on_TabGroupCollapse(aEvent) {
     aEvent.target.tabs.forEach(tab => {
       this.removeFromMultiSelectedTabs(tab);
     });
   }
 
+  /**
+   * Opens the tab group editor so the user can name the group they created.
+   *
+   * @param {CustomEvent & { target: MozTabbrowserTabGroup }} aEvent
+   * @private
+   */
   on_TabGroupCreateByUser(aEvent) {
     this.tabGroupMenu.openCreateModal(aEvent.target);
   }
 
+  /**
+   * Adds the tab groups button to the toolbar, to introduce it, the first
+   * time the user keeps a new group.
+   *
+   * @private
+   */
   on_TabGroupCreateDone() {
     lazy.TabGroupsToolbarButton.maybeAddTabGroupsButton();
   }
 
+  /**
+   * Registers the tab's page with the address bar again under the group the
+   * tab joined, so that a switch-to-tab result shows the group.
+   *
+   * @param {CustomEvent} aEvent
+   * @private
+   */
   on_TabGrouped(aEvent) {
     let tab = aEvent.detail;
     let uri =
@@ -9643,8 +10943,17 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Registers the tab's page with the address bar again without the group the
+   * tab left, so that a switch-to-tab result no longer shows the group.
+   *
+   * @param {CustomEvent & { target: MozTabbrowserTabGroup }} aEvent
+   * @private
+   */
   on_TabUngrouped(aEvent) {
     let tab = aEvent.detail;
+    // swapBrowsersAndCloseOther deletes the registered page of the tab it
+    // closes before that tab leaves its group.
     let uri =
       tab.linkedBrowser?.registeredOpenURI ||
       Tabbrowser.#originalRegisteredOpenURIs.get(tab);
@@ -9667,11 +10976,26 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Records the split view as the active one, and moves the notification box
+   * of each of its tabs into the tab's own browser container, so each panel
+   * shows its own notifications.
+   *
+   * @param {CustomEvent} aEvent
+   * @private
+   */
   on_TabSplitViewActivate(aEvent) {
     this.#activeSplitView = aEvent.detail.splitview;
     this.#moveSplitViewNotificationBoxes(aEvent.detail.tabs);
   }
 
+  /**
+   * Clears the active split view if it is this one, and moves the
+   * notification boxes of its tabs back into the window's notification deck.
+   *
+   * @param {CustomEvent} aEvent
+   * @private
+   */
   on_TabSplitViewDeactivate(aEvent) {
     if (this.#activeSplitView === aEvent.detail.splitview) {
       this.#activeSplitView = null;
@@ -9694,16 +11018,35 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Records when the user last saw the selected tab. Firefox View and the tab
+   * group lists sort by that time once the tab is no longer selected in the
+   * foreground window.
+   *
+   * @private
+   */
   on_activate() {
     this.selectedTab.updateLastSeenActive();
   }
 
+  /**
+   * Records when the user last saw the selected tab. Firefox View and the tab
+   * group lists sort by that time once the tab is no longer selected in the
+   * foreground window.
+   *
+   * @private
+   */
   on_deactivate() {
     this.selectedTab.updateLastSeenActive();
   }
 
+  /**
+   * Has the SVG tab icons rendered again when `prefers-color-scheme` changes,
+   * since the content process renders each one for a single color scheme.
+   *
+   * @private
+   */
   on_change() {
-    // "(prefers-color-scheme: dark)" changed
     this.#maybeRefreshIcons();
   }
 
@@ -9721,6 +11064,15 @@ export class Tabbrowser {
     return false;
   }
 
+  /**
+   * Returns the IDs of the processes that run a tab's content.
+   *
+   * @param {MozTabbrowserTab} tab
+   * @returns {number[]}
+   *   The PID of the tab's content process followed by, with Fission, the PIDs
+   *   of other processes running its subframes. Empty if the tab's browser
+   *   isn't remote or hasn't been inserted, e.g. for a lazy tab.
+   */
   getTabPids(tab) {
     if (!tab?.linkedBrowser) {
       return [];
@@ -9818,13 +11170,26 @@ export class Tabbrowser {
     return labelArray.join("\n");
   }
 
+  /**
+   * Fills in the tab tooltip from its `popupshowing` event. Over a tab's audio
+   * button, the tooltip names the mute or unmute action. Elsewhere on the tab,
+   * it shows the tab's title and state, unless
+   * `browser.tabs.hoverPreview.enabled` shows the tab preview instead. It
+   * cancels the tooltip when the trigger is not in a tab.
+   *
+   * @param {Event & { target: XULPopupElement }} event
+   */
   createTooltip(event) {
     event.stopPropagation();
-    let tab = event.target.triggerNode?.closest("tab");
+    let triggerNode = /** @type {Element|null} */ (event.target.triggerNode);
+    let tab = /** @type {MozTabbrowserTab|null} */ (
+      triggerNode?.closest("tab")
+    );
     if (!tab) {
-      if (event.target.triggerNode?.getRootNode()?.host?.closest("tab")) {
+      let host = /** @type {ShadowRoot} */ (triggerNode?.getRootNode())?.host;
+      if (host?.closest("tab")) {
         // Check if triggerNode is within shadowRoot of moz-button
-        tab = event.target.triggerNode?.getRootNode().host.closest("tab");
+        tab = /** @type {MozTabbrowserTab} */ (host.closest("tab"));
       } else {
         event.preventDefault();
         return;
@@ -9840,11 +11205,13 @@ export class Tabbrowser {
     if (tab._overPlayingIcon || tab._overAudioButton) {
       let l10nId;
       const l10nArgs = { tabCount };
-      if (tab.selected) {
+      const keyElem = this.document.getElementById("key_toggleMute");
+      // Without a shortcut, the selected tab uses the tooltips of background
+      // tabs, which don't show one.
+      if (tab.selected && lazy.ShortcutUtils.hasShortcut(keyElem)) {
         l10nId = tab.linkedBrowser.audioMuted
           ? "tabbrowser-unmute-tab-audio-tooltip"
           : "tabbrowser-mute-tab-audio-tooltip";
-        const keyElem = this.document.getElementById("key_toggleMute");
         l10nArgs.shortcut = lazy.ShortcutUtils.prettifyShortcut(keyElem);
       } else if (tab.hasAttribute("activemedia-blocked")) {
         l10nId = "tabbrowser-unblock-tab-audio-tooltip";
@@ -9867,7 +11234,17 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Passes an event the instance listens for to its `on_<type>` method, and
+   * throws for an event type without one. Ignores every event once
+   * `Tabbrowser.destroy` has run.
+   *
+   * @param {Event} aEvent
+   */
   handleEvent(aEvent) {
+    if (this.#destroyed) {
+      return;
+    }
     let methodName = `on_${aEvent.type}`;
     if (methodName in this) {
       this[methodName](aEvent);
@@ -9876,12 +11253,21 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Implements `nsIObserver` for the notifications `Tabbrowser.create`
+   * subscribes to.
+   *
+   * @param {nsISupports} aSubject
+   * @param {string} aTopic
+   */
   observe(aSubject, aTopic) {
     switch (aTopic) {
       case "contextual-identity-updated": {
-        let identity = aSubject.wrappedJSObject;
+        let identity = /** @type {{ userContextId: number }} */ (
+          aSubject.wrappedJSObject
+        );
         for (let tab of this.tabs) {
-          if (tab.getAttribute("usercontextid") == identity.userContextId) {
+          if (tab.userContextId === identity.userContextId) {
             lazy.ContextualIdentityService.setTabStyle(tab);
           }
         }
@@ -9895,16 +11281,23 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Shows the notification that the page in the given browser tried to reload
+   * or redirect itself and was stopped, with a button that lets it go ahead.
+   *
+   * @param {JSWindowActorParent} actor
+   *   The refresh blocker actor, which the button tells to go ahead.
+   * @param {MozBrowser} browser
+   * @param {object} data
+   * @param {string} data.URI
+   *   The URI the page tried to reload or redirect to.
+   * @param {number} data.delay
+   *   The delay in milliseconds before the page would have reloaded or
+   *   redirected.
+   * @param {boolean} data.sameURI
+   *   True for a reload, false for a redirect.
+   */
   refreshBlocked(actor, browser, data) {
-    // The data object is expected to contain the following properties:
-    //  - URI (string)
-    //     The URI that a page is attempting to refresh or redirect to.
-    //  - delay (int)
-    //     The delay (in milliseconds) before the page was going to
-    //     reload or redirect.
-    //  - sameURI (bool)
-    //     true if we're refreshing the page. false if we're redirecting.
-
     let notificationBox = this.getNotificationBox(browser);
     let notification =
       notificationBox.getNotificationWithValue("refresh-blocked");
@@ -9943,7 +11336,14 @@ export class Tabbrowser {
     return "tabpanel-" + ++Tabbrowser.#uniquePanelIDCounter;
   }
 
-  destroy() {
+  /**
+   * Removes the observers `#init` added, unregisters the tabs' open pages from
+   * the address bar's open tab list and removes their progress listeners.
+   * `handleEvent` ignores the events that arrive after this.
+   * `Tabbrowser.destroy` calls this as the window unloads.
+   */
+  #uninit() {
+    this.#destroyed = true;
     this.tabContainer.destroy();
     Services.obs.removeObserver(this, "contextual-identity-updated");
     Services.obs.removeObserver(this, "intl:app-locales-changed");
@@ -9976,19 +11376,6 @@ export class Tabbrowser {
       }
     }
 
-    this.document.removeEventListener("keydown", this, {
-      mozSystemGroup: true,
-    });
-    if (AppConstants.platform == "macosx") {
-      this.document.removeEventListener("keypress", this, {
-        mozSystemGroup: true,
-      });
-    }
-    this.document.removeEventListener("visibilitychange", this);
-    this.documentGlobal.removeEventListener("framefocusrequested", this);
-    this.documentGlobal.removeEventListener("activate", this);
-    this.documentGlobal.removeEventListener("deactivate", this);
-
     if (this.documentGlobal.gMultiProcessBrowser) {
       if (this._switcher) {
         this._switcher.destroy();
@@ -9996,6 +11383,11 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Adds the listeners that keep tabs in step with their browsers: closing a
+   * tab when its page closes the window, title changes, tab-modal prompts,
+   * crashes, audio and autoplay state, and process switches.
+   */
   #setupEventListeners() {
     this.tabpanels.addEventListener("select", event => {
       if (event.target == this.tabpanels) {
@@ -10031,6 +11423,12 @@ export class Tabbrowser {
         // content-process browser case. Doing so in both cases doesn't appear to
         // hurt.
         this.documentGlobal.close();
+        // If close() fired a quit request that got vetoed, the window will
+        // remain open. In that case, skipNextCanClose should be reset, so we
+        // don't suppress beforeunload for the rest of the window's lifespan.
+        if (!this.documentGlobal.closed) {
+          this.documentGlobal.skipNextCanClose = false;
+        }
         return;
       }
 
@@ -10254,19 +11652,19 @@ export class Tabbrowser {
     );
 
     this.addEventListener("DOMAudioPlaybackBlockStarted", event => {
-      var tab = this.getTabFromAudioEvent(event);
+      var tab = this.#getTabFromAudioEvent(event);
       if (!tab) {
         return;
       }
 
       if (!tab.hasAttribute("activemedia-blocked")) {
-        tab.setAttribute("activemedia-blocked", true);
+        tab.toggleAttribute("activemedia-blocked", true);
         this._tabAttrModified(tab, ["activemedia-blocked"]);
       }
     });
 
     this.addEventListener("DOMAudioPlaybackBlockStopped", event => {
-      var tab = this.getTabFromAudioEvent(event);
+      var tab = this.#getTabFromAudioEvent(event);
       if (!tab) {
         return;
       }
@@ -10412,7 +11810,7 @@ export class Tabbrowser {
       const source = this.document
         .getElementById("split-view-menu")
         ?.getAttribute("data-trigger-source");
-      switch (event.target.id) {
+      switch (/** @type {Element} */ (event.target).id) {
         case "splitViewCmd_separateTabs":
           this.#activeSplitView.unsplitTabs(`${source}_separate`);
           break;
@@ -10427,6 +11825,12 @@ export class Tabbrowser {
   }
 
   #tabContextMenuTranslated = false;
+  /**
+   * Localizes the tab context menu, which loads its strings only when it is
+   * first needed. The first `contextmenu`, `mouseover` or `focus` event on the
+   * tab strip calls this, and so does the all tabs menu when it first shows,
+   * since its rows open the same menu.
+   */
   translateTabContextMenu() {
     if (this.#tabContextMenuTranslated) {
       return;
@@ -10445,6 +11849,17 @@ export class Tabbrowser {
     this.#tabContextMenuTranslated = true;
   }
 
+  /**
+   * Sets the tab to select when the given tab is closed or hidden while
+   * selected. Closing or hiding the successor hands its predecessors on to its
+   * own successor.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @param {MozTabbrowserTab|null} successorTab
+   *   The tab to select, or null to clear the successor. Passing `aTab` itself
+   *   also clears it.
+   * @throws {Error} If either tab belongs to another window.
+   */
   setSuccessor(aTab, successorTab) {
     if (aTab.documentGlobal != this.documentGlobal) {
       throw new Error("Cannot set the successor of another window's tab");
@@ -10498,13 +11913,35 @@ export class Tabbrowser {
     }
   }
 
+  /**
+   * Forgets the last tab that each tab opened. While
+   * `browser.tabs.insertRelatedAfterCurrent` is set, a link opened in a new tab
+   * goes after the tabs that earlier links in the same tab opened, so after
+   * this call the next one goes right after the tab with the link. Selecting
+   * another tab also forgets the last opened tabs. The tab's progress listener
+   * calls this when a load starts from the browser UI rather than from the
+   * page, e.g. a typed URL, a search or a bookmark, so that tabs the new page
+   * opens aren't placed after the ones the old page opened.
+   */
   clearRelatedTabs() {
     this.#lastRelatedTabMap = new WeakMap();
   }
 }
 
 /**
- * A web progress listener object definition for a given tab.
+ * Tracks the web progress of each tab's browser, mediated through
+ * `nsBrowserStatusFilter`, and translates updates into tab state: the tab's
+ * `busy` and `progress` attributes, its title and icon, the address bar's
+ * value override, and the tabbrowser's own busy state. It then forwards each
+ * notification to the progress listeners registered on `gBrowser`, and
+ * records the last state flags, status, message and total progress for
+ * `gBrowser.updateCurrentBrowser()` to replay on a tab switch.
+ *
+ * The tabbrowser creates one for each tab that has a browser, and replaces it
+ * when the tab's browser changes remoteness or is swapped with another tab's.
+ * :doc:`Progress listeners
+ * </browser/components/tabbrowser/docs/progress-listeners>` describes what the
+ * registered listeners receive.
  */
 class TabProgressListener {
   // Keyed by tab, because a tab's listener is replaced when its browser
@@ -10512,6 +11949,10 @@ class TabProgressListener {
   static #tabsNotSelectedSinceLoad = new WeakSet();
 
   /**
+   * Records that `tab` was selected after its current load started, which
+   * keeps the `notselectedsinceload` attribute off the tab when that load
+   * finishes.
+   *
    * @param {MozTabbrowserTab} tab
    */
   static onTabSelect(tab) {
@@ -10560,6 +12001,10 @@ class TabProgressListener {
     return this._tab.documentGlobal.gBrowser;
   }
 
+  /**
+   * Drops the listener's references to the tab and its browser once the
+   * tabbrowser stops using it.
+   */
   destroy() {
     delete this._tab;
     delete this._browser;
@@ -10606,6 +12051,19 @@ class TabProgressListener {
     return location == "about:blank";
   }
 
+  /**
+   * Records the total progress for replay. Unless the browser still shows its
+   * initial about:blank document or the request is for an `about:` URI, it
+   * then sets the `progress` attribute on a busy tab and forwards the
+   * notification.
+   *
+   * @param {nsIWebProgress} aWebProgress
+   * @param {nsIRequest} aRequest
+   * @param {number} aCurSelfProgress
+   * @param {number} aMaxSelfProgress
+   * @param {number} aCurTotalProgress
+   * @param {number} aMaxTotalProgress
+   */
   onProgressChange(
     aWebProgress,
     aRequest,
@@ -10637,6 +12095,17 @@ class TabProgressListener {
     ]);
   }
 
+  /**
+   * Forwards to `onProgressChange`, so listeners receive both as
+   * `onProgressChange`.
+   *
+   * @param {nsIWebProgress} aWebProgress
+   * @param {nsIRequest} aRequest
+   * @param {number} aCurSelfProgress
+   * @param {number} aMaxSelfProgress
+   * @param {number} aCurTotalProgress
+   * @param {number} aMaxTotalProgress
+   */
   onProgressChange64(
     aWebProgress,
     aRequest,
@@ -10656,6 +12125,24 @@ class TabProgressListener {
   }
 
   /* eslint-disable complexity */
+  /**
+   * At a network `STATE_START` it marks the tab busy if the load is
+   * top-level and shows progress, as `onProgressChange` decides, and, for a
+   * tab's first load where it is safe to, shows the destination URL as the
+   * tab's title early. At a network `STATE_STOP` it clears the tab's `busy` and
+   * `progress` attributes, may play the load-finished burst, and settles the
+   * tab's icon and the address bar's value. It then notifies the global
+   * listeners, which receive `onUpdateCurrentBrowser` in place of
+   * `onStateChange` for the initial about:blank document, then the tabs
+   * listeners. It records the state flags and status for replay, and clears
+   * the recorded message and total progress at the start or stop of any
+   * request.
+   *
+   * @param {nsIWebProgress} aWebProgress
+   * @param {nsIRequest} aRequest
+   * @param {number} aStateFlags
+   * @param {number} aStatus
+   */
   onStateChange(aWebProgress, aRequest, aStateFlags, aStatus) {
     if (!aRequest) {
       return;
@@ -10663,9 +12150,9 @@ class TabProgressListener {
 
     let location, originalLocation;
     try {
-      aRequest.QueryInterface(Ci.nsIChannel);
-      location = aRequest.URI;
-      originalLocation = aRequest.originalURI;
+      let channel = aRequest.QueryInterface(Ci.nsIChannel);
+      location = channel.URI;
+      originalLocation = channel.originalURI;
     } catch (ex) {}
 
     let ignoreBlank = this._isForInitialAboutBlank(
@@ -10697,32 +12184,29 @@ class TabProgressListener {
         // Need to use originalLocation rather than location because things
         // like about:home and about:privatebrowsing arrive with nsIRequest
         // pointing to their resolved jar: or file: URIs.
-        if (
-          !(
-            originalLocation &&
-            this.#documentGlobal.gInitialPages.includes(
-              originalLocation.spec
-            ) &&
-            originalLocation != "about:blank" &&
-            this._browser.initialPageLoadedFromUserAction !=
-              originalLocation.spec &&
-            this._browser.currentURI &&
-            this._browser.currentURI.spec == "about:blank"
-          )
-        ) {
-          // Indicating that we started a load will allow the location
-          // bar to be cleared when the load finishes.
-          // In order to not overwrite user-typed content, we avoid it
-          // (see if condition above) in a very specific case:
-          // If the load is of an 'initial' page (e.g. about:privatebrowsing,
-          // about:newtab, etc.), was not explicitly typed in the location
-          // bar by the user, is not about:blank (because about:blank can be
-          // loaded by websites under their principal), and the current
-          // page in the browser is about:blank (indicating it is a newly
-          // created or re-created browser, e.g. because it just switched
-          // remoteness or is a new tab/window).
-          this._browser.setLoadStartedSinceUrlbarOverride(true);
+        let isInitialPageLoad =
+          originalLocation &&
+          this.#documentGlobal.gInitialPages.includes(originalLocation.spec) &&
+          this._browser.initialPageLoadedFromUserAction !=
+            originalLocation.spec &&
+          this._browser.currentURI.spec == "about:blank";
 
+        // Indicating that we started a load will allow the location
+        // bar to be cleared when the load finishes.
+        // In order to not overwrite user-typed content, we avoid it
+        // in a very specific case:
+        // If the load is of an 'initial' page (e.g. about:privatebrowsing,
+        // about:newtab, etc.), was not explicitly typed in the location
+        // bar by the user, is not about:blank (because about:blank can be
+        // loaded by websites under their principal), and the current
+        // page in the browser is about:blank (indicating it is a newly
+        // created or re-created browser, e.g. because it just switched
+        // remoteness or is a new tab/window).
+        if (!isInitialPageLoad || originalLocation.spec == "about:blank") {
+          this._browser.setLoadStartedSinceUrlbarOverride(true);
+        }
+
+        if (!isInitialPageLoad) {
           // To improve the user experience and perceived performance when
           // opening links in new tabs, we show the url and tab title sooner,
           // but only if it's safe (from a phishing point of view) to do so,
@@ -10730,7 +12214,7 @@ class TabProgressListener {
           // non-web-controlled blank page.
           if (
             this._browser.browsingContext.sessionHistory?.count === 0 &&
-            (this._browser.initiatedFromNonWebControlled ||
+            (browsersInitiatedFromNonWebControlled.has(this._browser) ||
               lazy.BrowserUIUtils.checkEmptyPageOrigin(
                 this._browser,
                 originalLocation
@@ -10752,7 +12236,7 @@ class TabProgressListener {
           }
         }
         delete this._browser.initialPageLoadedFromUserAction;
-        delete this._browser.initiatedFromNonWebControlled;
+        browsersInitiatedFromNonWebControlled.delete(this._browser);
         // If the browser is loading it must not be crashed anymore
         this._tab.removeAttribute("crashed");
       }
@@ -10907,6 +12391,21 @@ class TabProgressListener {
   }
   /* eslint-enable complexity */
 
+  /**
+   * For a top-level location change, clears the address bar's value override
+   * where the change calls for it and updates the tab's entry in the address
+   * bar's open tab results. A change to another document also clears the
+   * tab's sound-playing state, closes a Find toolbar opened for quick find
+   * and, unless it is a reload, updates the tab's title. It then forwards the
+   * notification, unless the browser still shows its initial about:blank
+   * document and has no opener, and after a change to another document sends
+   * a simulated `onContentBlockingEvent`.
+   *
+   * @param {nsIWebProgress} aWebProgress
+   * @param {nsIRequest} aRequest
+   * @param {nsIURI} aLocation
+   * @param {number} aFlags
+   */
   onLocationChange(aWebProgress, aRequest, aLocation, aFlags) {
     // OnLocationChange is called for both the top-level content
     // and the subframes.
@@ -10932,11 +12431,20 @@ class TabProgressListener {
       // navigation initiated by the user.
       // Finally, we do insert the URL if this is a same-document navigation
       // and the user cleared the URL manually.
+      // The address bar keeps the value while the user is editing it, even
+      // for an error page: the failed URI then shows in the address footer
+      // and replaces the value once the user is done editing.
       if (
-        this._browser.loadStartedSinceUrlbarOverride ||
-        (isErrorPage && aLocation.spec != "about:blank") ||
-        (isSameDocument && this._browser.isNavigating) ||
-        (isSameDocument && !this._browser.urlbarOverrideValue)
+        (this._browser.loadStartedSinceUrlbarOverride ||
+          (isErrorPage && aLocation.spec != "about:blank") ||
+          (isSameDocument && this._browser.isNavigating) ||
+          (isSameDocument && !this._browser.urlbarOverrideValue)) &&
+        !this.#documentGlobal.gURLBar.willDeferLocationChange(this._browser, {
+          isSameDocument,
+          dueToSessionRestore: !!(
+            aFlags & Ci.nsIWebProgressListener.LOCATION_CHANGE_SESSION_STORE
+          ),
+        })
       ) {
         this._browser.urlbarOverrideValue = null;
       }
@@ -10975,6 +12483,10 @@ class TabProgressListener {
           if (findBar.findMode != findBar.FIND_NORMAL) {
             findBar.close();
           }
+        }
+
+        if (!isReload) {
+          this._tab.description = undefined;
         }
 
         // Note that we're not updating for same-document loads, despite
@@ -11095,6 +12607,15 @@ class TabProgressListener {
     }
   }
 
+  /**
+   * Forwards the notification and records its message for replay, unless the
+   * browser still shows its initial about:blank document.
+   *
+   * @param {nsIWebProgress} aWebProgress
+   * @param {nsIRequest} aRequest
+   * @param {number} aStatus
+   * @param {string} aMessage
+   */
   onStatusChange(aWebProgress, aRequest, aStatus, aMessage) {
     if (this._blank) {
       return;
@@ -11110,6 +12631,13 @@ class TabProgressListener {
     this._message = aMessage;
   }
 
+  /**
+   * Forwards the notification.
+   *
+   * @param {nsIWebProgress} aWebProgress
+   * @param {nsIRequest} aRequest
+   * @param {number} aState
+   */
   onSecurityChange(aWebProgress, aRequest, aState) {
     this._callProgressListeners("onSecurityChange", [
       aWebProgress,
@@ -11118,6 +12646,13 @@ class TabProgressListener {
     ]);
   }
 
+  /**
+   * Forwards the notification.
+   *
+   * @param {nsIWebProgress} aWebProgress
+   * @param {nsIRequest} aRequest
+   * @param {number} aEvent
+   */
   onContentBlockingEvent(aWebProgress, aRequest, aEvent) {
     this._callProgressListeners("onContentBlockingEvent", [
       aWebProgress,
@@ -11126,6 +12661,16 @@ class TabProgressListener {
     ]);
   }
 
+  /**
+   * Forwards the notification and returns false if any listener returned a
+   * falsy value, which cancels the refresh.
+   *
+   * @param {nsIWebProgress} aWebProgress
+   * @param {nsIURI} aURI
+   * @param {number} aDelay
+   * @param {boolean} aSameURI
+   * @returns {boolean}
+   */
   onRefreshAttempted(aWebProgress, aURI, aDelay, aSameURI) {
     return this._callProgressListeners("onRefreshAttempted", [
       aWebProgress,

@@ -7,7 +7,7 @@ Protocol Buffers (protobuf) source is available at:
 This code is covered under the BSD license (see LICENSE). Documentation is
 available at https://developers.google.com/protocol-buffers/.
 
-The tree's current version of the protobuf library is 36.0.
+The tree's current version of the protobuf library is 37.0.
 
 We do not include the protobuf tests or the protoc compiler.
 
@@ -19,26 +19,20 @@ We do not include the protobuf tests or the protoc compiler.
 the protobuf repository. Only vendor releases from trusted sources and review
 the vendored content carefully.
 
-1. Decide the protobuf release version you want to vendor (for example, `v36.0`).
+1. Decide the protobuf release version you want to vendor (for example, `v37.0`).
 
 2. From the Gecko top source directory, use the standard moz.yaml vendoring workflow
    to re-vendor protobuf. Options are documented in `toolkit/components/protobuf/moz.yaml`.
    See also the Firefox build docs for common vendoring operations: [Common vendoring operations]
-   (https://firefox-source-docs.mozilla.org/mozbuild/vendor/index.html#common-vendoring-operations)
+   (https://source.firefox.dev/docs/mozbuild/vendor/index.html#common-vendoring-operations)
 
    Run:
 
 ```bash
-mach vendor toolkit/components/protobuf/moz.yaml -r v36.0 --patch-mode none
+mach vendor toolkit/components/protobuf/moz.yaml -r v37.0
 ```
 
-   and then apply local patches:
-
-```bash
-mach vendor toolkit/components/protobuf/moz.yaml --patch-mode only
-```
-
-   Where `-r v36.0` specifies the protobuf version.
+   Where `-r v37.0` specifies the protobuf version.
 
    Vendoring automatically regenerates all `.pb.cc` and `.pb.h` files specified
    in `scripts/generate_files.py`.

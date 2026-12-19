@@ -6,6 +6,7 @@ package org.mozilla.fenix.components.metrics
 
 import android.content.Context
 import android.os.RemoteException
+import android.os.SystemClock
 import androidx.annotation.VisibleForTesting
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
@@ -18,7 +19,6 @@ import kotlinx.coroutines.CancellableContinuation
 import kotlinx.coroutines.suspendCancellableCoroutine
 import mozilla.components.support.base.log.logger.Logger
 import mozilla.telemetry.glean.Glean
-import mozilla.telemetry.glean.GleanTimerId
 import mozilla.telemetry.glean.internal.AttributionMetrics
 import org.json.JSONException
 import org.json.JSONObject
@@ -33,7 +33,7 @@ import org.mozilla.fenix.utils.Settings
  * A WorkManager Worker that handles retrying install referrer attribution requests. This worker uses exponential
  * backoff for retries.
  *
- * The [UTMParams] and/or [MetaParams] are derived from the install referrer URL and stored in settings.
+ * The [UtmParams] and/or [MetaParams] are derived from the install referrer URL and stored in settings.
  *
  * @param context The application context.
  * @param workerParameters Setup parameters for a [CoroutineWorker].
@@ -79,7 +79,7 @@ class InstallReferrerWorker(
         settings: Settings,
     ) {
         if (!installReferrerResponse.isNullOrBlank()) {
-            var utmParams = UTMParams.parseUTMParameters(installReferrerResponse)
+            var utmParams = UtmParams.parseUTMParameters(installReferrerResponse)
 
             // A referral code must not reach attribution data, so it is pulled out and reported on
             // its own ping before anything else consumes utm_content. See bug 2062793.
@@ -147,26 +147,30 @@ class InstallReferrerWorker(
 
         @VisibleForTesting
         internal suspend fun fetchInstallReferrer(referrerClient: InstallReferrerClientWrapper): Pair<Int, String?> {
-            val timerId = PlayStoreAttribution.attributionTime.start()
+            // TODO(bug 2103545): Avoid Glean's start/stopAndAccumulate API here, because it crashes when this runs
+            // before Glean init. Switch back once Glean's timers are safe to use before init.
+            val startMillis = SystemClock.uptimeMillis()
 
             return suspendCancellableCoroutine { continuation ->
                 continuation.invokeOnCancellation {
                     safelyEndConnection(referrerClient)
                 }
 
-                val listener = createReferrerStateListener(timerId, referrerClient, continuation)
+                val listener = createReferrerStateListener(startMillis, referrerClient, continuation)
                 referrerClient.startConnection(listener)
             }
         }
 
         private fun createReferrerStateListener(
-            timerId: GleanTimerId,
+            startMillis: Long,
             referrerClient: InstallReferrerClientWrapper,
             continuation: CancellableContinuation<Pair<Int, String?>>,
         ) =
             object : InstallReferrerStateListener {
                 override fun onInstallReferrerSetupFinished(responseCode: Int) {
-                    PlayStoreAttribution.attributionTime.stopAndAccumulate(timerId)
+                    PlayStoreAttribution.attributionTime.accumulateSingleSample(
+                        (SystemClock.uptimeMillis() - startMillis).toULong()
+                    )
                     if (!continuation.isActive) {
                         safelyEndConnection(referrerClient)
                         return
@@ -238,7 +242,7 @@ class InstallReferrerWorker(
  *   call-to-action links within the same email message, you can use utm_content and set different values for each so
  *   you can tell which version is more effective.
  */
-data class UTMParams(
+data class UtmParams(
     val source: String,
     val medium: String,
     val campaign: String,
@@ -267,10 +271,10 @@ data class UTMParams(
             return params
         }
 
-        /** Extract the [UTMParams] from the install referrer response. */
-        fun parseUTMParameters(installReferrerResponse: String): UTMParams {
+        /** Extract the [UtmParams] from the install referrer response. */
+        fun parseUTMParameters(installReferrerResponse: String): UtmParams {
             val utmParams = parseInstallReferrer(installReferrerResponse)
-            return UTMParams(
+            return UtmParams(
                 source = utmParams[UTM_SOURCE] ?: "",
                 medium = utmParams[UTM_MEDIUM] ?: "",
                 campaign = utmParams[UTM_CAMPAIGN] ?: "",
@@ -280,9 +284,9 @@ data class UTMParams(
         }
 
         /** Derive the set of UTM parameters stored in Settings. */
-        fun fromSettings(settings: Settings): UTMParams =
+        fun fromSettings(settings: Settings): UtmParams =
             with(settings) {
-                UTMParams(
+                UtmParams(
                     source = utmSource,
                     medium = utmMedium,
                     campaign = utmCampaign,

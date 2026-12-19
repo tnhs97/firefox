@@ -4,12 +4,15 @@
 
 package org.mozilla.fenix.browser
 
+import android.annotation.SuppressLint
+import android.app.KeyguardManager
 import android.content.Context
 import android.content.res.Configuration
 import android.view.View
 import android.view.ViewGroup
 import androidx.coordinatorlayout.widget.CoordinatorLayout
 import androidx.core.view.isVisible
+import androidx.fragment.app.FragmentActivity
 import io.mockk.Called
 import io.mockk.Runs
 import io.mockk.every
@@ -27,8 +30,15 @@ import mozilla.components.browser.state.state.createTab
 import mozilla.components.concept.engine.EngineView
 import mozilla.components.concept.engine.permission.SitePermissions
 import mozilla.components.feature.contextmenu.ContextMenuCandidate
+import mozilla.components.feature.prompts.PromptFeature
+import mozilla.components.feature.prompts.creditcard.CreditCardSelectBar
+import mozilla.components.service.nimbus.messaging.Message
+import mozilla.components.service.nimbus.messaging.MessageData
+import mozilla.components.service.nimbus.messaging.StyleData
 import mozilla.components.ui.widgets.VerticalSwipeRefreshLayout
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Before
 import org.junit.Test
 import org.mozilla.fenix.R
@@ -40,8 +50,9 @@ import org.mozilla.fenix.components.toolbar.BrowserToolbarComposable
 import org.mozilla.fenix.components.toolbar.ToolbarContainerView
 import org.mozilla.fenix.components.toolbar.ToolbarPosition
 import org.mozilla.fenix.ext.components
-import org.mozilla.fenix.microsurvey.MicrosurveyState
-import org.mozilla.fenix.microsurvey.ui.ext.MicrosurveyUIData
+import org.mozilla.fenix.messaging.FenixMessageSurfaceId
+import org.mozilla.fenix.messaging.MessagingState
+import org.mozilla.fenix.settings.biometric.AutomotiveSensitiveDataAuthenticator
 import org.mozilla.fenix.utils.Settings
 
 class BaseBrowserFragmentTest {
@@ -50,7 +61,16 @@ class BaseBrowserFragmentTest {
     private lateinit var engineView: EngineView
     private lateinit var settings: Settings
     private lateinit var testContext: Context
+    private val microsurveyMessage =
+        Message(
+            id = "microsurvey-id",
+            data = MessageData(surface = FenixMessageSurfaceId.MICROSURVEY),
+            style = StyleData(),
+            triggerIfAll = listOf(),
+            metadata = Message.Metadata(id = "microsurvey-id"),
+        )
     lateinit var container: ViewGroup
+    private val activity: FragmentActivity = mockk(relaxed = true)
 
     @Before
     fun setup() {
@@ -78,6 +98,28 @@ class BaseBrowserFragmentTest {
         every { swipeRefreshLayout.layoutParams } returns mockk<CoordinatorLayout.LayoutParams>(relaxed = true)
         every { fragment.binding } returns mockk(relaxed = true)
         every { fragment.viewLifecycleOwner } returns mockk(relaxed = true)
+    }
+
+    @Test
+    fun `GIVEN saving security codes is turned off WHEN binding the credit card select bar THEN still show saved security codes`() {
+        every { settings.isCreditCardSecurityCodeEnabled } returns true
+        every { settings.shouldSaveCreditCardSecurityCode } returns false
+        val creditCardSelectBar: CreditCardSelectBar = mockk(relaxed = true)
+
+        fragment.bindCreditCardSelectBar(creditCardSelectBar)
+
+        verify { creditCardSelectBar.shouldShowSavedSecurityCode = true }
+    }
+
+    @Test
+    fun `GIVEN the security code feature is disabled WHEN binding the credit card select bar THEN hide saved security codes`() {
+        every { settings.isCreditCardSecurityCodeEnabled } returns false
+        every { settings.shouldSaveCreditCardSecurityCode } returns true
+        val creditCardSelectBar: CreditCardSelectBar = mockk(relaxed = true)
+
+        fragment.bindCreditCardSelectBar(creditCardSelectBar)
+
+        verify { creditCardSelectBar.shouldShowSavedSecurityCode = false }
     }
 
     @Test
@@ -531,6 +573,8 @@ class BaseBrowserFragmentTest {
     }
 
     @Test
+    // Stubs the call that pixelSizeFor makes; extensions can't be stubbed.
+    @SuppressLint("Resources.GetDimensionPixelSizeInsteadOfPixelSizeFor")
     fun `GIVEN addressbar and micro survey shown WHEN setting engine view insets THEN use both toolbars' heights`() {
         val currentTab = createTab("https://example.com")
         every { testContext.components.core.store.state } returns
@@ -547,18 +591,8 @@ class BaseBrowserFragmentTest {
         every { settings.microsurveyFeatureEnabled } returns true
         every { testContext.components.appStore.state } returns
             AppState(
-                microsurvey =
-                    MicrosurveyState(
-                        current =
-                            MicrosurveyUIData(
-                                id = "microsurvey-id",
-                                promptTitle = "Prompt title",
-                                icon = 0,
-                                question = "Question?",
-                                answers = listOf("Yes", "No"),
-                                maxNumberLines = 3,
-                            )
-                    )
+                messaging =
+                    MessagingState(messageToShow = mapOf(FenixMessageSurfaceId.MICROSURVEY to microsurveyMessage))
             )
         every { settings.isDynamicToolbarEnabled } returns true
         every { settings.shouldUseFixedTopToolbar } returns false
@@ -570,6 +604,8 @@ class BaseBrowserFragmentTest {
     }
 
     @Test
+    // Stubs the call that pixelSizeFor makes; extensions can't be stubbed.
+    @SuppressLint("Resources.GetDimensionPixelSizeInsteadOfPixelSizeFor")
     fun `GIVEN default engine view resize behavior and addressbar and navbar shown WHEN setting engine view insets THEN use don't update current values`() {
         val currentTab = createTab("https://example.com")
         every { testContext.components.core.store.state } returns
@@ -596,6 +632,8 @@ class BaseBrowserFragmentTest {
     }
 
     @Test
+    // Stubs the call that pixelSizeFor makes; extensions can't be stubbed.
+    @SuppressLint("Resources.GetDimensionPixelSizeInsteadOfPixelSizeFor")
     fun `GIVEN keyboard shown WHEN setting engine view insets THEN use both toolbars' heights`() {
         val currentTab = createTab("https://example.com")
         val configuration =
@@ -626,6 +664,8 @@ class BaseBrowserFragmentTest {
     }
 
     @Test
+    // Stubs the call that pixelSizeFor makes; extensions can't be stubbed.
+    @SuppressLint("Resources.GetDimensionPixelSizeInsteadOfPixelSizeFor")
     fun `GIVEN default engine view resize behavior and keyboard shown WHEN setting engine view insets THEN don't update current values`() {
         val currentTab = createTab("https://example.com")
         every { testContext.components.core.store.state } returns
@@ -718,6 +758,8 @@ class BaseBrowserFragmentTest {
     }
 
     @Test
+    // Stubs the call that pixelSizeFor makes; extensions can't be stubbed.
+    @SuppressLint("Resources.GetDimensionPixelSizeInsteadOfPixelSizeFor")
     fun `GIVEN normal browsing WHEN reinitializing the engine view THEN use the toolbar heights`() {
         fragment.webAppToolbarShouldBeVisible = true
         val configuration =
@@ -742,6 +784,8 @@ class BaseBrowserFragmentTest {
     }
 
     @Test
+    // Stubs the call that pixelSizeFor makes; extensions can't be stubbed.
+    @SuppressLint("Resources.GetDimensionPixelSizeInsteadOfPixelSizeFor")
     fun `GIVEN a PWA WHEN reinitializing the engine view THEN ignore toolbar heights`() {
         fragment.webAppToolbarShouldBeVisible = false
         val configuration =
@@ -838,14 +882,144 @@ class BaseBrowserFragmentTest {
     }
 
     @Test
-    fun `setAlwaysOpenInAppPreferences sets both app links and YouTube preferences to always`() {
+    fun `setAlwaysOpenInAppPreferences sets both app links and video sharing preferences to always`() {
         every { testContext.getString(R.string.pref_key_open_links_in_apps_always) } returns "apps_always"
-        every { testContext.getString(R.string.pref_key_open_links_in_youtube_always) } returns "youtube_always"
+        every {
+            testContext.getString(R.string.pref_key_open_links_in_video_sharing_always)
+        } returns "video_sharing_always"
 
         fragment.setAlwaysOpenInAppPreferences()
 
         verify { settings.openLinksInExternalApp = "apps_always" }
-        verify { settings.openLinksInYoutube = "youtube_always" }
+        verify { settings.openLinksInVideoSharing = "video_sharing_always" }
+    }
+
+    @Test
+    fun `WHEN a login is selected and the user authenticates THEN the login is filled`() {
+        val authenticator = FakeSensitiveDataAuthenticator()
+        val activity = mockk<FragmentActivity>()
+        every { fragment.requireActivity() } returns activity
+        fragment.sensitiveDataAuthenticator = authenticator
+        var confirmed = false
+        var dismissed = false
+
+        fragment.authenticateBeforeFillingLogin(onConfirm = { confirmed = true }, onDismiss = { dismissed = true })
+
+        assertSame(activity, authenticator.activity)
+        assertFalse(confirmed)
+
+        authenticator.onAuthenticated()
+
+        assertTrue(confirmed)
+        assertFalse(dismissed)
+    }
+
+    @Test
+    fun `WHEN a login is selected and authentication is blocked THEN the login is not filled`() {
+        val authenticator = FakeSensitiveDataAuthenticator()
+        every { fragment.requireActivity() } returns mockk()
+        fragment.sensitiveDataAuthenticator = authenticator
+        var confirmed = false
+        var dismissed = false
+
+        fragment.authenticateBeforeFillingLogin(onConfirm = { confirmed = true }, onDismiss = { dismissed = true })
+        authenticator.onBlocked()
+
+        assertFalse(confirmed)
+        assertTrue(dismissed)
+    }
+
+    private fun showCreditCardAuthentication(isRequired: Boolean): Pair<PromptFeature, FakeSensitiveDataAuthenticator> {
+        val promptFeature: PromptFeature = mockk(relaxed = true)
+        val authenticator = FakeSensitiveDataAuthenticator(isRequired)
+        fragment.promptsFeature.set(promptFeature, mockk(relaxed = true), mockk(relaxed = true))
+        fragment.sensitiveDataAuthenticator = authenticator
+        every { fragment.requireActivity() } returns activity
+        every { fragment.getString(R.string.credit_cards_biometric_prompt_unlock_message_2) } returns UNLOCK_MESSAGE
+
+        fragment.showBiometricPrompt(testContext)
+
+        return promptFeature to authenticator
+    }
+
+    @Test
+    fun `GIVEN the automotive check is required WHEN a credit card is selected THEN it authenticates with the unlock message`() {
+        val (promptFeature, authenticator) = showCreditCardAuthentication(isRequired = true)
+
+        assertSame(activity, authenticator.activity)
+        assertEquals(listOf(UNLOCK_MESSAGE), authenticator.titles)
+        verify(exactly = 0) { promptFeature.onBiometricResult(any()) }
+        verify(exactly = 0) { settings.shouldShowSecurityPinWarning }
+    }
+
+    @Test
+    fun `GIVEN the automotive check is required WHEN authentication succeeds THEN the credit card is filled`() {
+        val (promptFeature, authenticator) = showCreditCardAuthentication(isRequired = true)
+
+        authenticator.onAuthenticated()
+
+        verify { promptFeature.onBiometricResult(isAuthenticated = true) }
+        verify(exactly = 0) { promptFeature.onBiometricResult(isAuthenticated = false) }
+    }
+
+    @Test
+    fun `GIVEN the automotive check is required WHEN authentication is blocked THEN nothing is filled`() {
+        val (promptFeature, authenticator) = showCreditCardAuthentication(isRequired = true)
+
+        authenticator.onBlocked()
+
+        verify { promptFeature.onBiometricResult(isAuthenticated = false) }
+        verify(exactly = 0) { promptFeature.onBiometricResult(isAuthenticated = true) }
+    }
+
+    @Test
+    fun `GIVEN the automotive check is required WHEN a credit card is selected again THEN it authenticates again`() {
+        val (_, authenticator) = showCreditCardAuthentication(isRequired = true)
+        authenticator.onAuthenticated()
+
+        fragment.showBiometricPrompt(testContext)
+
+        assertEquals(2, authenticator.titles.size)
+    }
+
+    @Test
+    fun `GIVEN the automotive check is not required WHEN a credit card is selected THEN the automotive authentication is not used`() {
+        val keyguardManager: KeyguardManager = mockk { every { isKeyguardSecure } returns false }
+        every { testContext.getSystemService(Context.KEYGUARD_SERVICE) } returns keyguardManager
+        every { testContext.getSystemService(KeyguardManager::class.java) } returns keyguardManager
+        every { settings.shouldShowSecurityPinWarning } returns false
+        fragment.canUseBiometricPrompt = { false }
+
+        val (promptFeature, authenticator) = showCreditCardAuthentication(isRequired = false)
+
+        assertEquals(emptyList<String>(), authenticator.titles)
+        verify { promptFeature.onBiometricResult(isAuthenticated = true) }
+    }
+
+    private companion object {
+        const val UNLOCK_MESSAGE = "Unlock to use stored card information"
+    }
+}
+
+private class FakeSensitiveDataAuthenticator(private val isRequired: Boolean = true) :
+    AutomotiveSensitiveDataAuthenticator {
+    var activity: FragmentActivity? = null
+    val titles = mutableListOf<String>()
+    var onAuthenticated: () -> Unit = {}
+    var onBlocked: () -> Unit = {}
+
+    override fun isRequired(context: Context) = isRequired
+
+    override fun authenticate(
+        activity: FragmentActivity,
+        title: String,
+        onAuthenticated: () -> Unit,
+        onBlocked: () -> Unit,
+    ) {
+        this.activity = activity
+        titles.add(title)
+        this.onAuthenticated = onAuthenticated
+        this.onBlocked = onBlocked
     }
 }
 

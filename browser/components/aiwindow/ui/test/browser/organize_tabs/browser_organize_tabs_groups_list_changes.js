@@ -10,17 +10,17 @@ add_setup(async function () {
 });
 
 describe("Auto Tab Grouping toolbar button", () => {
-  let mockEngineManager;
+  useMockEngine();
 
   beforeEach(async () => {
     await resetGroupingWindow(win);
-    mockEngineManager = setupAutoTabGroupingTest();
+    setupAutoTabGroupingTest();
   });
+
+  useTelemetry();
 
   afterEach(async () => {
     await closePanelIfOpen(win);
-    await mockEngineManager.rejectAllRequests();
-    mockEngineManager.cleanupMocks();
   });
 
   describe("viewing existing tab groups", () => {
@@ -33,23 +33,23 @@ describe("Auto Tab Grouping toolbar button", () => {
         () => panel._flyoutPanel?.state === "open",
         "The list is open"
       );
+      const flyout = panel._flyoutPanel;
 
       win.dispatchEvent(new win.Event("deactivate"));
-      await TestUtils.waitForCondition(
-        () => panel._flyoutPanel.state === "closed",
-        "Switching away from the window closes the list"
+      await waitForChange(
+        win.document.getElementById("mainPopupSet"),
+        () => !win.document.getElementById("smartwindow-group-tabs-panel"),
+        "Switching away from the window closes the panel"
       );
-      Assert.ok(
-        win.document.getElementById("smartwindow-group-tabs-panel"),
-        "The panel itself is left open"
-      );
+      Assert.ok(!flyout.isConnected, "The list goes with the panel");
     });
 
     it("stays open and up to date when a group is deleted from the list", async () => {
       const panel = await openPanelWithSuggestions(win);
 
       panel.querySelector(".swgt-create-all").click();
-      const row = await TestUtils.waitForCondition(
+      const row = await waitForChange(
+        panel,
         () => panel.querySelector(".swgt-view-tab-groups"),
         "The row appears once the created groups exist"
       );
@@ -105,7 +105,8 @@ describe("Auto Tab Grouping toolbar button", () => {
           panel._flyoutPanel.querySelectorAll(".tab-group-row").length === 1,
         "The list stays open, without the group that is gone"
       );
-      await TestUtils.waitForCondition(
+      await waitForChange(
+        panel,
         () => panel.querySelectorAll(".swgt-recent-row").length === 1,
         "'Just created' drops it too"
       );
@@ -119,7 +120,8 @@ describe("Auto Tab Grouping toolbar button", () => {
       const panel = await openPanelWithSuggestions(win);
 
       panel.querySelector(".swgt-create-all").click();
-      const row = await TestUtils.waitForCondition(
+      const row = await waitForChange(
+        panel,
         () => panel.querySelector(".swgt-view-tab-groups"),
         "The row appears once the created groups exist"
       );

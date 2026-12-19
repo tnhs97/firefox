@@ -55,8 +55,10 @@
 #include "mozilla/dom/workerinternals/RuntimeService.h"
 #include "mozilla/dom/SyncedContextInlines.h"
 #include "mozilla/dom/XULFrameElement.h"
+#include "mozilla/intl/FormatBuffer.h"
 #include "mozilla/intl/Locale.h"
 #include "mozilla/ipc/ProtocolUtils.h"
+#include "mozilla/ipc/URIUtils.h"
 #include "mozilla/net/DocumentLoadListener.h"
 #include "mozilla/net/RequestContextService.h"
 #include "mozilla/Assertions.h"
@@ -81,7 +83,6 @@
 #include "nsIXULRuntime.h"
 
 #include "mozilla/dom/WorkerCommon.h"
-#include "nsAboutProtocolUtils.h"
 #include "nsExternalHelperAppService.h"
 #include "nsDocShell.h"
 #include "nsDocShellLoadState.h"
@@ -601,12 +602,12 @@ already_AddRefed<BrowsingContext> BrowsingContext::CreateIndependent(
   return bc.forget();
 }
 
-void BrowsingContext::EnsureAttached() {
+void BrowsingContext::EnsureAttached(nsIURI* aCreationURI) {
   if (!mEverAttached) {
     Register(this);
 
     // Attach the browsing context to the tree.
-    Attach(/* aFromIPC */ false, /* aOriginProcess */ nullptr);
+    Attach(/* aFromIPC */ false, /* aOriginProcess */ nullptr, aCreationURI);
   }
 }
 
@@ -706,7 +707,7 @@ mozilla::ipc::IPCResult BrowsingContext::CreateFromIPC(
 
   Register(context);
 
-  context->Attach(/* aFromIPC */ true, aOriginProcess);
+  context->Attach(/* aFromIPC */ true, aOriginProcess, aInit.mCreationURI);
 
   if (XRE_IsParentProcess()) {
     correction.SendCorrection(context, aOriginProcess);
@@ -1018,7 +1019,8 @@ const char* BrowsingContext::BrowsingContextCoherencyChecks(
   return nullptr;
 }
 
-void BrowsingContext::Attach(bool aFromIPC, ContentParent* aOriginProcess) {
+void BrowsingContext::Attach(bool aFromIPC, ContentParent* aOriginProcess,
+                             nsIURI* aCreationURI) {
   MOZ_DIAGNOSTIC_ASSERT(!mEverAttached);
   MOZ_DIAGNOSTIC_ASSERT_IF(aFromIPC, aOriginProcess || XRE_IsContentProcess());
   mEverAttached = true;
@@ -1084,9 +1086,11 @@ void BrowsingContext::Attach(bool aFromIPC, ContentParent* aOriginProcess) {
 
   if (XRE_IsContentProcess() && !aFromIPC) {
     // Send attach to our parent if we need to.
-    ContentChild::GetSingleton()->SendCreateBrowsingContext(
-        mGroup->Id(), GetIPCInitializer());
+    auto init = GetIPCInitializer();
+    init.mCreationURI = aCreationURI;
+    ContentChild::GetSingleton()->SendCreateBrowsingContext(mGroup->Id(), init);
   } else if (XRE_IsParentProcess()) {
+    Canonical()->InitHasPlannedNavigationForWebDriver(aCreationURI);
     // If this window was created as a subframe by a content process, it must be
     // being hosted within the same BrowserParent as its mParentWindow.
     // Toplevel BrowsingContexts created by content have their BrowserParent
@@ -2292,46 +2296,56 @@ nsresult BrowsingContext::CheckFramebusting(nsDocShellLoadState* aLoadState) {
     return NS_OK;
   }
 
-  const auto& sourceBC = aLoadState->SourceBrowsingContext();
-  if (sourceBC.IsNull()) {
+  const auto& maybeSourceBC = aLoadState->SourceBrowsingContext();
+  if (maybeSourceBC.IsNull()) {
     return NS_OK;
   }
 
-  if (BrowsingContext* bc = sourceBC.GetMaybeDiscarded()) {
+  if (BrowsingContext* sourceBC = maybeSourceBC.GetMaybeDiscarded()) {
     // If the source lives in a different top-level browser, it is a
     // cross-tab navigation (e.g. via window.opener) and allowed.
-    if (bc->BrowserId() != BrowserId()) {
+    if (sourceBC->BrowserId() != BrowserId()) {
       return NS_OK;
     }
 
-    if (bc->GetCurrentWindowContext() &&
-        bc->GetCurrentWindowContext()->GetIsFramebustingAllowed()) {
+    if (sourceBC->GetCurrentWindowContext() &&
+        sourceBC->GetCurrentWindowContext()->GetIsFramebustingAllowed()) {
       return NS_OK;
     }
 
-    for (auto* context = bc->GetCurrentWindowContext(); context;
+    for (auto* context = sourceBC->GetCurrentWindowContext(); context;
          context = context->GetParentWindowContext()) {
       if (context->CanFramebust()) {
         return NS_OK;
       }
     }
 
-    if (bc->GetDOMWindow()) {
-      nsGlobalWindowOuter::Cast(bc->GetDOMWindow())
-          ->FireRedirectBlockedEvent(aLoadState->URI());
+    // If the source, the top-level document and the destination are all
+    // same-site, it is allowed.
+    Document* topDoc = GetExtantDocument();
+    Document* sourceDoc = sourceBC->GetExtantDocument();
+    if (topDoc && topDoc->NodePrincipal()->IsSameSite(aLoadState->URI()) &&
+        sourceDoc &&
+        sourceDoc->NodePrincipal()->IsSameSite(aLoadState->URI())) {
+      return NS_OK;
     }
 
     nsAutoCString frameURL;
-    if (bc->GetDocument() &&
-        NS_SUCCEEDED(
-            bc->GetDocument()->GetPrincipal()->GetAsciiSpec(frameURL))) {
+    if (sourceDoc &&
+        NS_SUCCEEDED(sourceDoc->GetPrincipal()->GetAsciiSpec(frameURL))) {
       nsContentUtils::ReportToConsoleNonLocalized(
           NS_ConvertUTF8toUTF16(nsPrintfCString(
               R"(Attempting to navigate the top-level browsing context from )"
               R"(frame with url "%s" which is neither same-origin nor has )"
-              R"(the required user interaction.)",
+              R"(the required user interaction. Same-site frames may only )"
+              R"(navigate the top-level browsing context to same-site URLs.)",
               frameURL.get())),
-          nsIScriptError::errorFlag, "DOM"_ns, bc->GetDocument());
+          nsIScriptError::errorFlag, "DOM"_ns, sourceDoc);
+    }
+
+    if (sourceBC->GetDOMWindow()) {
+      nsGlobalWindowOuter::Cast(sourceBC->GetDOMWindow())
+          ->FireRedirectBlockedEvent(aLoadState->URI());
     }
   }
 
@@ -2425,17 +2439,10 @@ nsresult BrowsingContext::LoadURI(nsDocShellLoadState* aLoadState,
         !ContentTriggeredURILoadIsAllowed(aLoadState->URI(),
                                           effectiveRemoteType)) {
 #ifdef DEBUG
-      nsAutoCString aboutModuleOrScheme;
-      if (aLoadState->URI()->SchemeIs("about")) {
-        (void)NS_GetAboutModuleName(aLoadState->URI(), aboutModuleOrScheme);
-        aboutModuleOrScheme.InsertLiteral("about:", 0);
-      } else {
-        aLoadState->URI()->GetScheme(aboutModuleOrScheme);
-        aboutModuleOrScheme.AppendLiteral(":");
-      }
-      MOZ_CRASH_UNSAFE_PRINTF("Illegal load attempt of %s URL from %s",
-                              aboutModuleOrScheme.get(),
-                              effectiveRemoteType.StringifyKind().get());
+      MOZ_CRASH_UNSAFE_PRINTF(
+          "Illegal load attempt of %s URL from %s",
+          AboutModuleOrSchemeForCrash(aLoadState->URI()).get(),
+          effectiveRemoteType.StringifyKind().get());
 #endif
 
       return NS_ERROR_UNEXPECTED;
@@ -3677,16 +3684,6 @@ void BrowsingContext::DidSet(FieldIndex<IDX_LanguageOverrideInternal>,
   });
 }
 
-// The empty string resets the override; anything else must be a structurally
-// valid BCP 47 language tag, which is what Intl.getCanonicalLocales accepts.
-static bool IsValidLanguageOverride(const nsACString& aLanguageOverride) {
-  if (aLanguageOverride.IsEmpty()) {
-    return true;
-  }
-  intl::Locale locale;
-  return intl::LocaleParser::TryParse(aLanguageOverride, locale).isOk();
-}
-
 void BrowsingContext::SetLanguageOverride(const nsACString& aLanguageOverride,
                                           ErrorResult& aRv) {
   if (!IsTop()) {
@@ -3699,12 +3696,27 @@ void BrowsingContext::SetLanguageOverride(const nsACString& aLanguageOverride,
         "languageOverride can only be set from the parent process");
     return;
   }
-  if (!IsValidLanguageOverride(aLanguageOverride)) {
-    aRv.ThrowRangeError(
-        "languageOverride must be a structurally valid language tag");
+
+  // The empty string resets the override; anything else must be a structurally
+  // valid BCP 47 language tag, which is what Intl.getCanonicalLocales accepts.
+  if (aLanguageOverride.IsEmpty()) {
+    SetLanguageOverrideInternal(aLanguageOverride, aRv);
     return;
   }
-  SetLanguageOverrideInternal(aLanguageOverride, aRv);
+
+  intl::Locale locale;
+  if (intl::LocaleParser::TryParse(aLanguageOverride, locale).isOk() &&
+      locale.Canonicalize().isOk()) {
+    nsAutoCString canonical;
+    intl::nsTStringToBufferAdapter buffer(canonical);
+    if (locale.ToString(buffer).isOk()) {
+      SetLanguageOverrideInternal(canonical, aRv);
+      return;
+    }
+  }
+
+  aRv.ThrowRangeError(
+      "languageOverride must be a structurally valid language tag");
 }
 
 void BrowsingContext::DidSet(FieldIndex<IDX_MediumOverride>,
@@ -4764,13 +4776,11 @@ bool ParamTraits<MaybeDiscarded<BrowsingContext>>::Read(
   return true;
 }
 
-IMPLEMENT_IPC_SERIALIZER_WITH_FIELDS(BrowsingContext::IPCInitializer, mId,
-                                     mParentId, mOpenerInnerWindowId,
-                                     mWindowless, mUseRemoteTabs,
-                                     mUseRemoteSubframes, mCreatedDynamically,
-                                     mChildOffset, mOriginAttributes,
-                                     mRequestContextId, mSessionHistoryIndex,
-                                     mSessionHistoryCount, mFields);
+IMPLEMENT_IPC_SERIALIZER_WITH_FIELDS(
+    BrowsingContext::IPCInitializer, mId, mParentId, mOpenerInnerWindowId,
+    mWindowless, mUseRemoteTabs, mUseRemoteSubframes, mCreatedDynamically,
+    mChildOffset, mOriginAttributes, mRequestContextId, mSessionHistoryIndex,
+    mSessionHistoryCount, mCreationURI, mFields);
 
 template struct ParamTraits<BrowsingContext::BaseTransaction>;
 

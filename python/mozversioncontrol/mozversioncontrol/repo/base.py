@@ -20,7 +20,7 @@ from mozversioncontrol.errors import MissingVCSInfo, MissingVCSTool
 HG_TRY_URL = "ssh://hg.mozilla.org/try"
 
 
-def get_tool_path(tool: Optional[Union[str, Path]] = None):
+def get_tool_path(tool: Union[str, Path]):
     """Obtain the path of `tool`."""
     tool = Path(tool)
     if tool.is_absolute() and tool.exists():
@@ -150,7 +150,6 @@ class Repository(abc.ABC):
     def is_shallow(self) -> bool:
         """Whether this repo is a shallow clone."""
 
-    @property
     @abc.abstractmethod
     def is_cinnabar_repo(self) -> bool:
         """True if the repo is a git cinnabar repo"""
@@ -213,7 +212,8 @@ class Repository(abc.ABC):
             D - Include files that were deleted
             M - Include files that were modified
 
-        By default, all three will be included.
+        By default, all three will be included. A renamed file counts as its
+        old path deleted and its new path added.
 
         ``mode`` can be one of 'unstaged', 'staged' or 'all'. Only has an
         effect on git. Defaults to 'unstaged'.
@@ -254,22 +254,25 @@ class Repository(abc.ABC):
         example, commits to the repo during the Finder's lifetime.
         """
 
-    def get_tracked_files(self, patterns: list[str]) -> list[str]:
+    def get_tracked_files(
+        self, patterns: list[str], *, untracked: bool = False
+    ) -> list[str]:
         """Return the sorted paths, relative to the repository root, of the
         managed files in the working directory that match any of the
         ``patterns``. Each pattern selects files by name with the ``*`` and
         ``**`` wildcards, such as ``**/*.idl`` or ``dom/webidl/*.webidl``. A
         pattern that only matches directories, such as ``dom/*``, is not
-        supported."""
+        supported. If ``untracked`` is set, files that are neither managed nor
+        ignored are included too."""
         if unsupported := [p for p in patterns if any(c in p for c in '?[]\\"')]:
             raise ValueError(
                 f"Unsupported character in tracked file patterns: {', '.join(unsupported)}"
             )
         if not patterns:
             return []
-        return self._get_tracked_files(patterns)
+        return self._get_tracked_files(patterns, untracked)
 
-    def _get_tracked_files(self, patterns: list[str]) -> list[str]:
+    def _get_tracked_files(self, patterns: list[str], untracked: bool) -> list[str]:
         finder = self.get_tracked_files_finder(self.path)
         return sorted({
             path for pattern in patterns for path, _ in finder.find(pattern)
@@ -404,15 +407,23 @@ class Repository(abc.ABC):
     def update(self, ref):
         """Update the working directory to the specified reference."""
 
-    def commit(self, message, author=None, date=None, paths=None):
+    def commit(
+        self, message, author=None, date=None, paths=None, include_unstaged=False
+    ):
         """Create a commit using the provided commit message. The author, date,
         and files/paths to be included may also be optionally provided. The
         message, author and date arguments must be strings, and are passed as-is
         to the commit command. Multiline commit messages are supported. The
         paths argument must be None or an array of strings that represents the
         set of files and folders to include in the commit.
+
+        include_unstaged also commits changes to tracked files that haven't been
+        staged, as Mercurial and jj always do. It can't be used with paths.
         """
         args = ["commit", "-m", message]
+        if include_unstaged and self.name == "git":
+            assert paths is None, "include_unstaged can't be used with paths"
+            args.append("--all")
         if author is not None:
             if self.name == "hg":
                 args = args + ["--user", author]
@@ -441,7 +452,8 @@ class Repository(abc.ABC):
         # parsed for information
         for line in process.stdout or []:
             print(line)
-        process.stdout.close()
+        if process.stdout:
+            process.stdout.close()
         process.wait()
 
         if process.returncode != 0:
@@ -464,7 +476,7 @@ class Repository(abc.ABC):
         """Return a list of commit SHAs for nodes on the current branch."""
 
     @abc.abstractmethod
-    def get_commit_patches(self, nodes: str) -> list[bytes]:
+    def get_commit_patches(self, nodes: list[str]) -> list[bytes]:
         """Return the contents of the patch `node` in the VCS's standard format."""
 
     @contextmanager

@@ -56,7 +56,6 @@ struct DefaultJitOptions {
   bool disableInlining;
   bool disableLicm;
   bool disablePruning;
-  bool disableInstructionReordering;
   bool disableIteratorIndices;
   bool disableMarkLoadsUsedAsPropertyKeys;
   bool disableRangeAnalysis;
@@ -142,7 +141,6 @@ struct DefaultJitOptions {
 
   bool writeProtectCode;
 
-  bool supportsUnalignedAccesses;
   BaseRegForAddress baseRegForLocals;
 
   // Irregexp shim flags

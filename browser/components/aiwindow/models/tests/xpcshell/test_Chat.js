@@ -9,11 +9,35 @@ const { ChatConversation } = ChromeUtils.importESModule(
 const { SYSTEM_PROMPT_TYPE, MESSAGE_ROLE } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/ui/modules/AIWindowConstants.sys.mjs"
 );
-const { Chat, executeToolByName } = ChromeUtils.importESModule(
+const { Chat } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/Chat.sys.mjs"
 );
-const { RunSearch, GetPageContent, toolFns } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/models/Tools.sys.mjs"
+const { GetPageContent } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/PageContent.sys.mjs"
+);
+const { RunSearch } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/search/RunSearch.sys.mjs"
+);
+const { ToolBroker } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/tools/ToolBroker.sys.mjs"
+);
+const { GetOpenTabsTool } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/tools/GetOpenTabsTool.sys.mjs"
+);
+const { GetSkillTool } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/tools/GetSkillTool.sys.mjs"
+);
+const { ManageTabsTool } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/tools/ManageTabsTool.sys.mjs"
+);
+const { SearchBrowsingHistoryTool } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/tools/SearchBrowsingHistoryTool.sys.mjs"
+);
+const { GetUserMemoriesTool } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/tools/GetUserMemoriesTool.sys.mjs"
+);
+const { MemoriesManager } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/memories/MemoriesManager.sys.mjs"
 );
 const { AuthProvider } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/AuthProvider.sys.mjs"
@@ -32,6 +56,8 @@ const {
 
 registerCleanupFunction(() => _clearRemoteClientForTesting());
 
+ToolBroker.init();
+
 const TEST_MODEL = "test-model";
 
 function getVersionForFeature(feature) {
@@ -46,6 +72,7 @@ const { sinon } = ChromeUtils.importESModule(
 // Prefs for aiwindow
 const PREF_API_KEY = "browser.smartwindow.apiKey";
 const PREF_ENDPOINT = "browser.smartwindow.endpoint";
+const SEARCH_ENDPOINT_PREF = "browser.smartwindow.searchQuery.endpointURL";
 const PREF_CUSTOM_ENDPOINT = "browser.smartwindow.customEndpoint";
 const PREF_MODEL = "browser.smartwindow.model";
 const PREF_MODEL_CHOICE = "browser.smartwindow.firstrun.modelChoice";
@@ -88,35 +115,35 @@ function getLastAssistantResponse(conversation) {
 }
 
 add_task(async function test_Chat_real_tools_are_registered() {
-  Assert.strictEqual(
-    typeof toolFns.getOpenTabs,
-    "function",
-    "getOpenTabs should be a function"
+  Assert.equal(
+    ToolBroker.getTool("get_open_tabs"),
+    GetOpenTabsTool,
+    "get_open_tabs should be registered"
   );
-  Assert.strictEqual(
-    typeof toolFns.searchBrowsingHistory,
-    "function",
-    "searchBrowsingHistory should be a function"
+  Assert.equal(
+    ToolBroker.getTool("search_browsing_history"),
+    SearchBrowsingHistoryTool,
+    "search_browsing_history should be registered"
   );
   Assert.strictEqual(
     typeof GetPageContent.getPageContent,
     "function",
     "GetPageContent.getPageContent should be a function"
   );
-  Assert.strictEqual(
-    typeof toolFns.getUserMemories,
-    "function",
-    "getUserMemories should be a function"
+  Assert.equal(
+    ToolBroker.getTool("get_user_memories"),
+    GetUserMemoriesTool,
+    "get_user_memories should be registered"
   );
   Assert.strictEqual(
     typeof RunSearch.runSearch,
     "function",
     "RunSearch.runSearch should be a function"
   );
-  Assert.strictEqual(
-    typeof toolFns.manageTabs,
-    "function",
-    "manageTabs should be a function"
+  Assert.equal(
+    ToolBroker.getTool("manage_tabs"),
+    ManageTabsTool,
+    "manage_tabs should be registered"
   );
 });
 
@@ -273,6 +300,55 @@ add_task(async function test_Chat_fetchWithHistory_streams_and_forwards_args() {
   }
 });
 
+add_task(async function test_Chat_fetchWithHistory_rejects_incomplete_reply() {
+  const sb = sinon.createSandbox();
+  try {
+    const fakeEngine = {
+      isCustomEndpoint: false,
+      engineInstance: { pipelineOptions: { backend: "openai" } },
+      runWithGenerator() {
+        async function* gen() {
+          yield { text: "The first step is" };
+          yield { text: "", finishReason: "length" };
+        }
+        return gen();
+      },
+      getConfig() {
+        return {};
+      },
+    };
+    sb.stub(AuthProvider, "getToken").resolves("mock_token");
+
+    const conversation = new ChatConversation({});
+    conversation.setSystemMessage({
+      type: SYSTEM_PROMPT_TYPE.TEXT,
+      body: "You are helpful",
+      version: 0,
+    });
+    conversation.addUserMessage("Explain it", "https://www.firefox.com", 0);
+    conversation.addAssistantMessage("text", "");
+    setupConversationForChat(conversation, {
+      model: TEST_MODEL,
+      engine: fakeEngine,
+    });
+
+    await Assert.rejects(
+      Chat.fetchWithHistory({ conversation }),
+      error =>
+        error.clientReason === "incompleteResponse" &&
+        error.finishReason === "length",
+      "A reply cut off by the token limit rejects instead of completing"
+    );
+    Assert.equal(
+      getLastAssistantResponse(conversation).content.body,
+      "The first step is",
+      "The partial reply is kept for the retry"
+    );
+  } finally {
+    sb.restore();
+  }
+});
+
 add_task(async function test_Chat_fetchWithHistory_sends_compacted_args() {
   const sb = sinon.createSandbox();
   try {
@@ -365,8 +441,8 @@ add_task(async function test_Chat_fetchWithHistory_handles_tool_calls() {
     };
 
     const toolStub = sb
-      .stub(toolFns, "searchBrowsingHistory")
-      .resolves("tool result");
+      .stub(SearchBrowsingHistoryTool, "execute")
+      .resolves({ result: "tool result" });
 
     sb.stub(AuthProvider, "getToken").resolves("mock_token");
 
@@ -495,7 +571,9 @@ add_task(
   async function test_Chat_fetchWithHistory_stores_reply_after_tool_results() {
     const sb = sinon.createSandbox();
     try {
-      sb.stub(toolFns, "searchBrowsingHistory").resolves("tool result");
+      sb.stub(SearchBrowsingHistoryTool, "execute").resolves({
+        result: "tool result",
+      });
       sb.stub(AuthProvider, "getToken").resolves("mock_token");
 
       const { conversation, capturedArgs } = await runToolTurn(
@@ -565,7 +643,9 @@ add_task(
   async function test_Chat_fetchWithHistory_straight_to_tool_leaves_empty_anchor() {
     const sb = sinon.createSandbox();
     try {
-      sb.stub(toolFns, "searchBrowsingHistory").resolves("tool result");
+      sb.stub(SearchBrowsingHistoryTool, "execute").resolves({
+        result: "tool result",
+      });
       sb.stub(AuthProvider, "getToken").resolves("mock_token");
 
       const { conversation, capturedArgs } = await runToolTurn([
@@ -681,8 +761,8 @@ add_task(
       };
 
       const toolStub = sb
-        .stub(toolFns, "searchBrowsingHistory")
-        .resolves("should not be called");
+        .stub(SearchBrowsingHistoryTool, "execute")
+        .resolves({ result: "should not be called" });
 
       sb.stub(AuthProvider, "getToken").resolves("mock_token");
 
@@ -757,7 +837,7 @@ add_task(
         },
       };
 
-      sb.stub(toolFns, "getOpenTabs").resolves([]);
+      sb.stub(GetOpenTabsTool, "execute").resolves({ result: [] });
       sb.stub(AuthProvider, "getToken").resolves("mock_token");
 
       const conversation = new ChatConversation({
@@ -799,7 +879,7 @@ add_task(
         "Empty arguments string should be converted to '{}'"
       );
       Assert.ok(
-        toolFns.getOpenTabs.calledOnce,
+        GetOpenTabsTool.execute.calledOnce,
         "Tool should be called once by the tool call"
       );
       Assert.deepEqual(
@@ -829,7 +909,9 @@ add_task(
                     id: "call_gpc_001",
                     function: {
                       name: "get_page_content",
-                      arguments: JSON.stringify({ url: "https://example.com" }),
+                      arguments: JSON.stringify({
+                        url_list: ["https://example.com"],
+                      }),
                     },
                   },
                 ],
@@ -841,7 +923,9 @@ add_task(
                     id: "call_gpc_002",
                     function: {
                       name: "get_page_content",
-                      arguments: JSON.stringify({ url: "https://example.com" }),
+                      arguments: JSON.stringify({
+                        url_list: ["https://example.com"],
+                      }),
                     },
                   },
                 ],
@@ -1018,11 +1102,11 @@ add_task(async function test_Chat_fetchWithHistory_uses_modelId_from_pref() {
 });
 
 add_task(
-  async function test_Chat_fetchWithHistory_search_the_web_escalates_to_handoff() {
-    // A repeat search_the_web in the same turn escalates: runSearchTheWeb
-    // returns { requiresSearchHandoff: true }, the Chat loop reroutes to
-    // executeToolByName(RUN_SEARCH), fires the handoff, and ends the turn —
-    // while the tool-result stays labeled search_the_web.
+  async function test_Chat_fetchWithHistory_search_the_web_failure_hands_off() {
+    // A search_the_web call whose search provider fails hands off:
+    // runSearchTheWeb returns { requiresSearchHandoff: true }, the tool runs
+    // the search with RunSearch, and the Chat loop ends the turn — while the
+    // tool-result stays labeled search_the_web.
     const sb = sinon.createSandbox();
     Services.fog.initializeFOG();
     Services.fog.testResetFOG();
@@ -1100,9 +1184,9 @@ add_task(
         engine: fakeEngine,
       });
 
-      // A grounded search_the_web has already run this turn, so the model's
-      // next search_the_web call escalates (HANDOFF returns before retrieval).
-      conversation._searchTheWebTurn = conversation.currentTurnIndex();
+      // With no search endpoint configured, the search provider fails before
+      // any request is made, which hands the search off.
+      Services.prefs.setStringPref(SEARCH_ENDPOINT_PREF, "");
 
       await Chat.fetchWithHistory({
         conversation,
@@ -1123,23 +1207,24 @@ add_task(
         "The turn ends at the handoff — the model is not re-invoked"
       );
 
-      // run_search reports failures in its returned string rather than an
-      // `error` property, so the search-specific check must not fire here.
+      // Only a failed search hands off, so the search is still recorded as a
+      // failed tool call.
       const toolCalls = Glean.smartWindow.toolCall.testGetValue();
       Assert.equal(toolCalls?.length, 1, "One tool_call event is recorded");
       Assert.equal(
         toolCalls[0].extra.error,
-        "",
-        "A handoff is not reported as a failed search"
+        "execution_failed",
+        "The search that handed off is reported as failed"
       );
       Assert.equal(
         Glean.smartWindow.searchHandoff.testGetValue()?.[0]?.extra.reason,
-        "repeat_search",
-        "The handoff is recorded as caused by the repeat search"
+        "search_failed",
+        "The handoff is recorded as caused by the failed search"
       );
 
       origLazy.AIWindow.openSidebarAndContinue = origOpenSidebar;
     } finally {
+      Services.prefs.clearUserPref(SEARCH_ENDPOINT_PREF);
       sb.restore();
     }
   }
@@ -1232,8 +1317,9 @@ add_task(
         engine: fakeEngine,
       });
 
-      // Force the handoff path so run_search (our probe) is invoked.
-      conversation._searchTheWebTurn = conversation.currentTurnIndex();
+      // Fail the search provider so the handoff path, and run_search (our
+      // probe), is invoked.
+      Services.prefs.setStringPref(SEARCH_ENDPOINT_PREF, "");
 
       await Chat.fetchWithHistory({
         conversation,
@@ -1277,6 +1363,7 @@ add_task(
 
       origLazy.AIWindow.openSidebarAndContinue = origOpenSidebar;
     } finally {
+      Services.prefs.clearUserPref(SEARCH_ENDPOINT_PREF);
       sb.restore();
     }
   }
@@ -1301,10 +1388,10 @@ add_task(
               yield {
                 toolCalls: [
                   {
-                    id: "call_get_user_memories_err",
+                    id: "call_get_skill_err",
                     function: {
-                      name: "get_user_memories",
-                      arguments: JSON.stringify({}),
+                      name: "get_skill",
+                      arguments: JSON.stringify({ name: "kit" }),
                     },
                   },
                 ],
@@ -1320,7 +1407,7 @@ add_task(
         },
       };
 
-      sb.stub(toolFns, "getUserMemories").rejects(new Error("boom"));
+      sb.stub(GetSkillTool, "execute").rejects(new Error("boom"));
       sb.stub(AuthProvider, "getToken").resolves("mock_token");
 
       const conversation = new ChatConversation({
@@ -1330,9 +1417,8 @@ add_task(
         pageMeta: {},
       });
       conversation.addUserMessage(
-        "What memories have you saved about me?",
-        "https://www.firefox.com",
-        { memoriesEnabled: true }
+        "Help me with my kit.",
+        "https://www.firefox.com"
       );
       conversation.addAssistantMessage("text", "");
 
@@ -1400,7 +1486,9 @@ add_task(
         },
       };
 
-      sb.stub(toolFns, "getUserMemories").resolves("list of memories");
+      sb.stub(MemoriesManager, "getAllMemories").resolves([
+        { memory_summary: "list of memories" },
+      ]);
       sb.stub(AuthProvider, "getToken").resolves("mock_token");
 
       const conversation = new ChatConversation({
@@ -1425,8 +1513,8 @@ add_task(
       });
 
       Assert.ok(
-        toolFns.getUserMemories.calledOnce,
-        "get_user_memories should be called exactly once"
+        MemoriesManager.getAllMemories.calledOnce,
+        "get_user_memories should read the memories exactly once"
       );
 
       // Verify tool response is in the conversation
@@ -1478,7 +1566,9 @@ add_task(
         },
       };
 
-      sb.stub(toolFns, "getUserMemories").resolves("list of memories");
+      sb.stub(MemoriesManager, "getAllMemories").resolves([
+        { memory_summary: "list of memories" },
+      ]);
       sb.stub(AuthProvider, "getToken").resolves("mock_token");
 
       const conversation = new ChatConversation({
@@ -1503,8 +1593,8 @@ add_task(
       });
 
       Assert.ok(
-        !toolFns.getUserMemories.calledOnce,
-        "get_user_memories should not be called when memories are disabled"
+        MemoriesManager.getAllMemories.notCalled,
+        "get_user_memories should not read the memories when they are disabled"
       );
 
       // Verify tool response is in conversation with correct text
@@ -1613,9 +1703,9 @@ add_task(
         },
       };
 
-      sb.stub(toolFns, "searchBrowsingHistory").callsFake(async () => {
+      sb.stub(SearchBrowsingHistoryTool, "execute").callsFake(async () => {
         abortController.abort();
-        return "tool result";
+        return { result: "tool result" };
       });
       sb.stub(AuthProvider, "getToken").resolves("mock_token");
 
@@ -1649,56 +1739,87 @@ add_task(
   }
 );
 
-add_task(async function test_Chat_executeToolByName_direct_run_search_reason() {
-  // A run_search call that does not come from a search_the_web handoff was
-  // requested by the model directly, and is recorded as such.
+add_task(async function test_Chat_fetchWithHistory_tool_not_offered_fails() {
+  // The broker never offers run_search, so a call to it fails without running.
   const sb = sinon.createSandbox();
   Services.fog.initializeFOG();
   Services.fog.testResetFOG();
   try {
-    sb.stub(RunSearch, "runSearch").resolves("search result");
+    let callCount = 0;
+    const fakeEngine = {
+      runWithGenerator(_options) {
+        callCount++;
+        async function* gen() {
+          if (callCount === 1) {
+            yield {
+              toolCalls: [
+                {
+                  id: "call_run_search",
+                  function: {
+                    name: "run_search",
+                    arguments: JSON.stringify({ query: "test query" }),
+                  },
+                },
+              ],
+            };
+          } else {
+            yield { text: "Final answer." };
+          }
+        }
+        return gen();
+      },
+      getConfig() {
+        return {};
+      },
+    };
+
+    const runSearchStub = sb.stub(RunSearch, "runSearch");
+    sb.stub(AuthProvider, "getToken").resolves("mock_token");
+
     const conversation = new ChatConversation({
-      title: "direct run_search test",
+      title: "tool not offered",
       description: "desc",
       pageUrl: new URL("https://www.firefox.com"),
       pageMeta: {},
     });
-
-    await executeToolByName(
-      "run_search",
-      { query: "test query" },
-      "tool-call-id",
-      conversation,
-      /* browsingContext */ null,
-      "fullpage"
+    conversation.addUserMessage(
+      "Search for something",
+      "https://www.firefox.com"
     );
+    conversation.addAssistantMessage("text", "");
 
-    const handoffEvents = Glean.smartWindow.searchHandoff.testGetValue();
-    Assert.equal(handoffEvents?.length, 1, "The handoff is recorded once");
+    setupConversationForChat(conversation, {
+      model: TEST_MODEL,
+      engine: fakeEngine,
+    });
+
+    await Chat.fetchWithHistory({ conversation });
+
+    Assert.ok(runSearchStub.notCalled, "run_search does not run");
+    const toolMessages = conversation.messages.filter(
+      msg => msg.role === MESSAGE_ROLE.TOOL
+    );
+    Assert.equal(toolMessages.length, 1, "The call still gets a tool message");
+    Assert.ok(
+      String(toolMessages[0].content?.body?.error).includes(
+        "No such tool: run_search"
+      ),
+      "The tool message body names the unknown tool"
+    );
+    const toolCalls = Glean.smartWindow.toolCall.testGetValue();
+    Assert.equal(toolCalls?.length, 1, "One tool_call event is recorded");
     Assert.equal(
-      handoffEvents[0].extra.reason,
-      "model_request",
-      "A direct run_search is recorded as requested by the model"
+      toolCalls[0].extra.error,
+      "execution_failed",
+      "The call is recorded as failed"
     );
+    Assert.equal(
+      Glean.smartWindow.searchHandoff.testGetValue(),
+      undefined,
+      "No search handoff is recorded"
+    );
+    Assert.equal(callCount, 2, "The model answers after the failed call");
   } finally {
     sb.restore();
   }
 });
-
-add_task(
-  async function test_Chat_executeToolByName_throws_unknownTool_clientReason() {
-    await Assert.rejects(
-      executeToolByName(
-        "no_such_tool",
-        {},
-        "tool-call-id",
-        /* conversation */ null,
-        /* browsingContext */ null,
-        "fullpage",
-        0
-      ),
-      err => err.clientReason === "unknownTool",
-      "executeToolByName should reject with clientReason unknownTool"
-    );
-  }
-);

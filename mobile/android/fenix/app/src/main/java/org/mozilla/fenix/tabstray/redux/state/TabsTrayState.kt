@@ -167,7 +167,7 @@ data class TabsTrayState(
     )
 
     /**
-     * Configuration and feature flags for the Tabs Tray UI.
+     * Configuration, user preferences, and feature flags for the Tabs Tray UI.
      *
      * @property displayTabsInGrid Whether normal and private tabs are displayed in a grid (vs list).
      * @property tabGroupsEnabled Whether the Tab Groups feature is enabled.
@@ -178,6 +178,7 @@ data class TabsTrayState(
      *   Groups create FAB.
      * @property isInDebugMode Whether the app is in a debug state or has secret menu enabled.
      * @property showTabAutoCloseBanner Whether the banner for the tab auto-closer feature is visible.
+     * @property isPerDeviceSyncCopyEnabled Whether the synced tabs page uses the per-device Sync copy.
      */
     data class TabsTrayConfig(
         val displayTabsInGrid: Boolean = false,
@@ -188,6 +189,7 @@ data class TabsTrayState(
         val homepageAsNewTabEnabled: Boolean = false,
         val isInDebugMode: Boolean = false,
         val showTabAutoCloseBanner: Boolean = false,
+        val isPerDeviceSyncCopyEnabled: Boolean = false,
     )
 
     /**

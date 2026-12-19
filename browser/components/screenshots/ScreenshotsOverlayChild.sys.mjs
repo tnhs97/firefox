@@ -180,8 +180,8 @@ export class ScreenshotsOverlay {
                   <path d="M33.3 49.2H33c-4.6-.1-7.8-3.6-7.9-3.8-.6-.8-.6-2 .1-2.7.8-.8 1.9-.6 2.6.1 0 0 2.3 2.6 5.2 2.6 1.8 0 3.6-.9 5.2-2.6.8-.8 1.9-.8 2.7 0 .8.8.8 1.9 0 2.7-2.2 2.4-4.9 3.7-7.6 3.7z" class="face-line-color" style="display:inline"/>
                   <ellipse id="leftEye" cx="23" cy="26" class="face-line-color" rx="5" ry="7"/>
                   <ellipse id="rightEye" cx="43" cy="26" class="face-line-color" rx="5" ry="7"/>
-                  <ellipse id="leftPupil" cx="25" cy="30" class="face-pupil-color" rx="3" ry="3"/>
-                  <ellipse id="rightPupil" cx="45" cy="30" class="face-pupil-color" rx="3" ry="3"/>
+                  <ellipse id="leftPupil" cx="23" cy="26" class="face-pupil-color" rx="3" ry="3"/>
+                  <ellipse id="rightPupil" cx="43" cy="26" class="face-pupil-color" rx="3" ry="3"/>
                 </g>
               </svg>`
               }
@@ -302,14 +302,21 @@ export class ScreenshotsOverlay {
 
     this.windowDimensions.reset();
 
-    this.#content = this.document.insertAnonymousContent();
-    this.#content.root.appendChild(this.fragment);
+    const content = this.document.insertAnonymousContent();
+    this.#content = content;
+    content.root.appendChild(this.fragment);
 
     this.initializeElements();
     this.screenshotsContainer.dir = Services.locale.isAppLocaleRTL
       ? "rtl"
       : "ltr";
     await this.updateWindowDimensions();
+    // The overlay may have been torn down, or initialized again with new
+    // content, while waiting for a frame.
+    if (this.#content !== content) {
+      this.document.removeAnonymousContent(content);
+      return;
+    }
 
     this.#setState(STATES.CROSSHAIRS);
 
@@ -374,6 +381,7 @@ export class ScreenshotsOverlay {
         // If the current window isn't the one the content was inserted into, this
         // will fail, but that's fine.
       }
+      this.#content = null;
     }
     this.#initialized = false;
     this.#setState("");
@@ -853,24 +861,6 @@ export class ScreenshotsOverlay {
       case "Enter":
       case " ":
         this.handleKeyDownOnButton(event);
-        break;
-      case this.copyKey.toLowerCase():
-        if (
-          this.mode !== SELECTION_MODES.MINI_WINDOW &&
-          this.state === "selected" &&
-          this.getAccelKey(event)
-        ) {
-          this.copySelectedRegion();
-        }
-        break;
-      case this.downloadKey.toLowerCase():
-        if (
-          this.mode !== SELECTION_MODES.MINI_WINDOW &&
-          this.state === "selected" &&
-          this.getAccelKey(event)
-        ) {
-          this.downloadSelectedRegion();
-        }
         break;
     }
   }
@@ -1778,9 +1768,12 @@ export class ScreenshotsOverlay {
       return;
     }
     let { clientWidth, clientHeight } = this.windowDimensions.dimensions;
-    const xpos = Math.floor((10 * (clientX - clientWidth / 2)) / clientWidth);
-    const ypos = Math.floor((10 * (clientY - clientHeight / 2)) / clientHeight);
-    const move = `transform:translate(${xpos}px, ${ypos}px);`;
+    // 5 and 7 are the eye radii (rx & ry) in the SVG. The pupils (radius 3)
+    // move only up to 0.4 so they stay inside the eyes.
+    const x = (2 * clientX) / clientWidth - 1;
+    const y = (2 * clientY) / clientHeight - 1;
+    const scale = 0.4 / Math.max(1, Math.hypot(x, y));
+    const move = `transform:translate(${5 * x * scale}px, ${7 * y * scale}px);`;
     this.leftEye.style = move;
     this.rightEye.style = move;
   }
@@ -2054,6 +2047,12 @@ export class ScreenshotsOverlay {
    */
   scrollWindow(x, y) {
     this.window.scrollBy(x, y);
+    // updateWindowDimensions waits for a frame, and the next pointer or key
+    // event must not scroll again from the old scroll position before then.
+    this.windowDimensions.dimensions = {
+      scrollX: this.window.scrollX,
+      scrollY: this.window.scrollY,
+    };
     this.updateScreenshotsOverlayDimensions("scroll");
   }
 

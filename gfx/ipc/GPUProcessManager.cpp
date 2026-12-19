@@ -28,7 +28,7 @@
 #include "mozilla/ipc/Endpoint.h"
 #include "mozilla/ipc/ProcessChild.h"
 #include "mozilla/layers/APZBridgeChild.h"
-#include "mozilla/layers/APZCTreeManagerChild.h"
+#include "mozilla/layers/APZChild.h"
 #include "mozilla/layers/CompositorBridgeChild.h"
 #include "mozilla/layers/CompositorBridgeParent.h"
 #include "mozilla/layers/CompositorManagerChild.h"
@@ -1420,12 +1420,11 @@ RefPtr<CompositorSession> GPUProcessManager::CreateRemoteSession(
     return nullptr;
   }
 
-  RefPtr<APZCTreeManagerChild> apz = nullptr;
+  RefPtr<APZChild> apz = nullptr;
   if (aOptions.UseAPZ()) {
-    apz = MakeRefPtr<APZCTreeManagerChild>();
-    if (!child->SendPAPZCTreeManagerConstructor(apz, LayersId{0})) {
-      return nullptr;
-    }
+    // The actor is constructed here but only connected once it has a
+    // GeckoContentController, in RemoteCompositorSession::SetContentController.
+    apz = MakeRefPtr<APZChild>();
 
     ipc::Endpoint<PAPZBridgeParent> parentPipe;
     ipc::Endpoint<PAPZBridgeChild> childPipe;
@@ -1435,7 +1434,9 @@ RefPtr<CompositorSession> GPUProcessManager::CreateRemoteSession(
     if (NS_FAILED(rv)) {
       return nullptr;
     }
-    mGPUChild->SendInitAPZBridge(aRootLayerTreeId, std::move(parentPipe));
+    if (!child->SendInitAPZBridge(std::move(parentPipe))) {
+      return nullptr;
+    }
 
     RefPtr<APZBridgeChild> apzBridge =
         APZBridgeChild::Create(mProcessToken, std::move(childPipe));

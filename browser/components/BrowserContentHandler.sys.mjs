@@ -307,9 +307,13 @@ function openBrowserWindow(
   if (!urlOrUrlList) {
     // Just pass in the defaultArgs directly. We'll use system principal on the other end.
     if (isStartup) {
-      args = [gBrowserContentHandler.getFirstWindowArgs()];
+      args = [gBrowserContentHandler.getFirstWindowArgs(forcePrivate)];
     } else {
-      args = [gBrowserContentHandler.getNewWindowArgs()];
+      args = [gBrowserContentHandler.getNewWindowArgs(false, forcePrivate)];
+    }
+    if (!lazy.PrivateBrowsingUtils.enabled && forcePrivate) {
+      // Cannot open a private window, open error window in normal mode instead
+      forcePrivate = false;
     }
   } else if (Array.isArray(urlOrUrlList)) {
     // There isn't an explicit way to pass a principal here, so we load multiple URLs
@@ -414,23 +418,53 @@ function openPreferences(cmdLine) {
 }
 
 async function doSearch(searchText, cmdLine) {
-  // XXXbsmedberg: use handURIToExistingBrowser to obey tabbed-browsing
-  // preferences, but need nsIBrowserDOMWindow extensions
-  // Open the window immediately as BrowserContentHandler needs to
-  // be handled synchronously. Then load the search URI when the
-  // SearchService has loaded.
-  let win = openBrowserWindow(cmdLine, lazy.gSystemPrincipal, "about:blank");
-  await lazy.BrowserUtils.promiseObserved(
-    "browser-delayed-startup-finished",
-    subject => subject == win
+  let openBehavior = Services.prefs.getIntPref(
+    "browser.link.open_newwindow.override.external"
   );
+  if (openBehavior == -1) {
+    openBehavior = Services.prefs.getIntPref("browser.link.open_newwindow");
+  }
+  let where =
+    openBehavior == Ci.nsIBrowserDOMWindow.OPEN_CURRENTWINDOW
+      ? "current"
+      : "tab";
+
+  let isPrivate =
+    lazy.PrivateBrowsingUtils.permanentPrivateBrowsing ||
+    cmdLine.handleFlag("private", false);
+
+  let win;
+  if (openBehavior != Ci.nsIBrowserDOMWindow.OPEN_NEWWINDOW) {
+    win = lazy.BrowserWindowTracker.getTopWindow({ private: isPrivate });
+    if (!win) {
+      let pending = lazy.BrowserWindowTracker.getPendingWindow({
+        private: isPrivate,
+      });
+      if (pending) {
+        win = await pending;
+      }
+    }
+  }
+
+  if (!win) {
+    win = openBrowserWindow(
+      cmdLine,
+      lazy.gSystemPrincipal,
+      "about:blank",
+      null,
+      isPrivate
+    );
+    await lazy.BrowserUtils.promiseObserved(
+      "browser-delayed-startup-finished",
+      subject => subject == win
+    );
+    where = "current";
+  }
 
   lazy.SearchUIUtils.loadSearch({
     window: win,
     searchText,
-    usePrivateWindow:
-      lazy.PrivateBrowsingUtils.isInTemporaryAutoStartMode ||
-      lazy.PrivateBrowsingUtils.isWindowPrivate(win),
+    where,
     triggeringPrincipal: lazy.gSystemPrincipal,
     policyContainer: win.gBrowser.selectedBrowser.policyContainer,
     sapSource: "system",
@@ -671,13 +705,7 @@ nsBrowserContentHandler.prototype = {
       }
       // NS_ERROR_INVALID_ARG is thrown when flag exists, but has no param.
       if (cmdLine.handleFlag("private-window", false)) {
-        openBrowserWindow(
-          cmdLine,
-          lazy.gSystemPrincipal,
-          "about:privatebrowsing",
-          null,
-          lazy.PrivateBrowsingUtils.enabled
-        );
+        openBrowserWindow(cmdLine, lazy.gSystemPrincipal, null, null, true);
         cmdLine.preventDefault = true;
       }
     }
@@ -783,12 +811,33 @@ nsBrowserContentHandler.prototype = {
     return this.getNewWindowArgs();
   },
 
-  // This function is expected to be called in non-startup cases,
-  // a WNP will not be retrieved within this function, but it will retrieve
-  // any new profile override page(s) or regular startup page(s).
-  // For the startup version of this function, please use getFirstWindowArgs().
-  // See Bug 1642039 for more information.
-  getNewWindowArgs(skipStartPage = false) {
+  /**
+   * This function is expected to be called in non-startup cases,
+   * a WNP will not be retrieved within this function, but it will retrieve
+   * any new profile override page(s) or regular startup page(s).
+   * For the startup version of this function, please use getFirstWindowArgs().
+   * See Bug 1642039 for more information.
+   *
+   * @param {boolean} skipStartPage
+   *   If true, the startup page will not be included in the returned URL(s).
+   * @param {boolean} forcePrivate
+   *   If true, the startup page will be about:privatebrowsing, unless in
+   *   permanent private browsing mode.
+   * @returns {string}
+   *   The URL(s) to load, multiple URLs being separated by "|".
+   */
+  getNewWindowArgs(skipStartPage = false, forcePrivate = false) {
+    if (forcePrivate) {
+      if (!lazy.PrivateBrowsingUtils.enabled) {
+        // Load about:privatebrowsing in a normal tab, which will display an error indicating
+        // access to private browsing has been disabled.
+        return "about:privatebrowsing";
+      }
+      if (!lazy.PrivateBrowsingUtils.permanentPrivateBrowsing) {
+        return "about:privatebrowsing";
+      }
+    }
+
     var page = lazy.LaterRun.getURL();
     if (page == "about:blank") {
       page = "";
@@ -832,12 +881,32 @@ nsBrowserContentHandler.prototype = {
     return page || "about:blank";
   },
 
-  // This function is expected to be called very early during Firefox startup,
-  // It will retrieve a WNP if avaliable, before calling getNewWindowsArg()
-  // to retrieve any other startup pages that needs to be displayed.
-  // See Bug 1642039 for more information.
-  getFirstWindowArgs() {
+  /**
+   * This function is expected to be called very early during Firefox startup,
+   * It will retrieve a WNP if avaliable, before calling getNewWindowsArg()
+   * to retrieve any other startup pages that needs to be displayed.
+   * See Bug 1642039 for more information.
+   *
+   * @param {boolean} forcePrivate
+   *   If true, the startup page will be about:privatebrowsing, unless in
+   *   permanent private browsing mode.
+   * @returns {string}
+   *   The URL(s) to load, multiple URLs being separated by "|".
+   */
+  getFirstWindowArgs(forcePrivate = false) {
     var prefb = Services.prefs;
+
+    if (forcePrivate) {
+      if (!lazy.PrivateBrowsingUtils.enabled) {
+        // Load about:privatebrowsing in a normal tab, which will display an error indicating
+        // access to private browsing has been disabled.
+        return "about:privatebrowsing";
+      }
+
+      if (!lazy.PrivateBrowsingUtils.permanentPrivateBrowsing) {
+        return "about:privatebrowsing";
+      }
+    }
 
     if (!gFirstWindow) {
       gFirstWindow = true;
@@ -1422,20 +1491,31 @@ function maybeRecordToHandleTelemetry(uri, isLaunch) {
  * is from an earlier session.
  *
  * @param {nsIPrincipal} principal
- * @param {string} action The action from the notification launch arguments.
+ * @param {string} [action] The site action from the notification launch
+ *   arguments.
+ * @param {string} [menuAction] The built-in menu item from the notification
+ *   launch arguments.
  * @param {string} appState The app_state_before_click value to record.
  */
-function recordUntrackedNotificationClick(principal, action, appState) {
+function recordUntrackedNotificationClick(
+  principal,
+  action,
+  menuAction,
+  appState
+) {
   let actionType;
-  switch (action) {
-    case "":
-      actionType = "body";
+  switch (menuAction) {
+    case undefined:
+      actionType = action ? "action-button" : "body";
       break;
     case "settings":
       actionType = "settings";
       break;
     case "snooze":
       actionType = "disable";
+      break;
+    case "disableWhenClosed":
+      actionType = "disable-when-closed";
       break;
     default:
       actionType = "action-button";
@@ -1592,6 +1672,7 @@ nsDefaultCommandLineHandler.prototype = {
     // still have the old field.
     let origin = notificationData?.origin ?? notificationData?.launchUrl;
     let action = notificationData?.action;
+    let menuAction = notificationData?.menuAction;
 
     if (cmdLine.state == Ci.nsICommandLine.STATE_INITIAL_LAUNCH) {
       // Get a browser window where we can open a tab. Having a browser
@@ -1615,9 +1696,43 @@ nsDefaultCommandLineHandler.prototype = {
 
       recordUntrackedNotificationClick(
         originPrincipal,
-        action ?? "",
+        action,
+        menuAction,
         appStateBeforeClick
       );
+
+      // The user clicked an item of the toast's "..." menu while Firefox was
+      // closed. Handle it here because respondOnClick ignores actions that
+      // the site did not declare, so it would only open the site
+      if (
+        menuAction == "snooze" ||
+        menuAction == "settings" ||
+        menuAction == "disableWhenClosed"
+      ) {
+        // Windows removes the toast after the click, so remove it from
+        // the notification storage too
+        Cc[
+          originPrincipal.privateBrowsingId
+            ? "@mozilla.org/memoryNotificationStorage;1"
+            : "@mozilla.org/notificationStorage;1"
+        ]
+          .getService(Ci.nsINotificationStorage)
+          .delete(originPrincipal.origin, notificationId);
+        if (menuAction == "snooze") {
+          // Same as OnAlertDisable does when Firefox is running
+          Services.perms.removeFromPrincipal(
+            originPrincipal,
+            "desktop-notification"
+          );
+        }
+        Services.obs.notifyObservers(
+          originPrincipal,
+          menuAction == "disableWhenClosed"
+            ? "notifications-disable-when-closed"
+            : "notifications-open-settings"
+        );
+        return;
+      }
 
       const handler = Cc["@mozilla.org/notification-handler;1"].getService(
         Ci.nsINotificationHandler

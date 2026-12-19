@@ -28,6 +28,7 @@ class nsIURI;
 namespace mozilla {
 
 namespace layers {
+class GPUVideoPlanes;
 class Image;
 }  // namespace layers
 
@@ -212,8 +213,6 @@ class VideoFrame final : public nsISupports,
     const char* PlaneName(const Plane& aPlane) const;
     uint32_t SampleBytes(const Plane& aPlane) const;
     gfx::IntSize SampleSize(const Plane& aPlane) const;
-    bool IsValidSize(const gfx::IntSize& aSize) const;
-    Result<size_t, MediaResult> ByteCount(const gfx::IntSize& aSize) const;
 
    private:
     friend class Resource;
@@ -225,8 +224,8 @@ class VideoFrame final : public nsISupports,
   // A validated layers::Image with cached properties.
   class Resource final {
    public:
-    Resource(const Resource& aOther) = default;
-    ~Resource() = default;
+    Resource(const Resource& aOther);
+    ~Resource();
     Maybe<VideoPixelFormat> TryPixelFormat() const;
     Resource CreateOpaque() const;
     bool CopyPlaneInto(const Format::Plane& aPlane, const gfx::IntRect& aRect,
@@ -242,14 +241,24 @@ class VideoFrame final : public nsISupports,
     friend class VideoFrame;
     Resource(const RefPtr<layers::Image>& aImage, Maybe<Format> aFormat,
              gfx::IntSize aCodedSize, gfx::IntRect aPictureRect);
+
+    // The image CopyPlaneInto reads: mImage, or for a YUV frame backed by a
+    // remote texture its read-back planes, nullptr if that failed.
+    layers::Image* SourceImage() const;
+
+    // Set by SourceImage. A copy keeps the planes its source read back.
+    mutable RefPtr<layers::GPUVideoPlanes> mReadbackPlanes;
+    mutable bool mReadbackAttempted = false;
   };
 
  private:
   // VideoFrame can run on either main thread or worker thread.
   void AssertIsOnOwningThread() const { NS_ASSERT_OWNINGTHREAD(VideoFrame); }
 
+  // Converts the aRect region of this frame into a frame of aRect's size.
   already_AddRefed<VideoFrame> ConvertToRGBFrame(
-      const VideoPixelFormat& aFormat, const PredefinedColorSpace& aColorSpace);
+      const VideoPixelFormat& aFormat, const PredefinedColorSpace& aColorSpace,
+      const gfx::IntRect& aRect);
 
   VideoFrameData GetVideoFrameData() const;
 

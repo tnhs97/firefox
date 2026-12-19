@@ -22,7 +22,7 @@ a mochitest is to run the browser itself. Mochitests can be called
 "browser-chrome-mochitests". There are other types of mochitests that are not
 for testing the browser and therefore can be ignored for the purpose of the
 address bar. An example of a mochitest is
-[tests/browser/browser_switchTab_currentTab.js](https://searchfox.org/mozilla-central/source/browser/components/urlbar/tests/browser/browser_switchTab_currentTab.js)
+{searchfox}`tests/browser-tabs/browser_currentTab.js <browser/components/urlbar/tests/browser-tabs/browser_currentTab.js>`.
 
 ### XPCShell
 
@@ -104,10 +104,14 @@ test. Anytime a test is created, the test file name needs to be added to the
 manifest in alphabetical order.
 
 Start in the manifest file and add your test name in alphabetical
-order. The manifest file we should add our test in is
-{searchfox}`browser.toml <browser/components/urlbar/tests/browser/browser.toml>`. The `urlbar/test/browser/` directory
-is the main browser test directory for address bar, and the manifest file
-linked above is the main browser test manifest.
+order. Tests for a particular area live in sibling `tests/browser-*/`
+directories, each with its own `browser.toml`; add your test to the manifest of
+the directory that matches its area. The `urlbar/tests/browser/` directory is
+the main browser test directory for the address bar, and its
+{searchfox}`browser.toml <browser/components/urlbar/tests/browser/browser.toml>`
+is the manifest to use when no other directory fits. Add a new
+`tests/browser-*/` directory when enough tests, existing or anticipated, form
+their own area, so that `tests/browser/` doesn't become a catch-all.
 
 ### Manifest Metadata
 
@@ -138,7 +142,7 @@ up the history or any other clean ups that are necessary after your test is
 complete. Cleaning up after a browser test is necessary because clean up
 ensures what is done within one test will not affect subsequent tests.
 
-### head.js and common-head.js
+### head.js and head-common.js
 
 The {searchfox}`head.js <browser/components/urlbar/tests/browser/head.js>` file is executed at the beginning before each
 test and contains imports to modules which are useful for each test.
@@ -152,7 +156,7 @@ modules names to where they can be found, their paths. `Lazy` means the files
 are only imported if or when it is used. Any tests in this directory can use
 these modules without importing it themselves in their own file.
 The `head.js` provides a convenience for this purpose. The `head.js` file
-imports {searchfox}`common-head.js <browser/components/urlbar/tests/browser/head-common.js>`
+imports {searchfox}`head-common.js <browser/components/urlbar/tests/browser/head-common.js>`
 making everything within `head-common.js` available in `head.js` as well.
 
 The `registerCleanupFunction` is an important function in browser mochi tests
@@ -184,13 +188,15 @@ search bar in the toolbar. Both take a window as their first argument or as a
 
 ### NewtabSearchbarTestUtils and NewtabSearchbarContentTestUtils
 
-These two modules drive the `<moz-urlbar>` on about:newtab, and a test uses
-them together. The tests in
-{searchfox}`tests/browser-newtab/ <browser/components/urlbar/tests/browser-newtab/>`
+These two modules drive the `<moz-newtab-searchbar>` on about:newtab and the
+`<moz-urlbar>` on about:privatebrowsing, and a test uses them together. The
+tests in {searchfox}`tests/browser-newtab/ <browser/components/urlbar/tests/browser-newtab/>`
+and its telemetry tests in
+{searchfox}`tests/browser-newtab-telemetry/ <browser/components/urlbar/tests/browser-newtab-telemetry/>`
 are the ones that use them. To run them:
 
 ```
-./mach mochitest browser/components/urlbar/tests/browser-newtab/
+./mach mochitest browser/components/urlbar/tests/browser-newtab/ browser/components/urlbar/tests/browser-newtab-telemetry/
 ```
 
 The search bar lives in the page, in a privileged about content process, while
@@ -210,10 +216,10 @@ from the test in two layers:
   `getDetailsOfResultAt` rebuilds the result from its wire form and returns
   `element` as null.
 
-{searchfox}`head.js <browser/components/urlbar/tests/browser-newtab/head.js>`
-sets up `NewtabSearchbarTestUtils` and adds `add_telemetry_task`, which opens
-about:newtab with telemetry, history and form history cleared and closes the
-tab afterwards.
+The `head.js` of each directory sets up `NewtabSearchbarTestUtils`.
+{searchfox}`browser-newtab-telemetry/head.js <browser/components/urlbar/tests/browser-newtab-telemetry/head.js>`
+also adds `add_telemetry_task`, which opens about:newtab with telemetry,
+history and form history cleared and closes the tab afterwards.
 
 `forward(browser, method, args)` calls a content-side method that
 `NewtabSearchbarTestUtils` does not list, as long as its arguments and its

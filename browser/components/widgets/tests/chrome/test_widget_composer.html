@@ -16,6 +16,7 @@
     />
     <link rel="localization" href="toolkit/global/mozButton.ftl" />
     <link rel="localization" href="toolkit/global/mozPromo.ftl" />
+    <link rel="localization" href="browser/aiWindow.ftl" />
     <link rel="localization" href="preview/widgets.ftl" />
     <script
       type="module"
@@ -49,7 +50,78 @@
         await composer.updateComplete;
         ok(!submit.disabled, "typed enabled");
         synthesizeKey("KEY_Enter");
-        isDeeply(await detail, { prompt: "weather" }, "submit detail");
+        isDeeply(
+          await detail,
+          { prompt: "weather", widgetId: null },
+          "submit detail"
+        );
+        composer.remove();
+      });
+
+      add_task(async function test_error() {
+        let composer = await createComposer({ value: "weather" });
+        let announcements = [];
+        composer.ariaNotify = message => announcements.push(message);
+        let root = composer.shadowRoot;
+        let textarea = root.querySelector("textarea");
+
+        composer.error = "budget";
+        await composer.updateComplete;
+        let errorMessage = root.querySelector("widget-error-message");
+        is(
+          errorMessage.dataset.l10nId,
+          "widget-generation-error-budget",
+          "budget error text"
+        );
+        ok(!textarea.hasAttribute("aria-invalid"), "limit is valid");
+        is(
+          textarea.getAttribute("aria-describedby"),
+          "error disclaimer",
+          "described by the error"
+        );
+        await composer.announceError();
+        isDeeply(announcements, [errorMessage.message], "message announced");
+
+        composer.error = "prompt_too_long";
+        await composer.updateComplete;
+        is(textarea.getAttribute("aria-invalid"), "true", "invalid");
+
+        let field = root.querySelector(".field");
+        ok(field.hasAttribute("error"), "error ring");
+        textarea.focus();
+        sendString("!");
+        await composer.updateComplete;
+        ok(!field.hasAttribute("error"), "ring cleared by typing");
+        ok(!textarea.hasAttribute("aria-invalid"), "valid after typing");
+        ok(root.querySelector("widget-error-message"), "message kept");
+
+        composer.error = "unclear";
+        await composer.updateComplete;
+        ok(field.hasAttribute("error"), "ring back for a new error");
+        is(
+          root.querySelector("widget-error-message").dataset.l10nId,
+          "widget-generation-error-generation",
+          "unclear error text"
+        );
+
+        let cleared = BrowserTestUtils.waitForEvent(
+          composer,
+          "WidgetComposer:ClearError"
+        );
+        synthesizeKey("a", { accelKey: true });
+        synthesizeKey("KEY_Backspace");
+        await cleared;
+        await composer.updateComplete;
+        is(composer.error, null, "error cleared by deleting the text");
+        ok(!root.querySelector("widget-error-message"), "message removed");
+        ok(!field.hasAttribute("error"), "no ring");
+
+        composer.error = "service";
+        await composer.updateComplete;
+        ok(
+          !root.querySelector("widget-error-message"),
+          "placeholder errors not shown"
+        );
         composer.remove();
       });
 
@@ -361,8 +433,8 @@
       add_task(async function test_new_composer_draws_again() {
         Services.prefs.setBoolPref(TIP_PREF, false);
         // The module's Math.random can't be spied on from here, so check that
-        // ten composers don't all draw the same three.
-        let seen = new Set();
+        // ten composers don't all show the examples in the same order.
+        let orders = new Set();
         for (let i = 0; i < 10; i++) {
           let composer = await createComposer();
           await pillsReady(composer);
@@ -374,10 +446,13 @@
             ids.every(id => id.startsWith("widget-composer-example-")),
             "example ids"
           );
-          ids.forEach(id => seen.add(id));
+          orders.add(ids.join());
           composer.remove();
         }
-        ok(seen.size > 3, `composers draw their own set (${seen.size} seen)`);
+        ok(
+          orders.size > 1,
+          `composers shuffle their own order (${orders.size} seen)`
+        );
       });
     </script>
   </body>

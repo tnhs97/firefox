@@ -66,6 +66,7 @@ UNIFIED_SOURCES += [
     "TestImageConversion.cpp",
     "TestIntervalSet.cpp",
     "TestMediaCapabilities.cpp",
+    "TestMediaChangeMonitor.cpp",
     "TestMediaCodecsSupport.cpp",
     "TestMediaDataDecoder.cpp",
     "TestMediaEventSource.cpp",
@@ -135,6 +136,8 @@ if CONFIG["MOZ_WEBRTC"]:
         "TestRTCStatsTimestampMaker.cpp",
         "TestVideoStreamFactory.cpp",
         "TestWebrtcCodecFactory.cpp",
+        "TestWebrtcMediaDataDecoder.cpp",
+        "TestWebrtcMediaDataEncoder.cpp",
         "TestWebrtcTaskQueueWrapper.cpp",
     ]
 
@@ -169,6 +172,15 @@ if CONFIG["OS_TARGET"] == "WINNT":
     SOURCES += [
         "TestWMFDeadlock.cpp",
         "TestWMFEncoderModule.cpp",
+    ]
+
+if CONFIG["MOZ_WMF_CDM"]:
+    LOCAL_INCLUDES += [
+        "/dom/media/ipc",
+    ]
+    # Not in UNIFIED_SOURCES, for the same <windows.h> reason as above.
+    SOURCES += [
+        "TestMFCDMStorage.cpp",
     ]
 
 if CONFIG["MOZ_WEBRTC"] and CONFIG["OS_TARGET"] != "Android":
@@ -259,11 +271,6 @@ LOCAL_INCLUDES += [
 ]
 
 FINAL_LIBRARY = "xul-gtest"
-
-if CONFIG["CC_TYPE"] in ("clang", "clang-cl"):
-    CXXFLAGS += [
-        "-Wno-inconsistent-missing-override",
-    ]
 
 SOURCE_HEADERS += [
     "GMPTestMonitor.h",

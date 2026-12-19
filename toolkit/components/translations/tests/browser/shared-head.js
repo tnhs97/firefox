@@ -1046,7 +1046,8 @@ class TranslationsSettingsTestUtils {
     const paneShown = BrowserTestUtils.waitForEvent(
       this.document,
       "paneshown",
-      event => event.detail?.category === "paneGeneral"
+      false,
+      event => event.detail?.category === "paneLanguages"
     );
 
     await click(backButton, "Navigate back to main settings");
@@ -3189,6 +3190,7 @@ async function loadTestPage({
         ["browser.translations.enable", true],
         ["browser.translations.logLevel", "All"],
         ["browser.translations.automaticallyPopup", true],
+        ["browser.translations.companionButton.enabled", true],
         ["browser.translations.alwaysTranslateLanguages", ""],
         ["browser.translations.neverTranslateLanguages", ""],
         ["browser.translations.mostRecentTargetLanguages", ""],
@@ -4425,19 +4427,6 @@ async function modifyRemoteSettingsRecords(
   });
 }
 
-async function selectAboutPreferencesElements() {
-  const document = gBrowser.selectedBrowser.contentDocument;
-
-  const settingsButton = document.getElementById(
-    "translations-manage-settings-button"
-  );
-
-  return {
-    document,
-    settingsButton,
-  };
-}
-
 function click(button, message) {
   info(message);
   if (button.hidden) {
@@ -4565,8 +4554,6 @@ async function setupAboutPreferences(
   let event = await loaded;
   is(event.detail.category, "paneLanguages", "Loaded the correct pane");
 
-  const elements = await selectAboutPreferencesElements();
-
   const translationsSettingsTestUtils = new TranslationsSettingsTestUtils(
     document
   );
@@ -4587,7 +4574,6 @@ async function setupAboutPreferences(
   return {
     cleanup,
     remoteClients,
-    elements,
     translationsSettingsTestUtils,
   };
 }

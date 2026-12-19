@@ -726,6 +726,11 @@ class TrustPanel {
     if (!this.#enabled) {
       return;
     }
+    // Switching to a busy tab fires a synthetic STATE_START without a request.
+    // Keep the count updateIdentity already drew for that tab.
+    if (!targetURI && this.#getCumulativeTrackerCount() > 0) {
+      return;
+    }
     // The page being navigated away from is still current, so store its log
     // now to include trackers blocked since the last content-blocking event.
     this.#recordCurrentPageLog(gBrowser.selectedBrowser);
@@ -2718,7 +2723,11 @@ class TrustPanel {
 
     // Get breaches applying to the current domain...
     const breachesForSite = breaches.filter(breach => {
-      return breach.Domain && Services.eTLD.hasRootDomain(site, breach.Domain);
+      return (
+        breach.Domain &&
+        Services.eTLD.hasRootDomain(site, breach.Domain) &&
+        breach.DataClasses?.includes("Passwords")
+      );
     });
 
     // ...filter them down to those that occurred in the last year...

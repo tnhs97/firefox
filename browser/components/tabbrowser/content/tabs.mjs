@@ -2,9 +2,9 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-/* global BrowserCommands, CreateContainerTabMenu, CustomTitlebar,
-   DynamicShortcutTooltip, gBrowser, gClickAndHoldListenersOnElement,
-   gMultiProcessBrowser, gSharedTabWarning, MozElements, RTL_UI */
+/* global BrowserCommands, CreateContainerTabMenu, DynamicShortcutTooltip,
+   gBrowser, gClickAndHoldListenersOnElement, gMultiProcessBrowser,
+   gSharedTabWarning, MozElements, RTL_UI */
 
 import { TabDragAndDrop } from "chrome://browser/content/tabbrowser/drag-and-drop.mjs";
 
@@ -23,9 +23,11 @@ const lazy = XPCOMUtils.declareLazy({
   AppConstants: "resource://gre/modules/AppConstants.sys.mjs",
   CustomizableUI:
     "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs",
+  CustomTitlebar: "moz-src:///browser/modules/CustomTitlebar.sys.mjs",
   NewTabPagePreloading:
     "moz-src:///browser/components/tabbrowser/NewTabPagePreloading.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  ShortcutUtils: "resource://gre/modules/ShortcutUtils.sys.mjs",
   showTabHoverPreview: {
     pref: "browser.tabs.hoverPreview.enabled",
     default: false,
@@ -101,7 +103,9 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
     );
     this.arrowScrollbox.addEventListener("underflow", this);
     this.arrowScrollbox.addEventListener("overflow", this);
-    this.pinnedTabsContainer = document.getElementById("pinned-tabs-container");
+    this.pinnedTabsContainer = /** @type {MozArrowScrollbox} */ (
+      document.getElementById("pinned-tabs-container")
+    );
     this.pinnedTabsContainer.setAttribute(
       "orient",
       this.getAttribute("orient")
@@ -174,10 +178,8 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
 
     this.allTabs[0].label = this.emptyTabTitle;
 
-    this.newTabButton.setAttribute(
-      "aria-label",
-      DynamicShortcutTooltip.getText("tabs-newtab-button")
-    );
+    this.#updateNewTabButtonLabel();
+    window.addEventListener("shortcutchange", this);
 
     let handleResize = () => {
       this._updateCloseButtons();
@@ -221,13 +223,6 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
 
     // The base class set these up before we had the arrowscrollbox.
     this.updateWheelListeners();
-
-    XPCOMUtils.defineLazyPreferenceGetter(
-      this,
-      "_sidebarPositionStart",
-      "sidebar.position_start",
-      true
-    );
 
     if (gMultiProcessBrowser) {
       this.tabbox.tabpanels.setAttribute("async", "true");
@@ -365,8 +360,12 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
     }
   }
 
-  cancelTabGroupPreview() {
+  cancelTabGroupPreview({ force = false } = {}) {
     this.previewPanel?.panelOpener.clear(this.previewPanel.tabGroupPanel);
+    // Deactivating a closed panel would skip the next preview's open delay.
+    if (this.previewPanel?.tabGroupPanel.panelElement.state != "closed") {
+      this.previewPanel?.tabGroupPanel.deactivate({ force });
+    }
   }
 
   showTabGroupPreview(group) {
@@ -503,9 +502,20 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
    * @returns {boolean}
    */
   #hasPendingTransition(tab, propertyName) {
+    return !!this.#getPendingTransition(tab, propertyName);
+  }
+
+  /**
+   * Get this tab's pending transition for the given property, if any.
+   *
+   * @param {Element} tab
+   * @param {string} propertyName
+   * @returns {Animation|undefined}
+   */
+  #getPendingTransition(tab, propertyName) {
     return tab
       .getAnimations()
-      .some(
+      .find(
         animation =>
           CSSTransition.isInstance(animation) &&
           animation.transitionProperty == propertyName
@@ -537,7 +547,7 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
     // When the tabbar has an unified appearance with the titlebar
     // and menubar, a double-click in it should have the same behavior
     // as double-clicking the titlebar
-    if (CustomTitlebar.enabled && !this.verticalMode) {
+    if (lazy.CustomTitlebar.forWindow(window).enabled && !this.verticalMode) {
       return;
     }
 
@@ -794,14 +804,7 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
         this.ariaFocusedItem = this.selectedItem;
       }
     }
-    let focusReturnedFromGroupPanel = /** @type {Element} */ (
-      event.relatedTarget
-    )?.classList.contains("group-preview-button");
-    if (
-      !focusReturnedFromGroupPanel &&
-      this.tablistHasFocus &&
-      isTabGroupLabel(this.ariaFocusedItem)
-    ) {
+    if (this.tablistHasFocus && isTabGroupLabel(this.ariaFocusedItem)) {
       this.showTabGroupPreview(this.ariaFocusedItem.group);
     }
   }
@@ -924,6 +927,30 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
     }
   }
 
+  on_shortcutchange(event) {
+    if (event.target.id == "key_newNavigatorTab") {
+      this.#updateNewTabButtonLabel();
+    }
+  }
+
+  #updateNewTabButtonLabel() {
+    // Not DynamicShortcutTooltip, which gives this button the container
+    // tooltip text when containers are enabled.
+    let key = document.getElementById("key_newNavigatorTab");
+    if (!lazy.ShortcutUtils.hasShortcut(key)) {
+      // The button's label names it.
+      this.newTabButton.removeAttribute("aria-label");
+      return;
+    }
+    this.newTabButton.setAttribute(
+      "aria-label",
+      DynamicShortcutTooltip.l10n.formatValueSync(
+        "dynamic-shortcut-tooltip-new-tab",
+        { shortcut: lazy.ShortcutUtils.prettifyShortcut(key) }
+      )
+    );
+  }
+
   on_uidensitychanged() {
     this._updateCloseButtons();
     this._handleTabSelect(true);
@@ -967,6 +994,7 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
     return this.hasAttribute("overflow");
   }
 
+  /** @type {MozTabbrowserTab[] | null} */
   #allTabs;
   get allTabs() {
     if (this.#allTabs) {
@@ -991,7 +1019,10 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
       }
     }
 
-    this.#allTabs = [...pinnedChildren, ...unpinnedChildren];
+    this.#allTabs = /** @type {MozTabbrowserTab[]} */ ([
+      ...pinnedChildren,
+      ...unpinnedChildren,
+    ]);
     return this.#allTabs;
   }
 
@@ -1071,10 +1102,6 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
 
   /** @type {FocusableItem[]} */
   #focusableItems;
-
-  /**
-   * @typedef {MozTabbrowserTab|MozTabbrowserTabGroupLabel|MozTabSplitViewWrapper} DragAndDropElement
-   */
 
   /** @type {DragAndDropElement[]} */
   #dragAndDropElements;
@@ -1185,6 +1212,10 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
     );
 
     let itemToFocus = this.ariaFocusableItems[newIndex];
+    // Proactively close tab group preview only if focus moved away
+    if (itemToFocus != this.ariaFocusedItem) {
+      this.cancelTabGroupPreview({ force: true });
+    }
     this.ariaFocusedItem = itemToFocus;
 
     // If the newly-focused item is a tab group label and the group is collapsed,
@@ -1254,17 +1285,6 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
    * @param {boolean} aWrap
    */
   advanceSelectedItem(aDir, aWrap) {
-    let groupPanel = this.previewPanel?.tabGroupPanel;
-    if (groupPanel && groupPanel.isActive) {
-      // if the group panel is open, it should receive keyboard focus here
-      // instead of moving to the next item in the tabstrip.
-      groupPanel.focusPanel(aDir);
-      return;
-    }
-
-    // cancel any pending group popup since we expect to deselect the label
-    this.cancelTabGroupPreview();
-
     let { ariaFocusableItems, ariaFocusedIndex } = this;
 
     // Advance relative to the ARIA-focused item if set, otherwise advance
@@ -1294,6 +1314,9 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
     if (currentItemIndex == newItemIndex) {
       return;
     }
+
+    // cancel or close any group preview popup since we expect to deselect the label
+    this.cancelTabGroupPreview({ force: true });
 
     // If the next item is a tab, select it. If the next item is a tab group
     // label, keep the active tab selected and just set ARIA focus on the tab
@@ -1429,15 +1452,13 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
             // Update tooltip text
             DynamicShortcutTooltip.nodeToTooltipMap[button.id] =
               newTabLeftClickOpensContainersMenu
-                ? "newTabAlwaysContainer.tooltip"
-                : "newTabContainer.tooltip";
+                ? "dynamic-shortcut-tooltip-new-tab-always-container"
+                : "dynamic-shortcut-tooltip-new-tab-container";
           } else {
             DynamicShortcutTooltip.nodeToTooltipMap[button.id] =
-              "newTabButton.tooltip";
+              "dynamic-shortcut-tooltip-new-tab";
             button.removeAttribute("context");
           }
-          // evict from tooltip cache
-          DynamicShortcutTooltip.cache.delete(button.id);
 
           // If containers and press-hold container menu are both used,
           // add to gClickAndHoldListenersOnElement; otherwise, remove.
@@ -1520,9 +1541,56 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
     let arrowScrollbox = /** @type {MozArrowScrollbox} */ (
       tab.closest("arrowscrollbox")
     );
-    if (arrowScrollbox?.overflowing) {
-      arrowScrollbox.ensureElementIsVisible(tab, shouldScrollInstantly);
+    if (!arrowScrollbox?.overflowing) {
+      return;
     }
+    if (this.#isSlidingIntoView(tab, arrowScrollbox)) {
+      // Scrolling to where the tab is now would move it away from where it's
+      // about to end up, so drop any scroll requested before tabs were closing.
+      arrowScrollbox.cancelEnsureElementIsVisible();
+      return;
+    }
+    arrowScrollbox.ensureElementIsVisible(tab, shouldScrollInstantly);
+  }
+
+  /**
+   * @param {MozTabbrowserTab} tab
+   * @param {MozArrowScrollbox} arrowScrollbox
+   * @returns {boolean}
+   *   Whether the tab will be entirely in view once the tabs closing before it
+   *   are gone.
+   */
+  #isSlidingIntoView(tab, arrowScrollbox) {
+    let winUtils = window.windowUtils;
+    let closingSize = 0;
+    for (let closingTab of gBrowser._removingTabs) {
+      if (
+        arrowScrollbox.contains(closingTab) &&
+        closingTab.compareDocumentPosition(tab) &
+          Node.DOCUMENT_POSITION_FOLLOWING
+      ) {
+        let rect = winUtils.getBoundsWithoutFlushing(closingTab);
+        closingSize += this.verticalMode ? rect.height : rect.width;
+      }
+    }
+    if (!closingSize) {
+      return false;
+    }
+    let tabRect = winUtils.getBoundsWithoutFlushing(tab);
+    let scrollRect = winUtils.getBoundsWithoutFlushing(
+      arrowScrollbox.scrollbox
+    );
+    if (this.verticalMode) {
+      return (
+        tabRect.top - closingSize >= scrollRect.top &&
+        tabRect.bottom - closingSize <= scrollRect.bottom
+      );
+    }
+    let shift = this.#rtlMode ? closingSize : -closingSize;
+    return (
+      tabRect.left + shift >= scrollRect.left &&
+      tabRect.right + shift <= scrollRect.right
+    );
   }
 
   /**
@@ -1559,9 +1627,8 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
     }
 
     if (this.overflowing) {
-      // Don't need to do anything if we're in overflow mode and aren't scrolled
-      // all the way to the right, or if we're closing the last tab.
-      if (isEndTab || !this.arrowScrollbox.hasAttribute("scrolledtoend")) {
+      // Don't need to do anything if we're closing the last tab.
+      if (isEndTab) {
         return;
       }
       // If the tab has an owner that will become the active tab, the owner will
@@ -1570,7 +1637,32 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
       if (aClosingTab?.owner) {
         return;
       }
-      this._expandSpacerBy(aTabWidth);
+      // Make up for the scroll room that the closing tabs take with them, so
+      // that the tabs after them slide over and the tab strip keeps
+      // overflowing.
+      let winUtils = window.windowUtils;
+      let closingWidth = aTabWidth;
+      for (let tab of gBrowser._removingTabs) {
+        if (tab != aClosingTab) {
+          closingWidth += winUtils.getBoundsWithoutFlushing(tab).width;
+        }
+      }
+      let scrollRect = winUtils.getBoundsWithoutFlushing(
+        this.arrowScrollbox.scrollbox
+      );
+      let spacerRect = winUtils.getBoundsWithoutFlushing(
+        this._closingTabsSpacer
+      );
+      let scrollRoom = this.#rtlMode
+        ? scrollRect.left - spacerRect.left
+        : spacerRect.right - scrollRect.right;
+      let minScrollRoom = this.arrowScrollbox.hasAttribute("scrolledtostart")
+        ? 1
+        : 0;
+      let missingScrollRoom = closingWidth + minScrollRoom - scrollRoom;
+      if (missingScrollRoom > 0) {
+        this._expandSpacerBy(missingScrollRoom);
+      }
     } /* non-overflow mode */ else {
       if (isEndTab && !this._hasTabTempMaxWidth) {
         // Locking is neither in effect nor needed, so let tabs expand normally.
@@ -1782,6 +1874,36 @@ export class MozTabbrowserTabs extends MozElements.TabsBase {
     } else {
       tab.toggleAttribute("height-animating", false);
       tab.setAttribute("fadein", "true");
+      // The tab normally finishes opening from the transitionend or
+      // transitioncancel event of its max-width transition. Moving the tab in
+      // the DOM (e.g. into a tab group) before that transition starts, or
+      // before its first event dispatch, ends the transition without any
+      // event, so finish opening the tab here when that happens.
+      window
+        .promiseDocumentFlushed(() =>
+          this.#getPendingTransition(tab, "max-width")
+        )
+        .then(async transition => {
+          if (transition) {
+            try {
+              await transition.finished;
+              return;
+            } catch {
+              // When the cancelled transition has a transitioncancel event,
+              // it is dispatched before the next animation frame callbacks.
+              await new Promise(resolve =>
+                window.requestAnimationFrame(resolve)
+              );
+            }
+          }
+          if (
+            tab.hasAttribute("fadein") &&
+            !this.openAnimationFinished(tab) &&
+            !this.#hasPendingTransition(tab, "max-width")
+          ) {
+            this.#finishTabAnimation(tab);
+          }
+        });
     }
   }
 

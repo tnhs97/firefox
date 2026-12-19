@@ -144,6 +144,7 @@
 #include "mozilla/extensions/StreamFilterParent.h"
 #include "mozilla/gfx/GPUProcessManager.h"
 #include "mozilla/gfx/gfxVars.h"
+#include "mozilla/glean/bindings/jog/JOG.h"
 #ifdef MOZ_WMF
 #  include "mozilla/glean/DomMediaPlatformsWmfMetrics.h"
 #endif
@@ -366,7 +367,7 @@ class OriginsListLoadCallback final : public nsIOriginsListLoadCallback {
   NS_DECL_ISUPPORTS
 
   // nsIOriginsListLoadCallback
-  NS_IMETHODIMP OnOriginsListLoaded(nsIArray* aEntries) {
+  NS_IMETHODIMP OnOriginsListLoaded(nsIArray* aEntries) override {
     if (NS_WARN_IF(!mContentParent)) {
       return NS_ERROR_FAILURE;
     }
@@ -1874,6 +1875,23 @@ void ContentParent::ProcessingError(Result aCode, const char* aReason) {
   }
 }
 
+void ContentParent::HandleFatalError(const char* aErrorMsg) {
+#ifndef FUZZING
+  mozilla::ipc::ProtocolErrorBreakpoint(aErrorMsg);
+
+#  ifdef DEBUG
+  MOZ_CRASH_UNSAFE_PRINTF("IPC FatalError in PContent: %s", aErrorMsg);
+#  endif
+
+  // Kill the content process instead of crashing.
+  KillHard(aErrorMsg);
+#endif
+
+  if (CanSend()) {
+    GetIPCChannel()->InduceConnectionError();
+  }
+}
+
 void ContentParent::ActorDestroy(ActorDestroyReason why) {
 #ifdef FUZZING_SNAPSHOT
   MOZ_FUZZING_IPC_DROP_PEER("ContentParent::ActorDestroy");
@@ -2740,7 +2758,7 @@ bool ContentParent::InitInternal(ProcessPriority aInitialPriority) {
 
   OSPreferences::GetInstance()->GetSystemLocales(xpcomInit.sysLocales());
 
-  LocaleService::GetInstance()->GetAppLocalesAsBCP47(xpcomInit.appLocales());
+  LocaleService::GetInstance()->GetAppLocales(xpcomInit.appLocales());
   LocaleService::GetInstance()->GetRequestedLocales(
       xpcomInit.requestedLocales());
 
@@ -2907,6 +2925,11 @@ bool ContentParent::InitInternal(ProcessPriority aInitialPriority) {
       ("FOG transport enabled: %s",
        StaticPrefs::telemetry_fog_enable_fog_transport() ? "true" : "false"));
   if (StaticPrefs::telemetry_fog_enable_fog_transport()) {
+    // `EnsureRuntimeMetricsRegistered` is called here to ensure it has been run
+    // at least once before child processes call `FOGData`, which subsequently
+    // call `EnsureRuntimeMetricsRegistered` off the main thread.
+    glean::JOG::EnsureRuntimeMetricsRegistered();
+
     // Set up FOGTransport
     Endpoint<PFOGTransportParent> parentEndpoint;
     Endpoint<PFOGTransportChild> childEndpoint;
@@ -3000,7 +3023,8 @@ bool ContentParent::InitInternal(ProcessPriority aInitialPriority) {
 
   gpm->AddListener(this);
 
-  if (StaticPrefs::media_rdd_process_enabled()) {
+  if (StaticPrefs::media_rdd_process_enabled() &&
+      StaticPrefs::media_rdd_process_eager_launch()) {
     // Ensure the RDD process has been started.
     RDDProcessManager* rdd = RDDProcessManager::Get();
     rdd->LaunchRDDProcess();
@@ -3089,8 +3113,8 @@ bool ContentParent::InitInternal(ProcessPriority aInitialPriority) {
                                                bool aRevoked) {
       // We send all moz-extension Blob URL's to all content processes
       // because content scripts mean that a moz-extension can live in any
-      // process. Same thing for system principal Blob URLs. Content Blob
-      // URL's are sent for content principals on-demand by AboutToLoadOrigin.
+      // process. Blob URL's of other principals, including the system
+      // principal, are sent on-demand by AboutToLoadOrigin.
       if (!BlobURLProtocolHandler::IsBlobURLBroadcastPrincipal(aPrincipal)) {
         return true;
       }
@@ -3971,7 +3995,7 @@ ContentParent::Observe(nsISupports* aSubject, const char* aTopic,
     (void)SendNotifyEmptyHTTPCache();
   } else if (!strcmp(aTopic, "intl:app-locales-changed")) {
     nsTArray<nsCString> appLocales;
-    LocaleService::GetInstance()->GetAppLocalesAsBCP47(appLocales);
+    LocaleService::GetInstance()->GetAppLocales(appLocales);
     (void)SendUpdateAppLocales(appLocales);
   } else if (!strcmp(aTopic, "intl:requested-locales-changed")) {
     nsTArray<nsCString> requestedLocales;
@@ -5916,8 +5940,13 @@ ContentParent::RecvUnstoreAndBroadcastBlobURLUnregistration(
 
   for (const BroadcastBlobURLUnregistrationRequest& request : aRequests) {
     if (!ValidatePrincipal(request.principal(),
-                           {ValidatePrincipalOptions::AlwaysAllowSystem})) {
+                           {ValidatePrincipalOptions::AllowSystemIfLoaded})) {
       return PrincipalValidationIpcFail(request.principal(), this, __func__);
+    }
+
+    if (!BlobURLProtocolHandler::IsBlobURLValid(request.principal(),
+                                                request.url())) {
+      return IPC_FAIL(this, "Blob URL format is invalid.");
     }
 
     uris.AppendElement(request.url());
@@ -7518,6 +7547,14 @@ mozilla::ipc::IPCResult ContentParent::RecvBlobURLDataRequest(
     nsIPrincipal* aLoadingPrincipal, const OriginAttributes& aOriginAttributes,
     uint64_t aInnerWindowId, const nsCString& aPartitionKey,
     BlobURLDataRequestResolver&& aResolver) {
+  nsIPrincipal* systemPrincipal = nsContentUtils::GetSystemPrincipal();
+  if (BlobURLProtocolHandler::IsBlobURLValid(systemPrincipal, aBlobURL) &&
+      !ValidatePrincipal(systemPrincipal,
+                         {ValidatePrincipalOptions::AllowSystemIfLoaded})) {
+    aResolver(NS_ERROR_DOM_BAD_URI);
+    return IPC_OK();
+  }
+
   RefPtr<BlobImpl> blobImpl;
 
   // Since revoked blobs are also retrieved, it is possible that the blob no

@@ -35,7 +35,6 @@ projects:
     - components:support-utils
     - components:tooling-fetch-tests
     - components:tooling-lint
-    - components:ui-icons
   components:browser-engine-system:
     description: Engine implementation based on the system WebView.
     path: components/browser/engine-system
@@ -75,6 +74,7 @@ projects:
     publish: true
     upstream_dependencies:
     - components:browser-state
+    - components:compose-base
     - components:concept-awesomebar
     - components:concept-base
     - components:concept-engine
@@ -92,6 +92,8 @@ projects:
     - components:support-test
     - components:support-utils
     - components:tooling-lint
+    - components:ui-colors
+    - components:ui-icons
   components:browser-menu:
     description: A customizable menu for browsers.
     path: components/browser/menu
@@ -198,6 +200,7 @@ projects:
     upstream_dependencies:
     - components:concept-base
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -300,6 +303,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-menu
     - components:concept-storage
     - components:concept-storage-bookmarks
@@ -444,6 +448,24 @@ projects:
     - components:tooling-lint
     - components:ui-colors
     - components:ui-icons
+  components:compose-settings:
+    description: A set of components used for Settings in Jetpack Compose.
+    path: components/compose/settings
+    publish: true
+    upstream_dependencies:
+    - components:compose-base
+    - components:concept-base
+    - components:concept-engine
+    - components:concept-fetch
+    - components:concept-storage
+    - components:concept-storage-bookmarks
+    - components:lib-publicsuffixlist
+    - components:support-base
+    - components:support-ktx
+    - components:support-utils
+    - components:tooling-lint
+    - components:ui-colors
+    - components:ui-icons
   components:compose-tabstray:
     description: A customizable tabs tray using Jetpack Compose.
     path: components/compose/tabstray
@@ -491,6 +513,12 @@ projects:
     description: An abstract definition of a ai-controls component.
     path: components/concept/ai-controls
     publish: true
+    upstream_dependencies:
+    - components:tooling-lint
+  components:concept-audio-cache:
+    description: An abstract definition of a cache for synthesized audio.
+    path: components/concept/audio-cache
+    publish: false
     upstream_dependencies:
     - components:tooling-lint
   components:concept-awesomebar:
@@ -546,6 +574,12 @@ projects:
   components:concept-file-parser:
     description: An abstract definition of a file-parser component.
     path: components/concept/file-parser
+    publish: true
+    upstream_dependencies:
+    - components:tooling-lint
+  components:concept-firefox-accounts:
+    description: API contracts for Firefox Accounts.
+    path: components/concept/firefox-accounts
     publish: true
     upstream_dependencies:
     - components:tooling-lint
@@ -612,6 +646,7 @@ projects:
     upstream_dependencies:
     - components:concept-base
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:support-base
     - components:tooling-lint
   components:concept-tabstray:
@@ -642,6 +677,25 @@ projects:
     - components:support-test
     - components:support-utils
     - components:tooling-lint
+  components:concept-tts:
+    description: An abstract definition of text-to-speech engines and their voices.
+    path: components/concept/tts
+    publish: false
+    upstream_dependencies:
+    - components:tooling-lint
+  components:concept-tts-media:
+    description: An abstract definition of media session integration for text-to-speech
+      playback.
+    path: components/concept/tts-media
+    publish: false
+    upstream_dependencies:
+    - components:tooling-lint
+  components:concept-tts-playback:
+    description: An abstract definition of text-to-speech playback.
+    path: components/concept/tts-playback
+    publish: false
+    upstream_dependencies:
+    - components:tooling-lint
   components:feature-accounts:
     description: Component for tying an account manager with the tabs feature to facilitate
       auth flows.
@@ -660,6 +714,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-menu
     - components:concept-storage
     - components:concept-storage-bookmarks
@@ -694,6 +749,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-push
     - components:concept-storage
     - components:concept-storage-bookmarks
@@ -761,8 +817,6 @@ projects:
     - components:support-test-libstate
     - components:support-utils
     - components:tooling-lint
-    - components:ui-colors
-    - components:ui-icons
     - components:ui-widgets
   components:feature-autofill:
     description: Component adding support for Android`s Autofill framework.
@@ -782,8 +836,6 @@ projects:
     - components:support-test
     - components:support-utils
     - components:tooling-lint
-    - components:ui-colors
-    - components:ui-icons
     - components:ui-widgets
   components:feature-automotive:
     description: Component adding support for Android Automotive OS.
@@ -825,6 +877,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-menu
     - components:concept-storage
     - components:concept-storage-bookmarks
@@ -993,9 +1046,31 @@ projects:
     - components:support-test-libstate
     - components:support-utils
     - components:tooling-lint
-    - components:ui-colors
     - components:ui-icons
     - components:ui-widgets
+  components:feature-enterprise:
+    description: Enterprise features, with a prototype of the enterprise SSO sign-in
+      flow.
+    path: components/feature/enterprise
+    publish: false
+    upstream_dependencies:
+    - components:browser-state
+    - components:compose-base
+    - components:concept-awesomebar
+    - components:concept-base
+    - components:concept-engine
+    - components:concept-fetch
+    - components:concept-storage
+    - components:concept-storage-bookmarks
+    - components:lib-publicsuffixlist
+    - components:lib-state
+    - components:support-base
+    - components:support-ktx
+    - components:support-utils
+    - components:support-webextensions
+    - components:tooling-lint
+    - components:ui-colors
+    - components:ui-icons
   components:feature-example:
     description: A sample feature component demonstrating module structure and conventions.
     path: components/feature/example
@@ -1045,6 +1120,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-menu
     - components:concept-storage
     - components:concept-storage-bookmarks
@@ -1153,6 +1229,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-integrity
     - components:concept-menu
     - components:concept-storage
@@ -1693,10 +1770,12 @@ projects:
     - components:browser-icons
     - components:browser-state
     - components:browser-storage-sync
+    - components:compose-base
     - components:concept-awesomebar
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -1714,6 +1793,8 @@ projects:
     - components:support-test
     - components:support-utils
     - components:tooling-lint
+    - components:ui-colors
+    - components:ui-icons
   components:feature-tab-collections:
     description: Feature implementation for saving, restoring and organizing collections
       of tabs.
@@ -1755,6 +1836,15 @@ projects:
     - components:ui-icons
     - components:ui-tabcounter
     - components:ui-widgets
+  components:feature-tab-settings:
+    description: Component for persisting tab-related user settings.
+    path: components/feature/tab-settings
+    publish: true
+    upstream_dependencies:
+    - components:concept-base
+    - components:concept-fetch
+    - components:support-base
+    - components:tooling-lint
   components:feature-tabdata-coordinator:
     description: Component gathering tab data, such as tabs and tab groups, from its
       various sources into a single consumable location.
@@ -1763,6 +1853,7 @@ projects:
     upstream_dependencies:
     - components:concept-base
     - components:concept-fetch
+    - components:feature-tab-settings
     - components:feature-tabgroups-storage
     - components:support-base
     - components:support-utils
@@ -1849,6 +1940,7 @@ projects:
     - components:browser-storage-sync
     - components:concept-base
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -1994,6 +2086,14 @@ projects:
     - components:support-test-fakes
     - components:support-utils
     - components:tooling-lint
+  components:lib-audio-cache-disk:
+    description: An implementation of concept-audio-cache that keeps audio in the
+      app cache directory.
+    path: components/lib/audio-cache-disk
+    publish: false
+    upstream_dependencies:
+    - components:concept-audio-cache
+    - components:tooling-lint
   components:lib-auth:
     description: A component for various kinds of authentication mechanisms.
     path: components/lib/auth
@@ -2048,7 +2148,6 @@ projects:
     - components:support-test
     - components:support-utils
     - components:tooling-lint
-    - components:ui-icons
   components:lib-crash-sentry:
     description: A crash reporter for Sentry.io that that uses lib-crash.
     path: components/lib/crash-sentry
@@ -2230,6 +2329,29 @@ projects:
     - components:support-test
     - components:support-utils
     - components:tooling-lint
+  components:lib-tts-engine-android:
+    description: An implementation of concept-tts based on the Android TextToSpeech
+      engine.
+    path: components/lib/tts-engine-android
+    publish: false
+    upstream_dependencies:
+    - components:concept-tts
+    - components:tooling-lint
+  components:lib-tts-media-media3:
+    description: An implementation of concept-tts-media based on the Media3 MediaSession.
+    path: components/lib/tts-media-media3
+    publish: false
+    upstream_dependencies:
+    - components:concept-tts-media
+    - components:tooling-lint
+  components:lib-tts-playback-chunked:
+    description: An implementation of concept-tts-playback that plays synthesized
+      speech as a sequence of audio chunks.
+    path: components/lib/tts-playback-chunked
+    publish: false
+    upstream_dependencies:
+    - components:concept-tts-playback
+    - components:tooling-lint
   components:samples-acorn-components:
     description: A simple application demonstrating the Acorn Design System components
       for Android.
@@ -2271,6 +2393,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-menu
     - components:concept-storage
     - components:concept-storage-bookmarks
@@ -2351,6 +2474,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-menu
     - components:concept-storage
     - components:concept-storage-bookmarks
@@ -2400,8 +2524,6 @@ projects:
     - components:support-ktx
     - components:support-utils
     - components:tooling-lint
-    - components:ui-colors
-    - components:ui-icons
     - components:ui-widgets
   components:samples-dataprotect:
     description: An app demoing how to use the Dataprotect component to load and store
@@ -2425,6 +2547,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -2440,7 +2563,6 @@ projects:
     - components:support-ktx
     - components:support-utils
     - components:tooling-lint
-    - components:ui-colors
     - components:ui-icons
     - components:ui-widgets
   components:samples-firefox-relay:
@@ -2452,6 +2574,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -2496,8 +2619,6 @@ projects:
     - components:support-locale
     - components:support-utils
     - components:tooling-lint
-    - components:ui-colors
-    - components:ui-icons
     - components:ui-widgets
   components:samples-glean-library:
     description: A third-party library used by samples-glean to demonstrate multi-library
@@ -2515,6 +2636,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -2531,8 +2653,6 @@ projects:
     - components:support-ktx
     - components:support-utils
     - components:tooling-lint
-    - components:ui-colors
-    - components:ui-icons
     - components:ui-widgets
   components:samples-sync-logins:
     description: A simple app demoing Firefox Sync (Logins) integration.
@@ -2542,6 +2662,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -2557,8 +2678,6 @@ projects:
     - components:support-ktx
     - components:support-utils
     - components:tooling-lint
-    - components:ui-colors
-    - components:ui-icons
     - components:ui-widgets
   components:samples-toolbar:
     description: An app demoing multiple customized toolbars using the browser-toolbar
@@ -2615,6 +2734,7 @@ projects:
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -2636,6 +2756,7 @@ projects:
     - components:compose-base
     - components:concept-base
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -2688,6 +2809,7 @@ projects:
     - components:browser-storage-sync
     - components:concept-base
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -2754,7 +2876,6 @@ projects:
     - components:support-test
     - components:support-utils
     - components:tooling-lint
-    - components:ui-icons
   components:service-pocket:
     description: A library to communicate with the Pocket API
     path: components/service/pocket
@@ -2786,6 +2907,7 @@ projects:
     upstream_dependencies:
     - components:concept-base
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -2803,6 +2925,7 @@ projects:
     upstream_dependencies:
     - components:concept-base
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-storage
     - components:concept-storage-bookmarks
     - components:concept-sync
@@ -2883,8 +3006,6 @@ projects:
     - components:support-ktx
     - components:support-utils
     - components:tooling-lint
-    - components:ui-colors
-    - components:ui-icons
     - components:ui-widgets
   components:support-locale:
     description: A component to allow apps to change the system defined language by
@@ -3103,5 +3224,3 @@ projects:
     - components:support-test-fakes
     - components:support-utils
     - components:tooling-lint
-    - components:ui-colors
-    - components:ui-icons

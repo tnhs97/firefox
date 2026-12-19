@@ -7,6 +7,7 @@ import contextlib
 import json
 import os
 import tarfile
+from pathlib import Path
 
 import mozunit
 import pytest
@@ -95,9 +96,9 @@ def profiles(monkeypatch):
     def fresh_profile(profile, customization_data):
         calls.append(("fresh_profile", customization_data["name"]))
         os.makedirs(profile)
-        with open(os.path.join(profile, "prefs.js"), "w") as f:
+        with open(Path(profile, "prefs.js"), "w") as f:
             f.write("")
-        os.makedirs(os.path.join(profile, "cache2"))
+        os.makedirs(Path(profile, "cache2"))
         return profile
 
     monkeypatch.setattr(creator, "get_profile", get_profile)
@@ -144,13 +145,13 @@ def _creator(tmp_path, scenario="fake", customization="default", archive=True, *
 
 def test_tmp_dir_uses_moz_upload_dir_when_archive_disabled(tmp_path, monkeypatch):
     profile_creator = _creator(tmp_path, archive=False)
-    assert os.path.isdir(profile_creator.tmp_dir)
+    assert Path(profile_creator.tmp_dir).is_dir()
     os.rmdir(profile_creator.tmp_dir)
 
     monkeypatch.setenv("MOZ_UPLOAD_DIR", str(tmp_path / "upload"))
     profile_creator = _creator(tmp_path, archive=False)
     assert profile_creator.tmp_dir == str(tmp_path / "upload" / "condprof")
-    assert os.path.isdir(profile_creator.tmp_dir)
+    assert Path(profile_creator.tmp_dir).is_dir()
     assert profile_creator._log_filename("adb") == str(
         tmp_path / "upload" / "condprof" / "adb-fake-default.log"
     )
@@ -237,7 +238,7 @@ def test_run_without_archive_writes_logs_to_tmp_dir_only(
     profile_creator = _creator(tmp_path, archive=False)
     asyncio.run(profile_creator.run())
     assert profile_creator.changelog.history() == []
-    assert os.path.exists(os.path.join(profile_creator.tmp_dir, "adb-fake-default.log"))
+    assert Path(profile_creator.tmp_dir, "adb-fake-default.log").exists()
     assert (tmp_path / "profile" / METADATA_NAME).exists()
 
 
@@ -298,7 +299,7 @@ def test_build_profile_reuses_existing_profile(
 ):
     def get_profile(profile, platform, scenario, custom_name):
         os.makedirs(profile)
-        with open(os.path.join(profile, METADATA_NAME), "w") as f:
+        with open(Path(profile, METADATA_NAME), "w") as f:
             f.write(json.dumps({"created": "2026-01-01 00:00:00.000000"}))
 
     monkeypatch.setattr(creator, "get_profile", get_profile)

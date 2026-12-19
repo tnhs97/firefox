@@ -293,7 +293,7 @@ bool LocaleService::IsAppLocaleRTL() {
   }
 
   nsAutoCString locale;
-  GetAppLocaleAsBCP47(locale);
+  GetAppLocale(locale);
   return IsLocaleRTL(locale);
 }
 
@@ -448,23 +448,7 @@ LocaleService::GetLastFallbackLocale(nsACString& aRetVal) {
 }
 
 NS_IMETHODIMP
-LocaleService::GetAppLocalesAsLangTags(nsTArray<nsCString>& aRetVal) {
-  if (mAppLocales.IsEmpty()) {
-    NegotiateAppLocales(mAppLocales);
-  }
-  for (uint32_t i = 0; i < mAppLocales.Length(); i++) {
-    nsAutoCString locale(mAppLocales[i]);
-    if (locale.LowerCaseEqualsASCII("ja-jp-macos")) {
-      aRetVal.AppendElement("ja-JP-mac");
-    } else {
-      aRetVal.AppendElement(locale);
-    }
-  }
-  return NS_OK;
-}
-
-NS_IMETHODIMP
-LocaleService::GetAppLocalesAsBCP47(nsTArray<nsCString>& aRetVal) {
+LocaleService::GetAppLocales(nsTArray<nsCString>& aRetVal) {
   if (mAppLocales.IsEmpty()) {
     NegotiateAppLocales(mAppLocales);
   }
@@ -474,16 +458,7 @@ LocaleService::GetAppLocalesAsBCP47(nsTArray<nsCString>& aRetVal) {
 }
 
 NS_IMETHODIMP
-LocaleService::GetAppLocaleAsLangTag(nsACString& aRetVal) {
-  AutoTArray<nsCString, 32> locales;
-  GetAppLocalesAsLangTags(locales);
-
-  aRetVal = locales[0];
-  return NS_OK;
-}
-
-NS_IMETHODIMP
-LocaleService::GetAppLocaleAsBCP47(nsACString& aRetVal) {
+LocaleService::GetAppLocale(nsACString& aRetVal) {
   if (mAppLocales.IsEmpty()) {
     NegotiateAppLocales(mAppLocales);
   }
@@ -492,20 +467,22 @@ LocaleService::GetAppLocaleAsBCP47(nsACString& aRetVal) {
 }
 
 NS_IMETHODIMP
-LocaleService::GetRegionalPrefsLocales(nsTArray<nsCString>& aRetVal) {
+LocaleService::GetRegionalPrefsLocale(nsACString& aRetVal) {
   bool useOSLocales =
       Preferences::GetBool("intl.regional_prefs.use_os_locales", false);
+  AutoTArray<nsCString, 10> osLocales;
 
   // If the user specified that they want to use OS Regional Preferences
   // locales, try to retrieve them and use.
   if (useOSLocales) {
     if (NS_SUCCEEDED(
-            OSPreferences::GetInstance()->GetRegionalPrefsLocales(aRetVal))) {
+            OSPreferences::GetInstance()->GetRegionalPrefsLocales(osLocales))) {
+      aRetVal = osLocales[0];
       return NS_OK;
     }
 
     // If we fail to retrieve them, return the app locales.
-    GetAppLocalesAsBCP47(aRetVal);
+    GetAppLocale(aRetVal);
     return NS_OK;
   }
 
@@ -516,22 +493,17 @@ LocaleService::GetRegionalPrefsLocales(nsTArray<nsCString>& aRetVal) {
   // This facilitates scenarios such as Firefox in "en-US" and User sets
   // regional prefs to "en-GB".
   nsAutoCString appLocale;
-  AutoTArray<nsCString, 10> regionalPrefsLocales;
-  LocaleService::GetInstance()->GetAppLocaleAsBCP47(appLocale);
+  GetAppLocale(appLocale);
 
-  if (NS_FAILED(OSPreferences::GetInstance()->GetRegionalPrefsLocales(
-          regionalPrefsLocales))) {
-    GetAppLocalesAsBCP47(aRetVal);
+  if (NS_SUCCEEDED(
+          OSPreferences::GetInstance()->GetRegionalPrefsLocales(osLocales)) &&
+      LocaleService::LanguagesMatch(appLocale, osLocales[0])) {
+    aRetVal = osLocales[0];
     return NS_OK;
   }
 
-  if (LocaleService::LanguagesMatch(appLocale, regionalPrefsLocales[0])) {
-    aRetVal = regionalPrefsLocales.Clone();
-    return NS_OK;
-  }
-
-  // Otherwise use the app locales.
-  GetAppLocalesAsBCP47(aRetVal);
+  // Otherwise use the app locale.
+  aRetVal = appLocale;
   return NS_OK;
 }
 
@@ -548,7 +520,22 @@ LocaleService::GetWebExposedLocales(nsTArray<nsCString>& aRetVal) {
     return NS_OK;
   }
 
-  return GetRegionalPrefsLocales(aRetVal);
+  AutoTArray<nsCString, 10> appLocales;
+  GetAppLocales(appLocales);
+
+  nsAutoCString regionalPrefsLocale;
+  GetRegionalPrefsLocale(regionalPrefsLocale);
+
+  if (!regionalPrefsLocale.Equals(appLocales[0])) {
+    aRetVal.AppendElement(regionalPrefsLocale);
+  }
+  for (auto& appLocale : appLocales) {
+    if (!aRetVal.Contains(appLocale)) {
+      nsAutoCString locale(appLocale);
+      aRetVal.AppendElement(locale);
+    }
+  }
+  return NS_OK;
 }
 
 NS_IMETHODIMP
@@ -773,21 +760,47 @@ LocaleService::GetInsertSeparatorBeforeAccesskeys(bool* aRetVal) {
 }
 
 NS_IMETHODIMP
-LocaleService::GetAcceptLanguages(nsACString& aRetVal) {
+LocaleService::GetAcceptLanguages(nsTArray<nsCString>& aRetVal) {
+  nsAutoCString acceptLang;
+
   // if there is a user (or locked) value, use it
   if (Preferences::HasUserValue(ACCEPT_LANGUAGES_PREF) ||
       Preferences::IsLocked(ACCEPT_LANGUAGES_PREF)) {
-    nsresult rv = Preferences::GetCString(ACCEPT_LANGUAGES_PREF, aRetVal);
-    if (NS_SUCCEEDED(rv)) {
-      return NS_OK;
+    Preferences::GetCString(ACCEPT_LANGUAGES_PREF, acceptLang);
+  }
+
+  if (!acceptLang.IsEmpty()) {
+    for (const nsACString& part :
+         nsCCharSeparatedTokenizer(acceptLang, ',').ToRange()) {
+      nsAutoCString locale(part);
+
+      // Trim any quality values, if the pref has been set with a full
+      // Accept-Language header value.
+      int32_t qualityStart = locale.FindChar(';');
+      if (qualityStart > 0) {
+        locale.Truncate(qualityStart);
+        locale.Trim(" \t", false, true);
+      }
+
+      if (LocaleService::CanonicalizeLanguageId(locale)) {
+        aRetVal.AppendElement(locale);
+      }
     }
   }
 
-  // if we need to fetch the default value, do that instead
-  if (mAppLocales.IsEmpty()) {
-    NegotiateAppLocales(mAppLocales);
+  if (aRetVal.IsEmpty()) {
+    // if we need to fetch the default value, do that instead
+    if (mAppLocales.IsEmpty()) {
+      NegotiateAppLocales(mAppLocales);
+    }
+    ffi::locale_service_default_accept_languages(&mAppLocales[0], &acceptLang);
+    for (const nsACString& locale : acceptLang.Split(',')) {
+      aRetVal.AppendElement(locale);
+    }
   }
-  ffi::locale_service_default_accept_languages(&mAppLocales[0], &aRetVal);
+
+  MOZ_ASSERT(!aRetVal.IsEmpty(),
+             "The accept-languages value should never be empty.");
   return NS_OK;
 }
 

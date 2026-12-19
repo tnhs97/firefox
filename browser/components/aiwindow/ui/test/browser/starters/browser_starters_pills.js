@@ -9,14 +9,11 @@ const PROMPTS_PAGE =
   getRootDirectory(gTestPath) + "test_smartwindow_prompts_page.html";
 
 describe("smartwindow-prompts", () => {
+  const tabs = useTabs();
   let tab;
 
   beforeEach(async () => {
-    tab = await BrowserTestUtils.openNewForegroundTab(gBrowser, PROMPTS_PAGE);
-  });
-
-  afterEach(() => {
-    BrowserTestUtils.removeTab(tab);
+    tab = await tabs.open(PROMPTS_PAGE);
   });
 
   // Clicks both pills in one render purely to check each event's shape.
@@ -200,15 +197,7 @@ describe("smartwindow-prompts", () => {
     // Reduced motion turns off scroll-behavior: smooth, so each click settles
     // immediately instead of racing an in-flight animation.
     describe("with reduced motion", () => {
-      beforeEach(async () => {
-        await SpecialPowers.pushPrefEnv({
-          set: [["ui.prefersReducedMotion", 1]],
-        });
-      });
-
-      afterEach(async () => {
-        await SpecialPowers.popPrefEnv();
-      });
+      usePrefs([["ui.prefersReducedMotion", 1]]);
 
       it("reveal the start arrow once the end arrow scrolls forward", async () => {
         const el = await createPromptsElement(tab, buildManyPrompts());
@@ -224,6 +213,44 @@ describe("smartwindow-prompts", () => {
           el.shadowRoot.querySelector(".sw-prompts-scroll-start"),
           "Start arrow should render once scrolled forward"
         );
+      });
+
+      it("return to the start when a prompt is added at the front", async () => {
+        const prompts = buildManyPrompts();
+        const el = await createPromptsElement(tab, prompts);
+        await forceOverflowByShrinking(el);
+        el.shadowRoot.querySelector(".sw-prompts-scroll-end").click();
+        await TestUtils.waitForCondition(
+          () => el.canScrollStart,
+          "Wait for the scroll to advance past the first pill"
+        );
+
+        el.prompts = [{ text: "A new first prompt", type: "chat" }, ...prompts];
+        await el.updateComplete;
+
+        await TestUtils.waitForCondition(
+          () => !el.canScrollStart,
+          "The row scrolls back to the start"
+        );
+      });
+
+      it("keep their place when a later prompt is removed", async () => {
+        const prompts = buildManyPrompts();
+        const el = await createPromptsElement(tab, prompts);
+        await forceOverflowByShrinking(el);
+        el.shadowRoot.querySelector(".sw-prompts-scroll-end").click();
+        await TestUtils.waitForCondition(
+          () => el.canScrollStart,
+          "Wait for the scroll to advance past the first pill"
+        );
+        const container = el.shadowRoot.querySelector(".sw-prompts-container");
+        const scrolledTo = container.scrollLeft;
+
+        el.prompts = prompts.slice(0, -1);
+        await el.updateComplete;
+        await TestUtils.waitForTick();
+
+        is(container.scrollLeft, scrolledTo, "The row keeps its scroll");
       });
 
       it("stop at the last pill without wrapping", async () => {

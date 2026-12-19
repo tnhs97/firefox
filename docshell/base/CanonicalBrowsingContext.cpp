@@ -567,20 +567,21 @@ void CanonicalBrowsingContext::SwapHistoryEntries(
 void CanonicalBrowsingContext::AddLoadingSessionHistoryEntry(
     uint64_t aLoadId, SessionHistoryEntry* aEntry) {
   (void)SetHistoryID(aEntry->DocshellID());
-  mLoadingEntries.AppendElement(LoadingSessionHistoryEntry{aLoadId, aEntry});
+  mLoadingEntries.AppendElement(
+      LoadingSessionHistoryEntry{aLoadId, aEntry, aEntry == mActiveEntry});
 }
 
-void CanonicalBrowsingContext::AdoptChildSHEntry(
-    Maybe<LoadingSessionHistoryInfo>& aLoadingInfo) {
+already_AddRefed<SessionHistoryEntry> CanonicalBrowsingContext::GetChildSHEntry(
+    SessionHistoryEntry** aParentEntry) {
   nsISHistory* shistory = GetSessionHistory();
   if (!shistory || !GetParent()) {
-    return;
+    return nullptr;
   }
 
-  SessionHistoryEntry* parentSHE =
+  RefPtr<SessionHistoryEntry> parentSHE =
       GetParent()->Canonical()->GetActiveSessionHistoryEntry();
   if (!parentSHE) {
-    return;
+    return nullptr;
   }
 
   int32_t index = -1;
@@ -593,18 +594,17 @@ void CanonicalBrowsingContext::AdoptChildSHEntry(
 
   RefPtr<SessionHistoryEntry> entry;
   parentSHE->GetChildAt(index, getter_AddRefs(entry));
-  if (!entry) {
-    return;
-  }
+  parentSHE.forget(aParentEntry);
+  return entry.forget();
+}
 
-  // Adopt the entry's docshell ID so later navigations can still
-  // match this BC back to it.
-  (void)SetHistoryID(entry->DocshellID());
-
-  uint32_t loadType = parentSHE->Info().LoadType();
+// Whether the in-progress history load or reload of aParentEntry
+// may restore its frames from session history.
+static bool MayRestoreSubframes(SessionHistoryEntry* aParentEntry) {
+  uint32_t loadType = aParentEntry->Info().LoadType();
 
   bool dynamicallyAddedChild = false;
-  parentSHE->HasDynamicallyAddedChild(&dynamicallyAddedChild);
+  aParentEntry->HasDynamicallyAddedChild(&dynamicallyAddedChild);
 
   // XXX For history traversal, RemoveDynEntries will have cleared dynamic
   // entries and dynamicallyAddedChild will be false once we get here.
@@ -618,21 +618,71 @@ void CanonicalBrowsingContext::AdoptChildSHEntry(
   // Never restore subframes for shift-reload or refresh.
   // Also don't reload the child frame from history if the parent frame has
   // expired from cache.
+  return !IsForceReloadType(loadType) && loadType != LOAD_REFRESH &&
+         !dynamicallyAddedChild &&
+         (loadType != LOAD_RELOAD_NORMAL ||
+          (!aParentEntry->SharedInfo()->mExpired &&
+           StaticPrefs::docshell_shistory_restoreSubframesOnReload()));
+}
+
+void CanonicalBrowsingContext::InitHasPlannedNavigationForWebDriver(
+    nsIURI* aCreationURI) {
+  nsCOMPtr<nsIURI> uri = aCreationURI;
+  bool checkForRecursion = true;
+
+  // A parser-created frame whose parent is being loaded from session history
+  // loads its own entry rather than its original src, see
+  // nsDocShell::MaybeHandleSubframeHistory.
+  if (GetParent() && !CreatedDynamically()) {
+    RefPtr<SessionHistoryEntry> parentSHE;
+    RefPtr<SessionHistoryEntry> entry =
+        GetChildSHEntry(getter_AddRefs(parentSHE));
+    if (entry &&
+        (parentSHE->Info().LoadType() &
+         (nsIDocShell::LOAD_CMD_HISTORY | nsIDocShell::LOAD_CMD_RELOAD)) &&
+        MayRestoreSubframes(parentSHE)) {
+      uri = entry->Info().GetURI();
+      checkForRecursion = false;
+    }
+  }
+
+  // WebDriver BiDi doesn't count loading about:blank into a new context as a
+  // navigation.
+  if (!uri || NS_IsAboutBlankAllowQueryAndFragment(uri)) {
+    return;
+  }
+
+  mHasPlannedNavigationForWebDriver =
+      !checkForRecursion || !net::DocumentLoadListener::IsRecursiveFrameLoad(
+                                uri, GetParentWindowContext());
+}
+
+void CanonicalBrowsingContext::AdoptChildSHEntry(
+    Maybe<LoadingSessionHistoryInfo>& aLoadingInfo) {
+  RefPtr<SessionHistoryEntry> parentSHE;
+  RefPtr<SessionHistoryEntry> entry =
+      GetChildSHEntry(getter_AddRefs(parentSHE));
+  if (!entry) {
+    return;
+  }
+
+  // Adopt the entry's docshell ID so later navigations can still
+  // match this BC back to it.
+  (void)SetHistoryID(entry->DocshellID());
+
+  uint32_t loadType = parentSHE->Info().LoadType();
+
   MOZ_ASSERT(!IsForceReloadType(loadType),
              "Should've purged entry in PrepareReloadEntry");
-  if (IsForceReloadType(loadType) || loadType == LOAD_REFRESH ||
-      dynamicallyAddedChild ||
-      (loadType == LOAD_RELOAD_NORMAL &&
-       (parentSHE->SharedInfo()->mExpired ||
-        !StaticPrefs::docshell_shistory_restoreSubframesOnReload()))) {
+  if (!MayRestoreSubframes(parentSHE)) {
     parentSHE->RemoveChild(entry);
     return;
   }
 
   entry->SetLoadType(loadType);
   aLoadingInfo.emplace(entry);
-  mLoadingEntries.AppendElement(
-      LoadingSessionHistoryEntry{aLoadingInfo.value().mLoadId, entry.get()});
+  mLoadingEntries.AppendElement(LoadingSessionHistoryEntry{
+      aLoadingInfo.value().mLoadId, entry.get(), entry == mActiveEntry});
 }
 
 UniquePtr<LoadingSessionHistoryInfo>
@@ -692,8 +742,8 @@ CanonicalBrowsingContext::CreateLoadingSessionHistoryEntryForLoad(
         std::make_unique<LoadingSessionHistoryInfo>(*existingLoadingInfo);
   } else {
     loadingInfo = std::make_unique<LoadingSessionHistoryInfo>(entry);
-    mLoadingEntries.AppendElement(
-        LoadingSessionHistoryEntry{loadingInfo->mLoadId, entry});
+    mLoadingEntries.AppendElement(LoadingSessionHistoryEntry{
+        loadingInfo->mLoadId, entry, entry == mActiveEntry});
   }
 
   // When adding a new entry we need to make sure that the navigation object
@@ -795,7 +845,7 @@ CanonicalBrowsingContext::ReplaceLoadingSessionHistoryEntryForLoad(
   for (size_t i = 0; i < mLoadingEntries.Length(); ++i) {
     if (mLoadingEntries[i].mLoadId == aInfo->mLoadId) {
       RefPtr<SessionHistoryEntry> loadingEntry = mLoadingEntries[i].mEntry;
-      loadingEntry->SetInfo(&newInfo);
+      loadingEntry->ReplaceInfo(&newInfo);
 
       if (!IsTop()) {
         loadingEntry->SetIsSubFrame(aInfo->mInfo.IsSubFrame());
@@ -845,10 +895,10 @@ CanonicalBrowsingContext::RetargetLoadingSessionHistoryEntry(
   MOZ_ASSERT(aChannel);
   MOZ_ASSERT(!mActiveEntry);
 
-  RefPtr<SessionHistoryEntry> sourceEntry;
+  Maybe<LoadingSessionHistoryEntry> sourceEntry;
   for (size_t i = 0; i < aSource->mLoadingEntries.Length(); ++i) {
     if (aSource->mLoadingEntries[i].mLoadId == aInfo.mLoadId) {
-      sourceEntry = std::move(aSource->mLoadingEntries[i].mEntry);
+      sourceEntry.emplace(std::move(aSource->mLoadingEntries[i]));
       aSource->mLoadingEntries.RemoveElementAt(i);
       break;
     }
@@ -861,7 +911,7 @@ CanonicalBrowsingContext::RetargetLoadingSessionHistoryEntry(
 
   // A refresh can reuse the active entry of aSource, whose data belongs to the
   // document left behind: only carry over what was given to this load.
-  if (sourceEntry && sourceEntry != aSource->mActiveEntry) {
+  if (sourceEntry && !sourceEntry->mWasActiveEntry) {
     nsCOMPtr<nsIInputStream> postData = aInfo.mInfo.GetPostData();
     newInfo.SetPostData(postData);
     newInfo.SetNavigationAPIState(aInfo.mInfo.GetNavigationAPIState());
@@ -1395,7 +1445,10 @@ void CanonicalBrowsingContext::SessionHistoryCommit(
           MOZ_LOG_FMT(gSHLog, LogLevel::Verbose,
                       "IsTop: Refresh without adding entry");
           addEntry = false;
-          mActiveEntry->ReplaceWith(*newActiveEntry);
+          shistory->ForEachReplicatedEntryOf(
+              mActiveEntry, [&](SessionHistoryEntry* aCopy) {
+                aCopy->ReplaceWith(*newActiveEntry);
+              });
         } else if (!loadFromSessionHistory && mActiveEntry) {
           MOZ_LOG_FMT(gSHLog, LogLevel::Verbose, "IsTop: Adding new entry");
           mActiveEntry = newActiveEntry;
@@ -1447,9 +1500,10 @@ void CanonicalBrowsingContext::SessionHistoryCommit(
                 (LOAD_TYPE_HAS_FLAGS(aLoadType,
                                      nsIWebNavigation::LOAD_FLAGS_IS_REFRESH) &&
                  !ShouldAddEntryForRefresh(newActiveEntry))) {
-              // FIXME We need to make sure that when we create the info we
-              //       make a copy of the shared state.
-              mActiveEntry->ReplaceWith(*newActiveEntry);
+              shistory->ForEachReplicatedEntryOf(
+                  mActiveEntry, [&](SessionHistoryEntry* aCopy) {
+                    aCopy->ReplaceWith(*newActiveEntry);
+                  });
               MOZ_LOG_FMT(gSHLog, LogLevel::Verbose,
                           "NotTop: replace current active entry");
             } else {
@@ -1502,8 +1556,8 @@ already_AddRefed<nsDocShellLoadState> CanonicalBrowsingContext::CreateLoadInfo(
   info.FillLoadInfo(*loadState);
   auto loadingInfo = std::make_unique<LoadingSessionHistoryInfo>(aEntry);
   loadingInfo->mTriggeringNavigationType = Some(aNavigationType);
-  mLoadingEntries.AppendElement(
-      LoadingSessionHistoryEntry{loadingInfo->mLoadId, aEntry});
+  mLoadingEntries.AppendElement(LoadingSessionHistoryEntry{
+      loadingInfo->mLoadId, aEntry, aEntry == mActiveEntry});
   loadState->SetLoadingSessionHistoryInfo(std::move(loadingInfo));
 
   return loadState.forget();
@@ -1625,7 +1679,7 @@ bool CanonicalBrowsingContext::CreateSharedState(
 }
 
 bool CanonicalBrowsingContext::ValidateSessionHistoryInfo(
-    SessionHistoryInfo* aInfo) const {
+    SessionHistoryInfo* aInfo) {
   WindowGlobalParent* wgp = GetCurrentWindowGlobal();
   if (!wgp || !wgp->DocumentPrincipal()) {
     return false;
@@ -1638,6 +1692,14 @@ bool CanonicalBrowsingContext::ValidateSessionHistoryInfo(
       SHEntrySharedParentState::Lookup(aInfo->SharedId());
   if (!sharedState || sharedState->InnerWindowId() != wgp->InnerWindowId()) {
     return false;
+  }
+  // If aInfo is bound to a session history, it must be ours.
+  if (sharedState->mSHistory) {
+    const nsCOMPtr<nsISHistory> boundHistory =
+        do_QueryReferent(sharedState->mSHistory);
+    if (boundHistory != GetSessionHistory()) {
+      return false;
+    }
   }
 
   // Content may only store a URI its own process could have loaded, e.g. no

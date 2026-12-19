@@ -20,7 +20,6 @@ use selectors::parser::PseudoElement as PseudoElementTrait;
 use selectors::{Element, OpaqueElement};
 use servo_arc::{Arc, ArcBorrow};
 use smallvec::SmallVec;
-use std::cell::UnsafeCell;
 use std::collections::{BTreeSet, HashSet};
 use std::fmt::Write;
 use std::iter;
@@ -57,7 +56,8 @@ use style::gecko::selector_parser::{NonTSPseudoClass, PseudoElement};
 use style::gecko::snapshot_helpers::classes_changed;
 use style::gecko::traversal::RecalcStyleOnly;
 use style::gecko::wrapper::{
-    GeckoElement, GeckoNode, slow_selector_flags_from_node_selector_flags,
+    GeckoElement, GeckoNode, defer_element_data_drop, drop_deferred_style_data, is_main_thread,
+    release_computed_style_with_deferred_drop, slow_selector_flags_from_node_selector_flags,
 };
 use style::gecko_bindings::bindings::{
     self, AnchorPosOffsetResolutionParams, AnchorPosResolutionParams, CallerType,
@@ -84,7 +84,9 @@ use style::invalidation::element::relative_selector::{
     DomMutationOperation, RelativeSelectorDependencyCollector, RelativeSelectorInvalidator,
 };
 use style::invalidation::element::restyle_hints::RestyleHint;
-use style::invalidation::element::state_and_attributes::propagate_dirty_bit_up_to;
+use style::invalidation::element::state_and_attributes::{
+    invalidated_sibling_subtree, propagate_dirty_bit_up_to,
+};
 use style::invalidation::stylesheets::RuleChangeKind;
 use style::logical_geometry::{LogicalAxis, PhysicalAxis, PhysicalSide, WritingMode};
 use style::media_queries::MediaList;
@@ -153,7 +155,7 @@ use style::values::computed::position::{AnchorFunction, PositionArea};
 use style::values::computed::{self, ContentVisibility, Context, ToComputedValue};
 use style::values::distance::{ComputeSquaredDistance, SquaredDistance};
 use style::values::generics::Optional;
-use style::values::generics::color::ColorMixFlags;
+use style::values::generics::color::ColorMixKind;
 use style::values::generics::easing::BeforeFlag;
 use style::values::generics::font::{FeatureTagValue, VariationValue};
 use style::values::generics::length::GenericAnchorSizeFunction;
@@ -232,7 +234,7 @@ pub unsafe extern "C" fn Servo_Initialize(
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn Servo_Shutdown() {
-    drop_deferred_data();
+    drop_deferred_style_data();
     unsafe {
         DUMMY_URL_DATA = ptr::null_mut();
         DUMMY_CHROME_URL_DATA = ptr::null_mut();
@@ -251,11 +253,6 @@ unsafe fn dummy_chrome_url_data() -> &'static UrlExtraData {
     unsafe {
         UrlExtraData::from_ptr_ref(std::ptr::addr_of!(DUMMY_CHROME_URL_DATA).as_ref().unwrap())
     }
-}
-
-#[allow(dead_code)]
-fn is_main_thread() -> bool {
-    unsafe { bindings::Gecko_IsMainThread() }
 }
 
 #[allow(dead_code)]
@@ -1460,65 +1457,25 @@ pub extern "C" fn Servo_Property_IsDiscreteAnimatable(property: NonCustomCSSProp
     }
 }
 
-static mut DEFERRED_ELEMENT_DATA: UnsafeCell<Vec<Box<data::ElementDataWrapper>>> =
-    UnsafeCell::new(Vec::new());
-
-/// Upper bound on the amount of element data waiting to be dropped. Past it,
-/// element data is dropped synchronously.
-const MAX_DEFERRED_ELEMENT_DATA: usize = 20000;
-
-#[inline]
-fn schedule_deferred_data_drop() -> bool {
-    unsafe {
-        bindings::Gecko_ScheduleIdle(Some(drop_deferred_data), 1000 /* ms */)
-    }
-}
-
-/// Clears the element's style data, potentially deferred until drop_deferred_data() runs.
+/// Clears the element's style data, potentially deferring its destruction
+/// until drop_deferred_style_data() runs.
 #[unsafe(no_mangle)]
 pub extern "C" fn Servo_Element_ClearData(element: &RawGeckoElement) {
     debug_assert!(is_main_thread());
-    let Some(data) = (unsafe { GeckoElement(element).take_data() }) else {
-        return;
-    };
-
-    // As narrow of a static borrow as a it can get.
-    // Ideally we'd use something like [1] but that's not stable yet.
-    //
-    // [1]: https://doc.rust-lang.org/edition-guide/rust-2024/static-mut-references.html#unsafecell-with-sync
-    #[allow(static_mut_refs)]
-    {
-        let deferred = unsafe { DEFERRED_ELEMENT_DATA.get_mut() };
-        if deferred.is_empty() && !schedule_deferred_data_drop() {
-            return;
-        }
-        if deferred.len() < MAX_DEFERRED_ELEMENT_DATA {
-            deferred.push(data);
-            return;
-        }
-    }
-
-    drop_deferred_data();
+    unsafe { defer_element_data_drop(GeckoElement(element).take_data()) };
 }
 
-/// Drops the element data detached by Servo_Element_ClearData.
-extern "C" fn drop_deferred_data() {
+/// Releases a strong reference to the style.
+///
+/// # Safety
+///
+/// Must be called on the main thread. `style` must be a valid pointer and
+/// Arc-allocated. It's a raw pointer rather than a reference since the style
+/// may be freed during the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn Servo_ComputedStyle_ReleaseWithDeferredDrop(style: *const ComputedValues) {
     debug_assert!(is_main_thread());
-    // Similarly, as narrow of a borrow as it can get.
-    #[allow(static_mut_refs)]
-    let old = unsafe { std::mem::take(DEFERRED_ELEMENT_DATA.get_mut()) };
-
-    let mut roots_to_gc = HashSet::new();
-    for data in old {
-        let root = data.borrow().styles.primary().rules().root();
-        roots_to_gc.insert(root);
-        drop(data);
-    }
-    for root in roots_to_gc {
-        unsafe {
-            root.maybe_gc();
-        }
-    }
+    unsafe { release_computed_style_with_deferred_drop(Arc::from_raw(style)) };
 }
 
 #[unsafe(no_mangle)]
@@ -2971,13 +2928,8 @@ where
         None => matches_selector(selector, 0, None, element, ctx).then(|| on_match(None)),
         Some(s) => {
             let id = ScopeConditionId::new((s.conditions.len() - 1) as u16);
-            let candidates = scope_root_candidates(
-                &s.conditions,
-                id,
-                &element,
-                &s.subject_map,
-                ctx,
-            );
+            let candidates =
+                scope_root_candidates(&s.conditions, id, &element, &s.subject_map, ctx);
             let scope_root = candidates.candidates.iter().find_map(|candidate| {
                 ctx.nest_for_scope(Some(candidate.root), |ctx| {
                     matches_selector(selector, 0, None, element, ctx).then(|| candidate)
@@ -3208,13 +3160,8 @@ pub unsafe extern "C" fn Servo_SelectorList_QueryAllWithScope(
             None => matches_selector_list(&selectors, element, &mut ctx),
             Some(s) => {
                 let id = ScopeConditionId::new((s.conditions.len() - 1) as u16);
-                let candidates = scope_root_candidates(
-                    &s.conditions,
-                    id,
-                    &element,
-                    &s.subject_map,
-                    &mut ctx,
-                );
+                let candidates =
+                    scope_root_candidates(&s.conditions, id, &element, &s.subject_map, &mut ctx);
                 candidates.candidates.iter().any(|candidate| {
                     ctx.nest_for_scope(Some(candidate.root), |ctx| {
                         matches_selector_list(&selectors, element, ctx)
@@ -8359,6 +8306,7 @@ fn restyle_for_nth_of(element: GeckoElement, flags: ElementSelectorFlags) {
             if let Some(mut data) = sib.mutate_data() {
                 data.hint.insert(RestyleHint::restyle_subtree());
             }
+            invalidated_sibling_subtree(sib, element, false);
             sibling = get_sibling(sib);
         }
     }
@@ -8797,7 +8745,7 @@ pub extern "C" fn Servo_StyleSet_MaybeInvalidateRelativeSelectorForInsertion(
     let quirks_mode: QuirksMode = data.stylist.quirks_mode();
 
     let inherited = inherit_relative_selector_search_direction(
-        element.parent_element(),
+        element.as_node().parent_element_or_host(),
         element.prev_sibling_element(),
     );
     // Technically, we're not handling breakouts, where the anchor is a (later-sibling) descendant.
@@ -8880,7 +8828,7 @@ pub extern "C" fn Servo_StyleSet_MaybeInvalidateRelativeSelectorForAppend(
 ) {
     let first_node = GeckoNode(first_node);
     let inherited = inherit_relative_selector_search_direction(
-        first_node.parent_element(),
+        first_node.parent_element_or_host(),
         first_node.prev_sibling_element(),
     );
     // See comment in `Servo_StyleSet_MaybeInvalidateRelativeSelectorForInsertion`.
@@ -8934,8 +8882,10 @@ pub extern "C" fn Servo_StyleSet_MaybeInvalidateRelativeSelectorForRemoval(
     let node = element.as_node();
     let (prev_sibling, next_sibling) = (node.prev_sibling_element(), node.next_sibling_element());
 
-    let inherited =
-        inherit_relative_selector_search_direction(element.parent_element(), prev_sibling);
+    let inherited = inherit_relative_selector_search_direction(
+        element.as_node().parent_element_or_host(),
+        prev_sibling,
+    );
     if inherited.is_empty() {
         return;
     }
@@ -9230,10 +9180,7 @@ pub unsafe extern "C" fn Servo_GetCustomPropertyValue(
 
 #[unsafe(no_mangle)]
 pub extern "C" fn Servo_GetCustomPropertiesCount(computed_values: &ComputedValues) -> u32 {
-    // Just expose the custom property items from custom_properties.inherited
-    // and custom_properties.non_inherited.
-    let properties = computed_values.custom_properties();
-    properties.inherited.len() as u32 + properties.non_inherited.len() as u32
+    computed_values.custom_properties().len() as u32
 }
 
 #[unsafe(no_mangle)]
@@ -10533,11 +10480,11 @@ pub extern "C" fn Servo_InterpolateColor(
 
     mix::mix_many(
         interpolation,
-        [
+        &[
             mix::ColorMixItem::new(*start_color, 1.0 - progress),
             mix::ColorMixItem::new(*end_color, progress),
         ],
-        ColorMixFlags::empty(),
+        ColorMixKind::Weighted,
     )
 }
 

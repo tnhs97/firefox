@@ -28,6 +28,8 @@ const lazy = XPCOMUtils.declareLazy({
   renderPrompt: "moz-src:///browser/components/aiwindow/models/Utils.sys.mjs",
   sanitizeUntrustedContent:
     "moz-src:///browser/components/aiwindow/models/ChatUtils.sys.mjs",
+  SmartWindowAvailability:
+    "moz-src:///browser/components/aiwindow/ui/modules/SmartWindowAvailability.sys.mjs",
   mlUtils: { service: "@mozilla.org/ml-utils;1", iid: Ci.nsIMLUtils },
   console: () =>
     console.createInstance({
@@ -50,14 +52,6 @@ const lazy = XPCOMUtils.declareLazy({
   minCohesion: {
     pref: "browser.smartwindow.autoTabGrouping.minCohesion",
     transform: value => parseFloat(value),
-  },
-  supportedLocales: {
-    pref: "browser.smartwindow.autoTabGrouping.supportedLocales",
-    transform: value =>
-      value
-        .split(",")
-        .map(locale => locale.trim().toLowerCase())
-        .filter(Boolean),
   },
   // Clustering cutoff, in thousandths (650 => 0.65). Nimbus can change these after
   // the manager is built, so they are re-applied whenever they change.
@@ -130,30 +124,13 @@ export const AutoTabGroupingSuggestions = {
   get isAvailable() {
     return (
       Services.prefs.getBoolPref("browser.ml.enable", false) &&
-      Services.prefs.getBoolPref(
-        "browser.smartwindow.autoTabGrouping.enabled",
-        false
-      ) &&
-      this.isLocaleSupported &&
+      lazy.SmartWindowAvailability.isAvailable("autoTabGrouping") &&
       this.hasEnoughMemory
     );
   },
 
-  /**
-   * Whether the app locale is in supportedLocales, matched by language, so "fr"
-   * allows both fr and fr-CA.
-   *
-   * @returns {boolean}
-   */
-  get isLocaleSupported() {
-    const locale = Services.locale.appLocaleAsBCP47.toLowerCase();
-    return lazy.supportedLocales.some(
-      supported => locale === supported || locale.startsWith(`${supported}-`)
-    );
-  },
-
   get isEnglishLocale() {
-    return Services.locale.appLocaleAsBCP47.startsWith("en");
+    return Services.locale.appLocale.startsWith("en");
   },
 
   /**
@@ -326,6 +303,31 @@ export const AutoTabGroupingSuggestions = {
   },
 
   /**
+   * Names a new group the way the suggestions are named, apart from the
+   * window's other groups.
+   *
+   * @param {MozTabbrowserTabGroup} group
+   * @returns {Promise<string>} The name, or "" when the model gives none.
+   */
+  async nameGroup(group) {
+    const win = group.documentGlobal;
+    // Grouped tabs aren't candidates, so these are the window's others.
+    const label = await this._labelForGroup(
+      group.tabs,
+      this.getCandidateTabs(win)
+    );
+    if (!label?.trim()) {
+      return "";
+    }
+    const taken = new Set(
+      win.gBrowser.tabGroups
+        .filter(other => other != group)
+        .map(other => normalizeLabel(other.label))
+    );
+    return this.uniqueLabel(label.trim(), taken);
+  },
+
+  /**
    * Predicted label for a group, cached by its source tabs' URLs.
    *
    * @param {MozTabbrowserTab[]} tabs
@@ -394,7 +396,7 @@ export const AutoTabGroupingSuggestions = {
       ]);
     conversation.setSystemMessage(
       lazy.renderPrompt(systemPrompt, {
-        locale: Services.locale.appLocaleAsBCP47,
+        locale: Services.locale.appLocale,
       })
     );
     conversation.addUserMessage(lazy.renderPrompt(userTemplate, { titles }));

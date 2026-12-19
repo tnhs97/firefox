@@ -20,7 +20,7 @@ describe("settings ai features", () => {
       set: [["browser.preferences.aiControls", true]],
     });
     let aiControlsLoaded = TestUtils.topicObserved("ai-pane-loaded");
-    await openPreferencesViaOpenPreferencesAPI("general", { leaveOpen: true });
+    await openPreferencesViaOpenPreferencesAPI("sync", { leaveOpen: true });
     await aiControlsLoaded;
     doc = gBrowser.selectedBrowser.contentDocument;
     win = doc.documentGlobal;
@@ -146,7 +146,7 @@ describe("settings ai features", () => {
       });
 
       // Tab Group Suggestions is only available in en-* locales
-      if (!Services.locale.appLocaleAsBCP47.startsWith("en")) {
+      if (!Services.locale.appLocale.startsWith("en")) {
         Assert.ok(true, "Skipping: locale is not en-*");
         return;
       }
@@ -279,7 +279,6 @@ describe("settings ai features", () => {
           ["browser.ai.control.default", "blocked"],
           ["browser.ai.control.linkPreviewKeyPoints", "default"],
           ["browser.ml.linkPreview.enabled", true],
-          ["extensions.ml.enabled", false],
         ],
       });
 

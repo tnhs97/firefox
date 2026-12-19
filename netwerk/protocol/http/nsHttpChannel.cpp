@@ -19,7 +19,6 @@
 #include "LoadContextInfo.h"
 #include "NetworkMarker.h"
 #include "ThirdPartyUtil.h"
-#include "mozilla/AntiTrackingRedirectHeuristic.h"
 #include "mozilla/AntiTrackingUtils.h"
 #include "mozilla/Attributes.h"
 #include "mozilla/BasePrincipal.h"
@@ -3757,6 +3756,25 @@ nsresult nsHttpChannel::ContinueProcessNormal(nsresult rv) {
     if (StaticPrefs::network_http_dictionaries_enable() && IsHTTPS() &&
         IsReadableForDictionaries(true)) {
       (void)mResponseHead->GetHeader(nsHttp::Use_As_Dictionary, dictionary);
+      // Middleboxes that intercept TLS with a non-built-in root may strip
+      // dcb/dcz from Accept-Encoding or mangle dictionary-compressed bodies.
+      // Since we only offer dictionaries we've stored, not storing them here
+      // keeps dictionary compression off for these connections.
+      if (!dictionary.IsEmpty() &&
+          StaticPrefs::network_http_dictionaries_require_built_in_root() &&
+          !nsMixedContentBlocker::IsPotentiallyTrustworthyLoopbackURL(mURI)) {
+        bool builtInRoot = false;
+        if (!mSecurityInfo ||
+            NS_FAILED(mSecurityInfo->GetIsBuiltCertChainRootBuiltInRoot(
+                &builtInRoot)) ||
+            !builtInRoot) {
+          LOG_DICTIONARIES(
+              ("Not storing dictionary for %s: cert chain root is not "
+               "built-in [this=%p]",
+               mSpec.get(), this));
+          dictionary.Truncate();
+        }
+      }
       if (!dictionary.IsEmpty()) {
         if (!ParseDictionary(mCacheEntry, mResponseHead.get(), true)) {
           LOG_DICTIONARIES(("Failed to parse use-as-dictionary"));
@@ -4460,7 +4478,8 @@ bool nsHttpChannel::ResponseWouldVary(nsICacheEntry* entry) {
     LOG(
         ("nsHttpChannel::ResponseWouldVary [channel=%p] "
          "stored value = \"%s\"\n",
-         this, lastVal.get()));
+         this,
+         PromiseFlatCString(SanitizeHeaderValueForLog(token, lastVal)).get()));
 
     // Look for value of "Cookie" in the request headers
     nsHttpAtom atom = nsHttp::ResolveAtom(token);
@@ -5876,6 +5895,47 @@ nsresult nsHttpChannel::UpdateExpirationTime() {
   return NS_OK;
 }
 
+bool nsHttpChannel::AltDataProducerMatches(nsICacheEntry* aCacheEntry) {
+  nsCString altDataRemoteType;
+  (void)aCacheEntry->GetMetaDataElement("alt-data-from-child",
+                                        getter_Copies(altDataRemoteType));
+  bool altDataFromChild = !altDataRemoteType.IsEmpty();
+  if (altDataFromChild != LoadAltDataForChild()) {
+    return false;
+  }
+  if (!altDataFromChild) {
+    nsAutoCString altDataFromParent;
+    (void)aCacheEntry->GetMetaDataElement("alt-data-from-parent",
+                                          getter_Copies(altDataFromParent));
+    return !altDataFromParent.IsEmpty();
+  }
+
+  // Alt-data written by a content process (bytecode cache) may only be
+  // consumed by a load from the same remote type, with a principal matching
+  // the one that produced it.  The triggering remote type of a load from a
+  // content process is that of the process which sent it.
+  nsAutoCString storedOrigin;
+  aCacheEntry->GetMetaDataElement("alt-data-principal",
+                                  getter_Copies(storedOrigin));
+  nsAutoCString currentOrigin;
+  GetAltDataBindingOrigin(currentOrigin);
+  dom::RemoteType currentRemoteType;
+  MOZ_ALWAYS_SUCCEEDS(mLoadInfo->GetTriggeringRemoteType(currentRemoteType));
+  nsCString currentRemoteTypeString = currentRemoteType.Stringify();
+  if (storedOrigin.IsEmpty() || currentOrigin.IsEmpty() ||
+      !storedOrigin.Equals(currentOrigin) ||
+      !altDataRemoteType.Equals(currentRemoteTypeString)) {
+    LOG(
+        ("Rejecting child-written alt-data due to principal or remote type "
+         "mismatch [channel=%p, stored='%s' from '%s', current='%s' from "
+         "'%s']",
+         this, storedOrigin.get(), altDataRemoteType.get(), currentOrigin.get(),
+         currentRemoteTypeString.get()));
+    return false;
+  }
+  return true;
+}
+
 nsresult nsHttpChannel::OpenCacheInputStream(nsICacheEntry* cacheEntry,
                                              bool startBuffering) {
   nsresult rv;
@@ -5928,51 +5988,16 @@ nsresult nsHttpChannel::OpenCacheInputStream(nsICacheEntry* cacheEntry,
 
   // If an alternate representation was requested, try to open the alt
   // input stream.
-  // If the entry has "alt-data-from-child" metadata (the remote type of the
-  // content process that wrote it), then only open the altdata stream if the
-  // consumer is also from child.
-  nsCString altDataRemoteType;
-  rv = cacheEntry->GetMetaDataElement("alt-data-from-child",
-                                      getter_Copies(altDataRemoteType));
-  bool altDataFromChild = !altDataRemoteType.IsEmpty();
-
   nsAutoCString altDataType;
   (void)cacheEntry->GetAltDataType(altDataType);
 
   nsAutoCString contentType;
   mCachedResponseHead->ContentType(contentType);
 
-  // Alt-data written by a content process (bytecode cache) may only be
-  // consumed by a load from the same remote type, with a principal matching
-  // the one that produced it.  The triggering remote type of a load from a
-  // content process is that of the process which sent it.
-  if (altDataFromChild && !altDataType.IsEmpty()) {
-    nsAutoCString storedOrigin;
-    cacheEntry->GetMetaDataElement("alt-data-principal",
-                                   getter_Copies(storedOrigin));
-    nsAutoCString currentOrigin;
-    GetAltDataBindingOrigin(currentOrigin);
-    dom::RemoteType currentRemoteType;
-    MOZ_ALWAYS_SUCCEEDS(mLoadInfo->GetTriggeringRemoteType(currentRemoteType));
-    nsCString currentRemoteTypeString = currentRemoteType.Stringify();
-    if (storedOrigin.IsEmpty() || currentOrigin.IsEmpty() ||
-        !storedOrigin.Equals(currentOrigin) ||
-        !altDataRemoteType.Equals(currentRemoteTypeString)) {
-      LOG(
-          ("Rejecting child-written alt-data due to principal or remote type "
-           "mismatch [channel=%p, stored='%s' from '%s', current='%s' from "
-           "'%s']",
-           this, storedOrigin.get(), altDataRemoteType.get(),
-           currentOrigin.get(), currentRemoteTypeString.get()));
-      altDataType.Truncate();
-    }
-  }
-
   bool foundAltData = false;
   bool deliverAltData = true;
   if (!LoadDisableAltDataCache() && !altDataType.IsEmpty() &&
-      !mPreferredCachedAltDataTypes.IsEmpty() &&
-      altDataFromChild == LoadAltDataForChild()) {
+      !mPreferredCachedAltDataTypes.IsEmpty()) {
     for (auto& pref : mPreferredCachedAltDataTypes) {
       if (pref.type() == altDataType &&
           (pref.contentType().IsEmpty() || pref.contentType() == contentType)) {
@@ -5990,7 +6015,11 @@ nsresult nsHttpChannel::OpenCacheInputStream(nsICacheEntry* cacheEntry,
   if (foundAltData) {
     rv = cacheEntry->OpenAlternativeInputStream(altDataType,
                                                 getter_AddRefs(altData));
-    if (NS_SUCCEEDED(rv)) {
+    // Pin the alt-data before validating its producer binding.
+    if (NS_SUCCEEDED(rv) && !AltDataProducerMatches(cacheEntry)) {
+      altData = nullptr;
+    }
+    if (altData) {
       // We have succeeded.
       mAvailableCachedAltDataType = altDataType;
       StoreDeliveringAltData(deliverAltData);
@@ -6438,7 +6467,10 @@ nsresult nsHttpChannel::UpdateCacheEntryHeaders(nsICacheEntry* entry,
               LOG(
                   ("nsHttpChannel::ProcessVaryCacheEntryHeaders [this=%p] "
                    "cookie-value %s",
-                   this, val.get()));
+                   this,
+                   PromiseFlatCString(
+                       SanitizeHeaderValueForLog(nsHttp::Cookie.val(), val))
+                       .get()));
               rv = Hash(val.get(), hash);
               // If hash failed, store a string not very likely
               // to be the result of subsequent hashes
@@ -8042,18 +8074,8 @@ void nsHttpChannel::AsyncOpenFinal(TimeStamp aTimeStamp) {
   // We skip the check in case this is an internal redirected channel
   if (NS_ShouldClassifyChannel(this, ClassifyType::ETP)) {
     RefPtr<nsHttpChannel> self = this;
-    willCallback = NS_SUCCEEDED(
-        AsyncUrlChannelClassifier::CheckChannel(this, [self]() -> void {
-          nsCOMPtr<nsIURI> uri;
-          self->GetURI(getter_AddRefs(uri));
-          MOZ_ASSERT(uri);
-
-          // Finish the AntiTracking Heuristic before
-          // MaybeResolveProxyAndBeginConnect().
-          FinishAntiTrackingRedirectHeuristic(self, uri);
-
-          self->MaybeResolveProxyAndBeginConnect();
-        }));
+    willCallback = NS_SUCCEEDED(AsyncUrlChannelClassifier::CheckChannel(
+        this, [self]() -> void { self->MaybeResolveProxyAndBeginConnect(); }));
   }
 
   if (!willCallback) {
@@ -8499,7 +8521,7 @@ nsresult nsHttpChannel::BeginConnect() {
       return NS_OK;
     }
 
-    ReEvaluateReferrerAfterTrackingStatusIsKnown();
+    PinOverriddenReferrerPolicy();
   }
 
   MaybeStartDNSPrefetch();
@@ -9522,7 +9544,11 @@ nsHttpChannel::OnStartRequest(nsIRequest* request) {
     // the response head may be null if the transaction was cancelled.  in
     // which case we just need to call OnStartRequest/OnStopRequest.
     if (mResponseHead) {
-      if (AntiTrackingUtils::ProcessStorageAccessHeadersShouldRetry(this)) {
+      // A range request resuming an interrupted concurrent cache read has
+      // already delivered OnStartRequest and data to the listener, so it
+      // must not be redirected to a new channel.
+      if (!LoadOnStartRequestCalled() &&
+          AntiTrackingUtils::ProcessStorageAccessHeadersShouldRetry(this)) {
         // force reload. Doom cache to avoid redirect loop
         if (mCacheEntry) {
           mCacheEntry->AsyncDoom(nullptr);
@@ -11298,12 +11324,8 @@ NS_IMETHODIMP
 CacheEntryWriteHandle::OpenAlternativeOutputStream(
     const nsACString& type, int64_t predictedSize,
     nsIAsyncOutputStream** _retval) {
-  nsresult rv =
-      mCacheEntry->OpenAlternativeOutputStream(type, predictedSize, _retval);
-  if (NS_SUCCEEDED(rv)) {
-    mCacheEntry->SetMetaDataElement("alt-data-from-child", nullptr);
-  }
-  return rv;
+  return mCacheEntry->OpenAlternativeOutputStream(
+      type, predictedSize, EmptyCString(), EmptyCString(), _retval);
 }
 
 NS_IMETHODIMP
@@ -11331,14 +11353,8 @@ nsHttpChannel::OpenAlternativeOutputStream(const nsACString& type,
   if (!cacheEntry) {
     return NS_ERROR_NOT_AVAILABLE;
   }
-  nsresult rv =
-      cacheEntry->OpenAlternativeOutputStream(type, predictedSize, _retval);
-  if (NS_SUCCEEDED(rv)) {
-    // Clear this metadata flag in case it exists.
-    // The caller of this method may set it again.
-    cacheEntry->SetMetaDataElement("alt-data-from-child", nullptr);
-  }
-  return rv;
+  return cacheEntry->OpenAlternativeOutputStream(
+      type, predictedSize, EmptyCString(), EmptyCString(), _retval);
 }
 
 NS_IMETHODIMP
@@ -12608,7 +12624,7 @@ nsresult nsHttpChannel::RedirectToInterceptedChannel() {
   return rv;
 }
 
-void nsHttpChannel::ReEvaluateReferrerAfterTrackingStatusIsKnown() {
+void nsHttpChannel::PinOverriddenReferrerPolicy() {
   nsCOMPtr<nsICookieJarSettings> cjs;
   if (mLoadInfo) {
     (void)mLoadInfo->GetCookieJarSettings(getter_AddRefs(cjs));
@@ -12616,36 +12632,33 @@ void nsHttpChannel::ReEvaluateReferrerAfterTrackingStatusIsKnown() {
   if (!cjs) {
     cjs = net::CookieJarSettings::Create(mLoadInfo->GetLoadingPrincipal());
   }
-  if (cjs->GetRejectThirdPartyContexts()) {
-    bool isPrivate = mLoadInfo->GetOriginAttributes().IsPrivateBrowsing();
-    // If our referrer has been set before, and our referrer policy is unset
-    // (default policy) if we thought the channel wasn't a third-party
-    // tracking channel, we may need to set our referrer with referrer policy
-    // once again to ensure our defaults properly take effect now.
-    if (mReferrerInfo) {
-      ReferrerInfo* referrerInfo =
-          static_cast<ReferrerInfo*>(mReferrerInfo.get());
+  if (!cjs->GetRejectThirdPartyContexts() || !mReferrerInfo) {
+    return;
+  }
 
-      if (referrerInfo->IsPolicyOverrided() &&
-          referrerInfo->ReferrerPolicy() ==
-              ReferrerInfo::GetDefaultReferrerPolicy(nullptr, nullptr,
-                                                     isPrivate)) {
-        nsCOMPtr<nsIReferrerInfo> newReferrerInfo =
-            referrerInfo->CloneWithNewPolicy(
-                ReferrerInfo::GetDefaultReferrerPolicy(this, mURI, isPrivate));
-        // The arguments passed to SetReferrerInfoInternal here should mirror
-        // the arguments passed in
-        // HttpChannelChild::RecvOverrideReferrerInfoDuringBeginConnect().
-        SetReferrerInfoInternal(newReferrerInfo, false, true, true);
+  ReferrerInfo* referrerInfo = static_cast<ReferrerInfo*>(mReferrerInfo.get());
+  bool isPrivate = mLoadInfo->GetOriginAttributes().IsPrivateBrowsing();
+  dom::ReferrerPolicy defaultPolicy =
+      ReferrerInfo::GetDefaultReferrerPolicy(isPrivate);
+  if (!referrerInfo->IsPolicyOverrided() ||
+      referrerInfo->ReferrerPolicy() != defaultPolicy) {
+    return;
+  }
 
-        nsCOMPtr<nsIParentChannel> parentChannel;
-        NS_QueryNotificationCallbacks(this, parentChannel);
-        RefPtr<HttpChannelParent> httpParent = do_QueryObject(parentChannel);
-        if (httpParent) {
-          httpParent->OverrideReferrerInfoDuringBeginConnect(newReferrerInfo);
-        }
-      }
-    }
+  // Make the default policy the original policy so that recomputing the
+  // referrer, here or in the child, can't reapply a less restricted policy
+  // that was overridden.
+  nsCOMPtr<nsIReferrerInfo> newReferrerInfo =
+      referrerInfo->CloneWithNewPolicy(defaultPolicy);
+  // The arguments passed to SetReferrerInfoInternal here should mirror the
+  // arguments passed in HttpChannelChild::OnStartRequest().
+  SetReferrerInfoInternal(newReferrerInfo, false, true, true);
+
+  nsCOMPtr<nsIParentChannel> parentChannel;
+  NS_QueryNotificationCallbacks(this, parentChannel);
+  RefPtr<HttpChannelParent> httpParent = do_QueryObject(parentChannel);
+  if (httpParent) {
+    httpParent->OverrideReferrerInfoDuringBeginConnect(newReferrerInfo);
   }
 }
 

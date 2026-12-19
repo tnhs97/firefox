@@ -934,7 +934,10 @@ bool MarkingTracerT<opts>::onEdge(T** thingp, const char* name) {
 template <uint32_t opts>
 JSTracer::TraceBufferResult MarkingTracerT<opts>::onBufferEdge(
     void** bufferp, const char* name) {
-  return BufferAllocator::MarkBuffer(this, bufferp, name);
+  auto result = BufferAllocator::MarkBuffer(this, bufferp, name);
+  // Initialization fence for subsequent marking of buffer contents.
+  MemoryAcquireFence<opts>(this->runtime());
+  return result;
 }
 
 #define INSTANTIATE_ONEDGE_METHOD(name, type, _1, _2)                 \
@@ -985,7 +988,7 @@ JS_PUBLIC_API void js::gc::PerformIncrementalReadBarrier(JS::GCCellPtr thing) {
 #endif
 
   Zone* zone = cell->zone();
-  MOZ_ASSERT(zone->needsMarkingBarrier());
+  MOZ_ASSERT(zone->needsIncrementalBarrier());
 
   // Skip dispatching on known tracer type.
   GCMarker* gcmarker = GCMarker::fromTracer(zone->barrierTracer());
@@ -1003,7 +1006,7 @@ void js::gc::PerformIncrementalReadBarrier(TenuredCell* cell) {
   }
 
   Zone* zone = cell->zone();
-  MOZ_ASSERT(zone->needsMarkingBarrier());
+  MOZ_ASSERT(zone->needsIncrementalBarrier());
 
   // Skip dispatching on known tracer type.
   GCMarker* gcmarker = GCMarker::fromTracer(zone->barrierTracer());
@@ -1030,7 +1033,7 @@ void js::gc::PerformIncrementalPreWriteBarrier(TenuredCell* cell) {
     return;
   }
 
-  MOZ_ASSERT(zone->needsMarkingBarrier());
+  MOZ_ASSERT(zone->needsIncrementalBarrier());
   MOZ_ASSERT(CurrentThreadIsMainThread());
   MOZ_ASSERT(!JS::RuntimeHeapIsMajorCollecting());
 
@@ -1051,7 +1054,7 @@ void js::gc::PerformIncrementalPreWriteBarrierAllChildren(JSObject* cell) {
   // conservatively mark it even if it's black.
   Zone* zone = cell->zoneFromAnyThread();
   MOZ_ASSERT(!zone->isAtomsZone());
-  MOZ_ASSERT(zone->needsMarkingBarrier());
+  MOZ_ASSERT(zone->needsIncrementalBarrier());
   MOZ_ASSERT(CurrentThreadIsMainThread());
   MOZ_ASSERT(!JS::RuntimeHeapIsMajorCollecting());
 
@@ -1223,7 +1226,7 @@ inline void GCMarker::checkTraversedEdge(S source, T* target) {
   if (target->isPermanentAndMayBeShared()) {
     Zone* zone = target->zoneFromAnyThread();
     MOZ_ASSERT(!zone->wasGCStarted());
-    MOZ_ASSERT(!zone->needsMarkingBarrier());
+    MOZ_ASSERT(!zone->needsIncrementalBarrier());
     MOZ_ASSERT(target->isMarkedBlack());
     MOZ_ASSERT(!target->maybeCompartment());
     return;
@@ -1745,6 +1748,8 @@ inline bool MarkingTracerT<opts>::processMarkStackTop(SliceBudget& budget) {
         MemoryAcquireFence<opts>(this->runtime());  // for shape initialization
         Shape* shape = nobj->headerPtrForTracing();
         Shape::ImmutableFlags shapeFlags = shape->immutableFlagsForTracing();
+        // Shape/slots pointer ordering fence.
+        MemoryAcquireFence<opts>(this->runtime());
         ObjectSlots* slotsHeader =
             ObjectSlots::fromSlots(nobj->slots_.getForTracing());
 
@@ -1766,13 +1771,21 @@ inline bool MarkingTracerT<opts>::processMarkStackTop(SliceBudget& budget) {
       }
 
       case SlotsOrElementsKind::DynamicSlots: {
-        base = nobj->slots_.getForTracing();
         if constexpr (hasOption(MarkingOptions::ConcurrentMarking)) {
-          // Initialization fence.
-          MemoryAcquireFence<opts>(gcMarker()->runtime());
+          // Read the shape before the slots pointer. If we see the new shape
+          // after slots have grown we must also see the new slots pointer.
           Shape* shape = nobj->headerPtrForTracing();
+          // Shape/slots pointer ordering fence.
+          MemoryAcquireFence<opts>(this->runtime());
+          MaybeSleepForConcurrentMarkingMarkerDelays(this->runtime());
+          base = nobj->slots_.getForTracing();
+          // Slots header and slot data initialization fence.
+          MemoryAcquireFence<opts>(this->runtime());
           end = NumNativeObjectUsedDynamicSlotsForTracing(shape, base);
+          MOZ_ASSERT(end <=
+                     ObjectSlots::fromSlots(base)->capacity_.getForTracing());
         } else {
+          base = nobj->slots_.getForTracing();
           end = NumUsedDynamicSlots(nobj);
         }
         break;
@@ -1780,6 +1793,8 @@ inline bool MarkingTracerT<opts>::processMarkStackTop(SliceBudget& budget) {
 
       case SlotsOrElementsKind::Elements: {
         base = nobj->elements_.getForTracing();
+        // Elements header initialization fence.
+        MemoryAcquireFence<opts>(this->runtime());
         end = ObjectElements::fromElements(base)
                   ->initializedLength.getForTracing();
         break;
@@ -1873,7 +1888,9 @@ scan_value_range:
         obj->dump();
       }
 #endif
-      CheckForCompartmentMismatch(obj, obj2);
+      if constexpr (!hasOption(MarkingOptions::ConcurrentMarking)) {
+        CheckForCompartmentMismatch(obj, obj2);
+      }
       if (mark(obj2)) {
         // Save the rest of this value range for later and start scanning obj2's
         // children.
@@ -1925,6 +1942,12 @@ scan_obj: {
   // For concurrent marking, we need to read all object fields at most once to
   // prevent the possibility of seeing different values each time.
   NativeObject* nobj = &obj->as<NativeObject>();
+
+  // Shape/slots pointer ordering fence. If we see a new shape we must also see
+  // the slots pointer written before it, since the dictionary mode slot span
+  // is stored in the slots header.
+  MemoryAcquireFence<opts>(this->runtime());
+
   HeapSlot* slotsPtr = nobj->slots_.getForTracing();
   HeapSlot* elementsPtr = nobj->elements_.getForTracing();
 
@@ -3083,7 +3106,7 @@ static inline void CheckIsMarkedThing(T* thing) {
       MOZ_ASSERT(!zone->runtimeFromAnyThread()->gc.maybeSharedAtomsZone());
       return;
     }
-    MOZ_ASSERT(!zone->needsMarkingBarrier());
+    MOZ_ASSERT(!zone->needsIncrementalBarrier());
     MOZ_ASSERT(thing->isMarkedBlack());
     return;
   }

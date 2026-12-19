@@ -6,11 +6,17 @@ import { html, nothing } from "chrome://global/content/vendor/lit.all.mjs";
 import { MozLitElement } from "chrome://global/content/lit-utils.mjs";
 import { Preferences } from "chrome://global/content/preferences/Preferences.mjs";
 import { SettingGroupManager } from "chrome://browser/content/preferences/config/SettingGroupManager.mjs";
-import { OnDeviceModelManager } from "chrome://browser/content/preferences/OnDeviceModelManager.mjs";
+
+const { OnDeviceModelManager } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/preferences/OnDeviceModelManager.sys.mjs"
+);
+import {
+  AI_CONTROL_DEFAULT,
+  CHATBOT_PROVIDER,
+} from "chrome://browser/content/preferences/settings/aiFeatures.mjs";
 
 /**
- * @import { OnDeviceModelFeaturesEnum } from "chrome://browser/content/preferences/OnDeviceModelManager.mjs"
- * @typedef {typeof AiControlGlobalStates[keyof typeof AiControlGlobalStates]} AiControlGlobalStatesEnum
+ * @import { OnDeviceModelFeaturesEnum } from "moz-src:///browser/components/preferences/OnDeviceModelManager.sys.mjs"
  */
 
 const { CommonDialog } = ChromeUtils.importESModule(
@@ -27,7 +33,7 @@ const lazy = XPCOMUtils.declareLazy({
     "moz-src:///browser/components/aiwindow/ui/modules/ChatStore.sys.mjs",
   GenAI: "moz-src:///browser/components/genai/GenAI.sys.mjs",
   MemoryStore:
-    "moz-src:///browser/components/aiwindow/services/MemoryStore.sys.mjs",
+    "moz-src:///browser/components/aiwindow/models/memories/MemoryStore.sys.mjs",
   getCachedModelsData:
     "moz-src:///browser/components/aiwindow/models/Utils.sys.mjs",
   getModelDisplayOrder:
@@ -39,8 +45,12 @@ const lazy = XPCOMUtils.declareLazy({
 let previousAssistantModel = "No model";
 
 Preferences.addAll([
-  // browser.ai.control.* and browser.ml.chat.provider prefs defined in main.js
+  // ML Chat Provider
   { id: "browser.ml.chat.shortcuts.smartwindow", type: "bool" },
+
+  // Smart Window
+  { id: "browser.smartwindow.actionsToolbar.enabled", type: "bool" },
+  { id: "browser.smartwindow.actionsToolbar.visible", type: "bool" },
   { id: "browser.smartwindow.apiKey", type: "string" },
   { id: "browser.smartwindow.enabled", type: "bool" },
   { id: "browser.smartwindow.endpoint", type: "string" },
@@ -96,6 +106,7 @@ Preferences.addSetting({
   deps: ["aiControlGeneratedWidgetsSelect"],
   visible: deps => deps.aiControlGeneratedWidgetsSelect.visible,
 });
+Preferences.addSetting({ id: "customWidgetsBadge" });
 Preferences.addSetting({ id: "customWidgetsItem" });
 Preferences.addSetting({
   id: "aiBlockedMessage",
@@ -112,36 +123,7 @@ const AiControlStates = Object.freeze({
   available: "available",
 });
 
-const AiControlGlobalStates = Object.freeze({
-  available: "available",
-  blocked: "blocked",
-});
-
-/**
- * @param {AiControlGlobalStatesEnum} state
- */
-function updateAiControlDefault(state) {
-  let isBlocked = state == AiControlGlobalStates.blocked;
-  for (let feature of Object.values(OnDeviceModelManager.features)) {
-    if (isBlocked) {
-      // Reset to default (blocked) state unless it was already blocked.
-      OnDeviceModelManager.block(feature);
-    } else if (!isBlocked && !OnDeviceModelManager.isEnabled(feature)) {
-      // Reset to default (available) state unless it was manually enabled.
-      OnDeviceModelManager.makeAvailable(feature);
-    }
-  }
-  if (isBlocked) {
-    Services.prefs.setStringPref(
-      "browser.ai.control.default",
-      AiControlGlobalStates.blocked
-    );
-  }
-  // There's no feature-specific dropdown for extensions since it's still a
-  // trial feature, so just turn it off/on based on the global switch.
-  Services.prefs.setBoolPref("extensions.ml.enabled", !isBlocked);
-  Glean.browser.globalAiControlToggled.record({ blocked: isBlocked });
-}
+const AiControlGlobalStates = OnDeviceModelManager.globalStates;
 
 class BlockAiConfirmationDialog extends MozLitElement {
   static properties = {
@@ -442,11 +424,17 @@ Preferences.addSetting({
       );
       dialog.showModal({ all: true }).then(confirmed => {
         if (confirmed) {
-          updateAiControlDefault(AiControlGlobalStates.blocked);
+          Glean.browser.globalAiControlToggled.record({ blocked: true });
+          OnDeviceModelManager.updateAiControlDefault(
+            AiControlGlobalStates.blocked
+          ).catch(console.error);
         }
       });
     } else {
-      updateAiControlDefault(AiControlGlobalStates.available);
+      Glean.browser.globalAiControlToggled.record({ blocked: false });
+      OnDeviceModelManager.updateAiControlDefault(
+        AiControlGlobalStates.available
+      ).catch(console.error);
     }
     return AiControlGlobalStates.available;
   },
@@ -476,7 +464,7 @@ function makeAiControlSetting({
   Preferences.addSetting({
     id,
     pref,
-    deps: ["aiControlDefault", "aiControlsShowUnavailable"],
+    deps: [AI_CONTROL_DEFAULT, "aiControlsShowUnavailable"],
     setup(emitChange) {
       /**
        * @param {nsISupports} _
@@ -641,7 +629,7 @@ Preferences.addSetting(
   /** @type {{ feature: OnDeviceModelFeaturesEnum } & SettingConfig } */ ({
     id: "aiControlSidebarChatbotSelect",
     pref: "browser.ai.control.sidebarChatbot",
-    deps: ["aiControlDefault", "chatbotProvider", "aiControlsShowUnavailable"],
+    deps: [AI_CONTROL_DEFAULT, CHATBOT_PROVIDER, "aiControlsShowUnavailable"],
     feature: OnDeviceModelManager.features.SidebarChatbot,
     setup(emitChange) {
       lazy.GenAI.init();
@@ -835,6 +823,18 @@ Preferences.addSetting({
 Preferences.addSetting({
   id: "openSidebarByDefault",
   pref: "browser.smartwindow.sidebar.openByDefault",
+});
+
+Preferences.addSetting({
+  id: "smartActionsToolbarEnabled",
+  pref: "browser.smartwindow.actionsToolbar.enabled",
+});
+
+Preferences.addSetting({
+  id: "showSmartActionsToolbar",
+  pref: "browser.smartwindow.actionsToolbar.visible",
+  deps: ["smartActionsToolbarEnabled"],
+  visible: deps => deps.smartActionsToolbarEnabled.value,
 });
 
 Preferences.addSetting({
@@ -1631,6 +1631,12 @@ SettingGroupManager.registerGroups({
         },
         items: [
           {
+            id: "customWidgetsBadge",
+            l10nId: "preferences-ai-controls-custom-widgets-badge",
+            control: "moz-badge",
+            slot: "badge",
+          },
+          {
             id: "customWidgetsItem",
             control: "moz-box-item",
             items: [
@@ -1666,6 +1672,11 @@ SettingGroupManager.registerGroups({
       {
         id: "smartCursorInSmartWindow",
         l10nId: "ai-window-smart-cursor-in-smart-window",
+        control: "moz-checkbox",
+      },
+      {
+        id: "showSmartActionsToolbar",
+        l10nId: "smart-actions-setting",
         control: "moz-checkbox",
       },
     ],

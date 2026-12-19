@@ -33,7 +33,7 @@ def inline_image(data):
 
 class BaseNavigationTestCase(WindowManagerMixin, MarionetteTestCase):
     def setUp(self):
-        super(BaseNavigationTestCase, self).setUp()
+        super().setUp()
 
         file_path = os.path.join(here, "data", "test.html").replace("\\", "/")
 
@@ -64,7 +64,7 @@ class BaseNavigationTestCase(WindowManagerMixin, MarionetteTestCase):
 
         self.close_all_tabs()
 
-        super(BaseNavigationTestCase, self).tearDown()
+        super().tearDown()
 
     @property
     def history_length(self):
@@ -262,13 +262,15 @@ class TestNavigate(BaseNavigationTestCase):
             self.marionette.find_element(By.ID, "target")
 
         # Navigating to a different page, and returning to the injected
-        # page, it will be loaded.
+        # page, restores the original document from the bfcache.
         self.marionette.navigate(self.test_page_remote)
         self.assertEqual(self.marionette.get_url(), self.test_page_remote)
 
         self.marionette.go_back()
         self.assertEqual(self.marionette.get_url(), target_page)
-        self.marionette.find_element(By.ID, "target")
+        self.marionette.find_element(By.ID, "forward")
+        with self.assertRaises(errors.NoSuchElementException):
+            self.marionette.find_element(By.ID, "target")
 
         self.marionette.go_back()
         self.assertEqual(self.marionette.get_url(), self.test_page_push_state)
@@ -711,7 +713,7 @@ class TestTLSNavigation(BaseNavigationTestCase):
     secure_tls = {"acceptInsecureCerts": False}
 
     def setUp(self):
-        super(TestTLSNavigation, self).setUp()
+        super().setUp()
 
         self.test_page_insecure = self.fixtures.where_is("test.html", on="https")
 
@@ -725,7 +727,7 @@ class TestTLSNavigation(BaseNavigationTestCase):
         except:
             pass
 
-        super(TestTLSNavigation, self).tearDown()
+        super().tearDown()
 
     @contextlib.contextmanager
     def safe_session(self):
@@ -795,7 +797,7 @@ class TestTLSNavigation(BaseNavigationTestCase):
 
 class TestPageLoadStrategy(BaseNavigationTestCase):
     def setUp(self):
-        super(TestPageLoadStrategy, self).setUp()
+        super().setUp()
 
         # Test page that delays the response and as such the document to be
         # loaded. It is used for testing the page load strategy "none".
@@ -815,7 +817,7 @@ class TestPageLoadStrategy(BaseNavigationTestCase):
         self.marionette.delete_session()
         self.marionette.start_session()
 
-        super(TestPageLoadStrategy, self).tearDown()
+        super().tearDown()
 
     def test_none(self):
         self.marionette.delete_session()

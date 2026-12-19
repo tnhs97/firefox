@@ -324,9 +324,8 @@ class nsXULPopupPositionedEvent : public mozilla::Runnable {
 
   NS_IMETHOD Run() override;
 
-  // Asynchronously dispatch a popuppositioned event at aPopup if this is a
-  // panel that should receieve such events. Return true if the event was sent.
-  static bool DispatchIfNeeded(Element* aPopup);
+  // Asynchronously dispatch a popuppositioned event at aPopup.
+  static void Dispatch(Element* aPopup);
 
  private:
   const nsCOMPtr<Element> mPopup;
@@ -889,6 +888,9 @@ class nsXULPopupManager final : public nsIDOMEventListener,
    */
   bool IsChildOfDocShell(mozilla::dom::Document* aDoc,
                          nsIDocShellTreeItem* aExpected);
+
+  // Clears persisted native menu members after the menu is closed.
+  void ClearNativeMenuState();
 
   // Finds a chain item in mPopups.
   nsMenuChainItem* FindPopup(Element* aPopup) const;

@@ -49,7 +49,7 @@ let proxyFilter;
 /**
  * Sets up proxy filter to MASQUE H3 proxy
  */
-async function setup_http3_proxy() {
+async function setup_http3_proxy(env = {}) {
   Services.prefs.setBoolPref("network.proxy.allow_hijacking_localhost", true);
   Services.prefs.setBoolPref("network.dns.disableIPv6", true);
   Services.prefs.setIntPref("network.webtransport.datagram_size", 1500);
@@ -62,7 +62,7 @@ async function setup_http3_proxy() {
   addCertFromFile(certdb, "proxy-ca.pem", "CTu,u,u");
 
   proxyHost = "foo.example.com";
-  ({ masqueProxyPort: proxyPort } = await create_masque_proxy_server());
+  ({ masqueProxyPort: proxyPort } = await create_masque_proxy_server(env));
   proxyAuth = "";
 
   Assert.notEqual(proxyPort, null);
@@ -337,7 +337,7 @@ async function test_http_connect_stream_closure() {
  */
 async function test_connect_udp() {
   info("Running test_connect_udp");
-  let h3Port = Services.env.get("MOZHTTP3_PORT");
+  let h3Port = (await get_h3_server()).port();
   info(`h3Port = ${h3Port}`);
 
   Services.prefs.setCharPref(
@@ -355,6 +355,52 @@ async function test_connect_udp() {
     Assert.equal(req.status, Cr.NS_OK);
     Assert.equal(req.responseStatus, 200);
     checkProxyType(req, Ci.nsIHttpChannelInternal.PROXY_TYPE_MASQUE);
+  }
+}
+
+/**
+ * CONNECT-UDP refused by the proxy. The request fails, and the h3 inner
+ * connection the attempt opened must not survive it: the xpcshell leak check
+ * at the end of the run catches an HttpConnectionUDP kept alive by its own
+ * handshake callback.
+ */
+async function test_connect_udp_refused() {
+  info("Running test_connect_udp_refused");
+  let h3Port = Services.env.get("MOZHTTP3_PORT");
+
+  // The inner connection path this exercises is only on by default in
+  // Nightly, and needs Happy Eyeballs for the outer proxy connection too.
+  const kProxyHEPref = "network.http.happy_eyeballs_proxy_enabled";
+  let hadProxyHEUserValue = Services.prefs.prefHasUserValue(kProxyHEPref);
+  let proxyHEValue = hadProxyHEUserValue
+    ? Services.prefs.getBoolPref(kProxyHEPref)
+    : false;
+  Services.prefs.setBoolPref(kProxyHEPref, true);
+  Services.prefs.setBoolPref(
+    "network.http.happy_eyeballs_tunnel_enabled",
+    true
+  );
+  Services.prefs.setCharPref(
+    "network.http.http3.alt-svc-mapping-for-testing",
+    `refused.example.com;h3=:${h3Port}`
+  );
+
+  let chan = makeChan(`https://refused.example.com:${h3Port}/no_body`);
+  let [req] = await channelOpenPromise(chan, CL_EXPECT_FAILURE);
+  Assert.equal(
+    req.status,
+    Cr.NS_ERROR_PROXY_FORBIDDEN,
+    "the proxy's 403 to the CONNECT-UDP is what the channel reports"
+  );
+
+  Services.prefs.clearUserPref(
+    "network.http.http3.alt-svc-mapping-for-testing"
+  );
+  Services.prefs.clearUserPref("network.http.happy_eyeballs_tunnel_enabled");
+  if (hadProxyHEUserValue) {
+    Services.prefs.setBoolPref(kProxyHEPref, proxyHEValue);
+  } else {
+    Services.prefs.clearUserPref(kProxyHEPref);
   }
 }
 

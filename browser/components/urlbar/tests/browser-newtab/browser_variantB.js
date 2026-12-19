@@ -17,7 +17,7 @@
  */
 async function getLayout(browser) {
   return NewtabSearchbarTestUtils.spawn(browser, [], async () => {
-    let bar = content.document.querySelector("moz-urlbar");
+    let bar = content.document.querySelector("moz-newtab-searchbar");
     await ContentTaskUtils.waitForCondition(
       () => bar.hasAttribute("variant-b"),
       "waiting for the search bar to be in variant B"
@@ -59,7 +59,7 @@ add_setup(async function () {
   });
   // New Tab's registrant hands the attribute to pages built from here on, so
   // drop the page it preloaded before the prefs were set.
-  NewTabPagePreloading.removePreloadedBrowser(window);
+  BrowserTestUtils.removePreloadedBrowser(gBrowser);
   await SearchTestUtils.updateRemoteSettingsConfig([{ identifier: "google" }]);
 });
 

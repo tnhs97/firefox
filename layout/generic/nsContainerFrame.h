@@ -8,14 +8,11 @@
 #define nsContainerFrame_h_
 
 #include "LayoutConstants.h"
-#include "mozilla/Attributes.h"
 #include "nsFrameList.h"
 #include "nsISelectionDisplay.h"
 #include "nsLineBox.h"
 #include "nsSplittableFrame.h"
 #include "nsTHashSet.h"
-
-class nsOverflowContinuationTracker;
 
 namespace mozilla {
 class PresShell;
@@ -43,6 +40,12 @@ class nsContainerFrame : public nsSplittableFrame {
   NS_DECL_ABSTRACT_FRAME(nsContainerFrame)
   NS_DECL_QUERYFRAME_TARGET(nsContainerFrame)
   NS_DECL_QUERYFRAME
+
+  /**
+   * The colors of this frame's selection overlays, from bottom to top.
+   */
+  AutoTArray<mozilla::gfx::DeviceColor, 1> GetSelectionOverlayColors(
+      uint16_t aContentType);
 
   // nsIFrame overrides
   nsContainerFrame* GetContentInsertionFrame() override { return this; }
@@ -225,8 +228,7 @@ class nsContainerFrame : public nsSplittableFrame {
                    const mozilla::WritingMode& aWM,
                    const mozilla::LogicalPoint& aPos,
                    const nsSize& aContainerSize, ReflowChildFlags aFlags,
-                   nsReflowStatus& aStatus,
-                   nsOverflowContinuationTracker* aTracker = nullptr);
+                   nsReflowStatus& aStatus);
 
   /**
    * The second half of frame reflow. Does the following:
@@ -259,8 +261,7 @@ class nsContainerFrame : public nsSplittableFrame {
   void ReflowChild(nsIFrame* aKidFrame, nsPresContext* aPresContext,
                    ReflowOutput& aDesiredSize, const ReflowInput& aReflowInput,
                    nscoord aX, nscoord aY, ReflowChildFlags aFlags,
-                   nsReflowStatus& aStatus,
-                   nsOverflowContinuationTracker* aTracker = nullptr);
+                   nsReflowStatus& aStatus);
 
   static void FinishReflowChild(nsIFrame* aKidFrame,
                                 nsPresContext* aPresContext,
@@ -274,20 +275,24 @@ class nsContainerFrame : public nsSplittableFrame {
    *
    * @param aStatus The reflow statuses of any reflowed absolute children will
    * be merged into aStatus; aside from that, this method won't modify aStatus.
+   * @param aOldSize Our size before this reflow, if it is known and the
+   * containing block's size can't change without our size changing. Without
+   * it, the containing block is assumed to have changed size.
    */
   void ReflowAbsoluteFrames(nsPresContext* aPresContext,
                             ReflowOutput& aDesiredSize,
                             const ReflowInput& aReflowInput,
-                            nsReflowStatus& aStatus);
+                            nsReflowStatus& aStatus,
+                            const Maybe<nsSize>& aOldSize = Nothing());
 
   /**
    * A convenience method to call ReflowAbsoluteFrames() and
    * FinishAndStoreOverflow().
    */
-  void FinishReflowWithAbsoluteFrames(nsPresContext* aPresContext,
-                                      ReflowOutput& aDesiredSize,
-                                      const ReflowInput& aReflowInput,
-                                      nsReflowStatus& aStatus);
+  void FinishReflowWithAbsoluteFrames(
+      nsPresContext* aPresContext, ReflowOutput& aDesiredSize,
+      const ReflowInput& aReflowInput, nsReflowStatus& aStatus,
+      const Maybe<nsSize>& aOldSize = Nothing());
 
   // ==========================================================================
   /* Overflow containers are continuation frames that hold overflow. They
@@ -326,7 +331,7 @@ class nsContainerFrame : public nsSplittableFrame {
    * See nsBlockFrame::Reflow for a sample implementation.
    *
    * For more information, see
-   * https://firefox-source-docs.mozilla.org/layout/LayoutOverview.html#fragmentation
+   * https://source.firefox.dev/docs/layout/LayoutOverview.html#fragmentation
    *
    * Note that Flex/GridContainerFrame doesn't use nsOverflowContinuationTracker
    * so the above doesn't apply.  Flex/Grid containers may have items that
@@ -909,6 +914,13 @@ class nsContainerFrame : public nsSplittableFrame {
   bool ShouldAvoidBreakInside(const ReflowInput& aReflowInput) const;
 
   /**
+   * @return true if we can report InlineBreakBefore to our parent, in order to
+   * get pushed to the next page/column (e.g. to propagate a forced break-before
+   * from our first child).
+   */
+  bool CanBreakBefore(const ReflowInput& aReflowInput) const;
+
+  /**
    * To be called by |BuildDisplayLists| of this class or derived classes to add
    * a translucent overlay if this frame's content is selected.
    * @param aContentType an nsISelectionDisplay DISPLAY_ constant identifying
@@ -946,56 +958,33 @@ class nsContainerFrame : public nsSplittableFrame {
   nsFrameList mFrames;
 };
 
-// ==========================================================================
-/* The out-of-flow-related code below is for a hacky way of splitting
- * absolutely-positioned frames. Basically what we do is split the frame
- * in nsAbsoluteContainingBlock and pretend the continuation is an overflow
- * container. This isn't an ideal solution, but it lets us print the content
- * at least. See bug 154892.
- */
-
 /**
  * Helper class for tracking overflow container continuations during reflow.
  *
  * A frame is related to two sets of overflow containers: those that /are/
  * its own children, and those that are /continuations/ of its children.
- * This tracker walks through those continuations (the frame's NIF's children)
- * and their prev-in-flows (a subset of the frame's normal and overflow
- * container children) in parallel. It allows the reflower to synchronously
- * walk its overflow continuations while it loops through and reflows its
- * children. This makes it possible to insert new continuations at the correct
- * place in the overflow containers list.
- *
- * The reflower is expected to loop through its children in the same order it
- * looped through them the last time (if there was a last time).
- * For each child, the reflower should either
- *   - call Skip for the child if was not reflowed in this pass
+ * This tracker helps the reflower keep the latter in sync while it reflows
+ * its children. For each child, the reflower should either
+ *   - call Skip for the child if it was not reflowed in this pass
  *   - call Insert for the overflow continuation if the child was reflowed
  *     but has incomplete overflow
- *   - call Finished for the child if it was reflowed in this pass but
- *     is either complete or has a normal next-in-flow. This call can
- *     be skipped if the child did not previously have an overflow
- *     continuation.
  */
 class nsOverflowContinuationTracker {
  public:
   /**
    * Initializes an nsOverflowContinuationTracker to help track overflow
    * continuations of aFrame's children. Typically invoked on 'this'.
-   *
-   * aWalkOOFFrames determines whether the walker skips out-of-flow frames
-   * or skips non-out-of-flow frames.
-   *
-   * Don't set aSkipOverflowContainerChildren to false unless you plan
-   * to walk your own overflow container children. (Usually they are handled
-   * by calling ReflowOverflowContainerChildren.) aWalkOOFFrames is ignored
-   * if aSkipOverflowContainerChildren is false.
    */
-  nsOverflowContinuationTracker(nsContainerFrame* aFrame, bool aWalkOOFFrames,
-                                bool aSkipOverflowContainerChildren = true);
+  explicit nsOverflowContinuationTracker(nsContainerFrame* aFrame)
+      : mParent(aFrame) {
+    MOZ_ASSERT(aFrame, "null frame pointer");
+  }
+
   /**
-   * This function adds an overflow continuation to our running list and
-   * sets its NS_FRAME_IS_OVERFLOW_CONTAINER flag.
+   * This function adds an overflow continuation to our next-in-flow's overflow
+   * containers list (or to our excess overflow containers list if our
+   * next-in-flow doesn't have one) in frame tree order, and sets its
+   * NS_FRAME_IS_OVERFLOW_CONTAINER flag.
    *
    * aReflowStatus should preferably be specific to the recently-reflowed
    * child and not influenced by any of its siblings' statuses. This
@@ -1012,94 +1001,25 @@ class nsOverflowContinuationTracker {
    * child list if it is already an NS_FRAME_IS_OVERFLOW_CONTAINER.
    * (In this case we will disconnect and reconnect it ourselves.)
    */
-  nsresult Insert(nsIFrame* aOverflowCont, nsReflowStatus& aReflowStatus);
-  /**
-   * Begin/EndFinish() must be called for each child that is reflowed
-   * but no longer has an overflow continuation. (It may be called for
-   * other children, but in that case has no effect.) It increments our
-   * walker and makes sure we drop any dangling pointers to its
-   * next-in-flow. This function MUST be called before stealing or
-   * deleting aChild's next-in-flow.
-   * The AutoFinish helper object does that for you. Use it like so:
-   * if (kidNextInFlow) {
-   *   nsOverflowContinuationTracker::AutoFinish fini(tracker, kid);
-   *   ... DeleteNextInFlowChild/StealFrame(kidNextInFlow) here ...
-   * }
-   */
-  class MOZ_RAII AutoFinish {
-   public:
-    AutoFinish(nsOverflowContinuationTracker* aTracker, nsIFrame* aChild)
-        : mTracker(aTracker), mChild(aChild) {
-      if (mTracker) {
-        mTracker->BeginFinish(mChild);
-      }
-    }
-    ~AutoFinish() {
-      if (mTracker) {
-        mTracker->EndFinish(mChild);
-      }
-    }
-
-   private:
-    nsOverflowContinuationTracker* mTracker;
-    nsIFrame* mChild;
-  };
+  void Insert(nsIFrame* aOverflowCont, nsReflowStatus& aReflowStatus);
 
   /**
-   * This function should be called for each child that isn't reflowed.
-   * It increments our walker and sets the mOverflowIncomplete
-   * reflow flag if it encounters an overflow continuation so that our
-   * next-in-flow doesn't get prematurely deleted. It MUST be called on
-   * each unreflowed child that has an overflow container continuation;
-   * it MAY be called on other children, but it isn't necessary (doesn't
-   * do anything).
+   * This function should be called for each child that isn't reflowed. It
+   * sets the overflow-incomplete reflow status if the child has an overflow
+   * container continuation, so that our next-in-flow doesn't get prematurely
+   * deleted.
    */
   void Skip(nsIFrame* aChild, nsReflowStatus& aReflowStatus) {
     MOZ_ASSERT(aChild, "null ptr");
-    if (aChild == mSentry) {
-      StepForward();
-      if (aReflowStatus.IsComplete()) {
-        aReflowStatus.SetOverflowIncomplete();
-      }
+    nsIFrame* nif = aChild->GetNextInFlow();
+    if (nif && nif->HasAnyStateBits(NS_FRAME_IS_OVERFLOW_CONTAINER) &&
+        aReflowStatus.IsComplete()) {
+      aReflowStatus.SetOverflowIncomplete();
     }
   }
 
  private:
-  /**
-   * @see class AutoFinish
-   */
-  void BeginFinish(nsIFrame* aChild);
-  void EndFinish(nsIFrame* aChild);
-
-  void SetupOverflowContList();
-  void SetUpListWalker();
-  void StepForward();
-
-  /* We hold a pointer to either the next-in-flow's overflow containers list
-     or, if that doesn't exist, our frame's excess overflow containers list.
-     We need to make sure that we drop that pointer if the list becomes
-     empty and is deleted elsewhere. */
-  nsFrameList* mOverflowContList;
-  /* We hold a pointer to the most recently-reflowed child that has an
-     overflow container next-in-flow. We do this because it's a known
-     good point; this pointer won't be deleted on us. We can use it to
-     recover our place in the list. */
-  nsIFrame* mPrevOverflowCont;
-  /* This is a pointer to the next overflow container's prev-in-flow, which
-     is (or should be) a child of our frame. When we hit this, we will need
-     to increment this walker to the next overflow container. */
-  nsIFrame* mSentry;
-  /* Parent of all frames in mOverflowContList. If our mOverflowContList
-     is an excessOverflowContainersProperty, or null, then this is our frame
-     (the frame that was passed in to our constructor). Otherwise this is
-     that frame's next-in-flow, and our mOverflowContList is mParent's
-     overflowContainersProperty */
-  nsContainerFrame* mParent;
-  /* Tells SetUpListWalker whether or not to walk us past any continuations
-     of overflow containers. aWalkOOFFrames is ignored when this is false. */
-  bool mSkipOverflowContainerChildren;
-  /* Tells us whether to pay attention to OOF frames or non-OOF frames */
-  bool mWalkOOFFrames;
+  nsContainerFrame* const mParent;
 };
 
 #endif /* nsContainerFrame_h_ */

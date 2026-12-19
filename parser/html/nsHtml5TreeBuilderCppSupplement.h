@@ -62,6 +62,10 @@ class nsHtml5TreeBuilder::SanitizerState {
 
   bool CommentsAllowed() const { return mSanitizer->CommentsAllowed(); }
 
+  bool ShouldAllowProcessingInstruction(nsAtom* aTarget) const {
+    return mSanitizer->ShouldAllowProcessingInstruction(aTarget);
+  }
+
   // Runs the configuration against a start tag token, once per token:
   // removes the disallowed attributes from aAttributes in place and remembers
   // what the configuration does with the element the token creates, for the
@@ -231,8 +235,17 @@ class nsHtml5TreeBuilder::SanitizerState {
   // attempt counts: the adoption agency algorithm re-inserts elements it has
   // already placed, which must not move the recorded location.
   mozilla::Maybe<Location> ResolveLocationForChild(
-      nsIContent* aChild, nsIContent* aParent, nsIContent* aBefore = nullptr) {
+      nsIContent* aChild, nsIContent* aParent, nsHtml5DocumentBuilder* aBuilder,
+      nsIContent* aBefore = nullptr) {
     Location location = LocationFor(aParent, aBefore);
+    if (!location.mBefore) {
+      // Resolve template patching now, so the CanInsert() check below runs
+      // against the parent the content is actually inserted into.
+      nsHtml5TreeOperation::PatchingLocation resolved =
+          nsHtml5TreeOperation::ResolvePatchingLocation(location.mParent,
+                                                        aBuilder);
+      location = {resolved.mParent, resolved.mBefore};
+    }
     auto entry = mDropped.Lookup(aChild);
     if (!entry) {
       return mozilla::Some(location);
@@ -445,19 +458,6 @@ nsHtml5TreeBuilder::~nsHtml5TreeBuilder() {
   mOpQueue.Clear();
 }
 
-static void getTypeString(nsHtml5String& aType, nsAString& aTypeString) {
-  aType.ToString(aTypeString);
-
-  // Since `typeString` after trimming and lowercasing is only checked
-  // for "module" and " importmap", we don't need to remember
-  // pre-trimming emptiness here.
-
-  // ASCII whitespace https://infra.spec.whatwg.org/#ascii-whitespace:
-  // U+0009 TAB, U+000A LF, U+000C FF, U+000D CR, or U+0020 SPACE.
-  static const char kASCIIWhitespace[] = "\t\n\f\r ";
-  aTypeString.Trim(kASCIIWhitespace);
-}
-
 nsIContentHandle* nsHtml5TreeBuilder::createElement(
     int32_t aNamespace, nsAtom* aName, nsHtml5HtmlAttributes* aAttributes,
     nsIContentHandle* aIntendedParent, nsHtml5ContentCreatorFunction aCreator) {
@@ -471,24 +471,44 @@ nsIContentHandle* nsHtml5TreeBuilder::createElement(
   if (mBuilder) {
     nsIContent* intendedParent =
         aIntendedParent ? static_cast<nsIContent*>(aIntendedParent) : nullptr;
+    nsIContent* insertionParent =
+        intendedParent ? nsHtml5TreeOperation::ResolvePatchingLocation(
+                             intendedParent, mBuilder)
+                             .mParent
+                       : nullptr;
 
     // intendedParent == nullptr is a special case where the
     // intended parent is the document. FIXME(emilio): Seems using
     // mBuilder->GetNodeInfoManager() should always be fine?
-    nsNodeInfoManager* nodeInfoManager = intendedParent
-                                             ? intendedParent->NodeInfoManager()
-                                             : mBuilder->GetNodeInfoManager();
+    nsNodeInfoManager* nodeInfoManager =
+        insertionParent ? insertionParent->NodeInfoManager()
+                        : mBuilder->GetNodeInfoManager();
 
+    mozilla::Maybe<RefPtr<mozilla::dom::CustomElementRegistry>>
+        contextRegistry = mCustomElementRegistry;
     if (MOZ_UNLIKELY(mSanitizerState)) {
       mSanitizerState->EnsureTokenSanitized(aNamespace, aName, aAttributes);
+      if (mSanitizerState->TokenAction() !=
+          mozilla::dom::SanitizerElementAction::Keep) {
+        // An element the sanitizer does not keep is never inserted; a null
+        // registry keeps it, and by inheritance its subtree, from enqueuing
+        // custom element reactions.
+        insertionParent = nullptr;
+        contextRegistry =
+            mozilla::Some(RefPtr<mozilla::dom::CustomElementRegistry>(nullptr));
+      } else if (insertionParent) {
+        // A kept child of a "Replace with children" element is created
+        // against the parent it is actually inserted into.
+        insertionParent = mSanitizerState->LocationFor(insertionParent).mParent;
+      }
     }
 
     nsIContent* elem;
     if (aNamespace == kNameSpaceID_XHTML) {
       elem = nsHtml5TreeOperation::CreateHTMLElement(
           aName, aAttributes, mozilla::dom::FROM_PARSER_FRAGMENT,
-          nodeInfoManager, mBuilder, aCreator.html, intendedParent,
-          mCustomElementRegistry);
+          nodeInfoManager, mBuilder, aCreator.html, insertionParent,
+          contextRegistry);
     } else if (aNamespace == kNameSpaceID_SVG) {
       elem = nsHtml5TreeOperation::CreateSVGElement(
           aName, aAttributes, mozilla::dom::FROM_PARSER_FRAGMENT,
@@ -510,6 +530,13 @@ nsIContentHandle* nsHtml5TreeBuilder::createElement(
     return elem;
   }
 
+  return createElementWithoutBuilder(aNamespace, aName, aAttributes,
+                                     aIntendedParent, aCreator);
+}
+
+nsIContentHandle* nsHtml5TreeBuilder::createElementWithoutBuilder(
+    int32_t aNamespace, nsAtom* aName, nsHtml5HtmlAttributes* aAttributes,
+    nsIContentHandle* aIntendedParent, nsHtml5ContentCreatorFunction aCreator) {
   nsIContentHandle* content = AllocateContentHandle();
   nsHtml5TreeOperation* treeOp = mOpQueue.AppendElement(mozilla::fallible);
   if (MOZ_UNLIKELY(!treeOp)) {
@@ -599,7 +626,7 @@ nsIContentHandle* nsHtml5TreeBuilder::createElement(
           nsHtml5String type =
               aAttributes->getValue(nsHtml5AttributeName::ATTR_TYPE);
           nsAutoString typeString;
-          getTypeString(type, typeString);
+          type.ToString(typeString);
 
           bool isModule = typeString.LowerCaseEqualsASCII("module");
           bool importmap = typeString.LowerCaseEqualsASCII("importmap");
@@ -914,12 +941,14 @@ nsIContentHandle* nsHtml5TreeBuilder::createElement(
           if (url) {
             nsHtml5String crossOrigin =
                 aAttributes->getValue(nsHtml5AttributeName::ATTR_CROSSORIGIN);
+            nsHtml5String referrerPolicy = aAttributes->getValue(
+                nsHtml5AttributeName::ATTR_REFERRERPOLICY);
             nsHtml5String fetchPriority =
                 aAttributes->getValue(nsHtml5AttributeName::ATTR_FETCHPRIORITY);
 
             mSpeculativeLoadQueue.AppendElement()->InitImage(
-                url, crossOrigin, /* aMedia = */ nullptr, nullptr, nullptr,
-                nullptr, false, fetchPriority, nullptr);
+                url, crossOrigin, /* aMedia = */ nullptr, referrerPolicy,
+                nullptr, nullptr, false, fetchPriority, nullptr);
           }
         } else if (nsGkAtoms::script == aName) {
           nsHtml5TreeOperation* treeOp =
@@ -938,7 +967,7 @@ nsIContentHandle* nsHtml5TreeBuilder::createElement(
           nsHtml5String type =
               aAttributes->getValue(nsHtml5AttributeName::ATTR_TYPE);
           nsAutoString typeString;
-          getTypeString(type, typeString);
+          type.ToString(typeString);
 
           bool isModule = typeString.LowerCaseEqualsASCII("module");
           bool importmap = typeString.LowerCaseEqualsASCII("importmap");
@@ -1045,7 +1074,7 @@ nsIContentHandle* nsHtml5TreeBuilder::createElement(
         nsHtml5String type =
             aAttributes->getValue(nsHtml5AttributeName::ATTR_TYPE);
         nsAutoString typeString;
-        getTypeString(type, typeString);
+        type.ToString(typeString);
 
         mCurrentHtmlScriptCannotDocumentWriteOrBlock =
             typeString.LowerCaseEqualsASCII("module") ||
@@ -1216,7 +1245,7 @@ void nsHtml5TreeBuilder::detachFromParent(nsIContentHandle* aElement) {
 void nsHtml5TreeBuilder::SanitizedAppendElement(nsIContent* aChild,
                                                 nsIContent* aParent) {
   mozilla::Maybe<SanitizerState::Location> location =
-      mSanitizerState->ResolveLocationForChild(aChild, aParent);
+      mSanitizerState->ResolveLocationForChild(aChild, aParent, mBuilder);
   if (!location) {
     return;
   }
@@ -1296,8 +1325,12 @@ void nsHtml5TreeBuilder::SanitizedFosterParentCharacters(
       SanitizerState::FosterLocation(aStackParent, aTable);
   SanitizerState::Location location =
       mSanitizerState->LocationFor(foster.mParent, foster.mBefore);
-  nsresult rv = nsHtml5TreeOperation::InsertTextBefore(
-      aBuffer, aLength, location.mParent, location.mBefore, mBuilder);
+  nsresult rv =
+      location.mBefore
+          ? nsHtml5TreeOperation::InsertTextBefore(
+                aBuffer, aLength, location.mParent, location.mBefore, mBuilder)
+          : nsHtml5TreeOperation::AppendText(aBuffer, aLength, location.mParent,
+                                             mBuilder);
   if (NS_FAILED(rv)) {
     MarkAsBrokenAndRequestSuspensionWithBuilder(rv);
   }
@@ -1309,7 +1342,7 @@ void nsHtml5TreeBuilder::SanitizedFosterParentChild(nsIContent* aChild,
   SanitizerState::Location foster =
       SanitizerState::FosterLocation(aStackParent, aTable);
   mozilla::Maybe<SanitizerState::Location> location =
-      mSanitizerState->ResolveLocationForChild(aChild, foster.mParent,
+      mSanitizerState->ResolveLocationForChild(aChild, foster.mParent, mBuilder,
                                                foster.mBefore);
   if (!location) {
     return;
@@ -1328,6 +1361,7 @@ void nsHtml5TreeBuilder::insertFosterParentedCharacters(
   MOZ_ASSERT(aTable, "Null table");
   MOZ_ASSERT(aStackParent, "Null stack parent");
   MOZ_ASSERT(!aStart, "aStart must always be zero.");
+  MOZ_ASSERT(!mBorrowableText.IsBorrowed(), "Table modes never borrow text.");
 
   if (mBuilder) {
     if (MOZ_UNLIKELY(mSanitizerState)) {
@@ -1406,8 +1440,15 @@ void nsHtml5TreeBuilder::SanitizedAppendCharacters(nsIContent* aParent,
                                                    char16_t* aBuffer,
                                                    int32_t aLength) {
   SanitizerState::Location location = mSanitizerState->LocationFor(aParent);
-  nsresult rv = nsHtml5TreeOperation::InsertTextBefore(
-      aBuffer, aLength, location.mParent, location.mBefore, mBuilder);
+  // AppendText() resolves template patching before it looks for a text node
+  // to merge with, so dropping an element between two runs of patched text
+  // still yields a single text node.
+  nsresult rv =
+      location.mBefore
+          ? nsHtml5TreeOperation::InsertTextBefore(
+                aBuffer, aLength, location.mParent, location.mBefore, mBuilder)
+          : nsHtml5TreeOperation::AppendText(aBuffer, aLength, location.mParent,
+                                             mBuilder);
   if (NS_FAILED(rv)) {
     MarkAsBrokenAndRequestSuspensionWithBuilder(rv);
   }
@@ -1419,6 +1460,14 @@ void nsHtml5TreeBuilder::appendCharacters(nsIContentHandle* aParent,
   MOZ_ASSERT(aBuffer, "Null buffer");
   MOZ_ASSERT(aParent, "Null parent");
   MOZ_ASSERT(!aStart, "aStart must always be zero.");
+  MOZ_ASSERT(!mBorrowableText.IsBorrowed() || aBuffer == charBuffer);
+  MOZ_ASSERT(!mBorrowableText.IsBorrowed() ||
+                 (mode != IN_TABLE && mode != IN_TABLE_BODY && mode != IN_ROW),
+             "charBufferContainsNonWhitespace() reads charBuffer");
+
+  if (char16_t* borrowed = mBorrowableText.Take()) {
+    aBuffer = borrowed;
+  }
 
   if (mBuilder) {
     if (MOZ_UNLIKELY(mSanitizerState)) {
@@ -1591,7 +1640,12 @@ void nsHtml5TreeBuilder::appendProcessingInstruction(nsIContentHandle* aParent,
     nsDependentSubstring data(aBuffer, aLength);
     nsresult rv;
     if (MOZ_UNLIKELY(mSanitizerState)) {
-      if (!mSanitizerState->CommentsAllowed()) {
+      // https://html.spec.whatwg.org/#insert-a-processing-instruction
+      // Step 2. If the parser's parser sanitizer configuration is non-null
+      // and the parser's parser sanitizer configuration does not allow
+      // processing instruction target piTarget, then return.
+      RefPtr<nsAtom> targetAtom = NS_AtomizeMainThread(target);
+      if (!mSanitizerState->ShouldAllowProcessingInstruction(targetAtom)) {
         return;
       }
       SanitizerState::Location location =
@@ -1802,16 +1856,6 @@ void nsHtml5TreeBuilder::elementPushed(int32_t aNamespace, nsAtom* aName,
     treeOp->Init(mozilla::AsVariant(opStartLayout()));
     return;
   }
-  if (nsIContent::RequiresDoneCreatingElement(kNameSpaceID_XHTML, aName)) {
-    if (mBuilder) {
-      nsHtml5TreeOperation::DoneCreatingElement(
-          static_cast<nsIContent*>(aElement));
-    } else {
-      opDoneCreatingElement operation(aElement);
-      mOpQueue.AppendElement()->Init(mozilla::AsVariant(operation));
-    }
-    return;
-  }
   if (mGenerateSpeculativeLoads && aName == nsGkAtoms::picture) {
     // See comments in nsHtml5SpeculativeLoad.h about <picture> preloading
     mSpeculativeLoadQueue.AppendElement()->InitOpenPicture();
@@ -1853,6 +1897,17 @@ void nsHtml5TreeBuilder::elementPopped(int32_t aNamespace, nsAtom* aName,
     }
     opDoneAddingChildren operation(aElement);
     treeOp->Init(mozilla::AsVariant(operation));
+  }
+
+  if (aNamespace == kNameSpaceID_XHTML && aName == nsGkAtoms::_template &&
+      mozilla::StaticPrefs::dom_template_for_enabled()) {
+    if (mBuilder) {
+      nsHtml5TreeOperation::FinishTemplatePatching(
+          static_cast<nsIContent*>(aElement), mBuilder);
+    } else {
+      opFinishTemplatePatching operation(aElement);
+      mOpQueue.AppendElement()->Init(mozilla::AsVariant(operation));
+    }
   }
 
   if (aNamespace == kNameSpaceID_MathML) {
@@ -1986,9 +2041,32 @@ void nsHtml5TreeBuilder::elementPopped(int32_t aNamespace, nsAtom* aName,
 
 void nsHtml5TreeBuilder::accumulateCharacters(const char16_t* aBuf,
                                               int32_t aStart, int32_t aLength) {
+  const char16_t* src = aBuf + aStart;
+  if (!charBufferLen && aLength && mBorrowableText.TryBorrow(src, aLength)) {
+    charBufferLen = aLength;
+    return;
+  }
+  AppendToCharBuffer(src, aLength);
+}
+
+void nsHtml5TreeBuilder::accumulateCharactersForced(const char16_t* aBuf,
+                                                    int32_t aStart,
+                                                    int32_t aLength) {
+  AppendToCharBuffer(aBuf + aStart, aLength);
+}
+
+void nsHtml5TreeBuilder::CopyBorrowedText() {
+  memcpy(charBuffer, mBorrowableText.Take(), sizeof(char16_t) * charBufferLen);
+}
+
+MOZ_ALWAYS_INLINE void nsHtml5TreeBuilder::AppendToCharBuffer(
+    const char16_t* aSrc, int32_t aLength) {
   MOZ_RELEASE_ASSERT(charBufferLen + aLength <= charBuffer.length,
                      "About to memcpy past the end of the buffer!");
-  memcpy(charBuffer + charBufferLen, aBuf + aStart, sizeof(char16_t) * aLength);
+  if (MOZ_UNLIKELY(mBorrowableText.IsBorrowed())) {
+    CopyBorrowedText();
+  }
+  memcpy(charBuffer + charBufferLen, aSrc, sizeof(char16_t) * aLength);
   charBufferLen += aLength;
 }
 
@@ -2433,7 +2511,7 @@ void nsHtml5TreeBuilder::EnableViewSource(nsHtml5Highlighter* aHighlighter) {
 
 void nsHtml5TreeBuilder::errDeepTree() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errDeepTree");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-deep-tree");
   } else if (!mBuilder) {
     nsHtml5TreeOperation* treeOp = mOpQueue.AppendElement();
     MOZ_ASSERT(treeOp, "Tree op allocation failed.");
@@ -2444,128 +2522,143 @@ void nsHtml5TreeBuilder::errDeepTree() {
 
 void nsHtml5TreeBuilder::errStrayStartTag(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errStrayStartTag2", aName);
+    mViewSource->AddErrorToCurrentRun("html-parser-error-stray-start-tag",
+                                      aName);
   }
 }
 
 void nsHtml5TreeBuilder::errStrayEndTag(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errStrayEndTag", aName);
+    mViewSource->AddErrorToCurrentRun("html-parser-error-stray-end-tag", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errUnclosedElements(int32_t aIndex, nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errUnclosedElements", aName);
+    mViewSource->AddErrorToCurrentRun("html-parser-error-unclosed-elements",
+                                      aName);
   }
 }
 
 void nsHtml5TreeBuilder::errUnclosedElementsImplied(int32_t aIndex,
                                                     nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errUnclosedElementsImplied", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-unclosed-elements-implied", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errUnclosedElementsCell(int32_t aIndex) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errUnclosedElementsCell");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-unclosed-elements-cell");
   }
 }
 
 void nsHtml5TreeBuilder::errStrayDoctype() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errStrayDoctype");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-stray-doctype");
   }
 }
 
 void nsHtml5TreeBuilder::errAlmostStandardsDoctype() {
   if (MOZ_UNLIKELY(mViewSource) && !forceNoQuirks) {
-    mViewSource->AddErrorToCurrentRun("errAlmostStandardsDoctype");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-almost-standards-doctype");
   }
 }
 
 void nsHtml5TreeBuilder::errQuirkyDoctype() {
   if (MOZ_UNLIKELY(mViewSource) && !forceNoQuirks) {
-    mViewSource->AddErrorToCurrentRun("errQuirkyDoctype");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-quirky-doctype");
   }
 }
 
 void nsHtml5TreeBuilder::errNonSpaceInTrailer() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNonSpaceInTrailer");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-non-space-in-trailer");
   }
 }
 
 void nsHtml5TreeBuilder::errNonSpaceAfterFrameset() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNonSpaceAfterFrameset");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-non-space-after-frameset");
   }
 }
 
 void nsHtml5TreeBuilder::errNonSpaceInFrameset() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNonSpaceInFrameset");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-non-space-in-frameset");
   }
 }
 
 void nsHtml5TreeBuilder::errNonSpaceAfterBody() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNonSpaceAfterBody");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-non-space-after-body");
   }
 }
 
 void nsHtml5TreeBuilder::errNonSpaceInColgroupInFragment() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNonSpaceInColgroupInFragment");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-non-space-in-colgroup-in-fragment");
   }
 }
 
 void nsHtml5TreeBuilder::errNonSpaceInNoscriptInHead() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNonSpaceInNoscriptInHead");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-non-space-in-noscript-in-head");
   }
 }
 
 void nsHtml5TreeBuilder::errFooBetweenHeadAndBody(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errFooBetweenHeadAndBody", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-foo-between-head-and-body", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errStartTagWithoutDoctype() {
   if (MOZ_UNLIKELY(mViewSource) && !forceNoQuirks) {
-    mViewSource->AddErrorToCurrentRun("errStartTagWithoutDoctype");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-start-tag-without-doctype");
   }
 }
 
 void nsHtml5TreeBuilder::errNoSelectInTableScope() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNoSelectInTableScope");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-no-select-in-table-scope");
   }
 }
 
 void nsHtml5TreeBuilder::errStartSelectWhereEndSelectExpected() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errStartSelectWhereEndSelectExpected");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-start-select-where-end-select-expected");
   }
 }
 
 void nsHtml5TreeBuilder::errStartTagWithSelectOpen(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errStartTagWithSelectOpen", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-start-tag-with-select-open", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errBadStartTagInNoscriptInHead(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errBadStartTagInNoscriptInHead", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-bad-start-tag-in-noscript-in-head", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errImage() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errImage");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-image");
   }
 }
 
@@ -2577,153 +2670,169 @@ void nsHtml5TreeBuilder::errIsindex() {
 
 void nsHtml5TreeBuilder::errFooSeenWhenFooOpen(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errFooSeenWhenFooOpen2", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-foo-seen-when-foo-open", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errHeadingWhenHeadingOpen() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errHeadingWhenHeadingOpen");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-heading-when-heading-open");
   }
 }
 
 void nsHtml5TreeBuilder::errFramesetStart() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errFramesetStart");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-frameset-start");
   }
 }
 
 void nsHtml5TreeBuilder::errNoCellToClose() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNoCellToClose");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-no-cell-to-close");
   }
 }
 
 void nsHtml5TreeBuilder::errStartTagInTable(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errStartTagInTable", aName);
+    mViewSource->AddErrorToCurrentRun("html-parser-error-start-tag-in-table",
+                                      aName);
   }
 }
 
 void nsHtml5TreeBuilder::errFormWhenFormOpen() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errFormWhenFormOpen");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-form-when-form-open");
   }
 }
 
 void nsHtml5TreeBuilder::errTableSeenWhileTableOpen() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errTableSeenWhileTableOpen");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-table-seen-while-table-open");
   }
 }
 
 void nsHtml5TreeBuilder::errStartTagInTableBody(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errStartTagInTableBody", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-start-tag-in-table-body", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errEndTagSeenWithoutDoctype() {
   if (MOZ_UNLIKELY(mViewSource) && !forceNoQuirks) {
-    mViewSource->AddErrorToCurrentRun("errEndTagSeenWithoutDoctype");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-end-tag-seen-without-doctype");
   }
 }
 
 void nsHtml5TreeBuilder::errEndTagAfterBody() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errEndTagAfterBody");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-end-tag-after-body");
   }
 }
 
 void nsHtml5TreeBuilder::errEndTagSeenWithSelectOpen(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errEndTagSeenWithSelectOpen", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-end-tag-seen-with-select-open", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errGarbageInColgroup() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errGarbageInColgroup");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-garbage-in-colgroup");
   }
 }
 
 void nsHtml5TreeBuilder::errEndTagBr() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errEndTagBr");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-end-tag-br");
   }
 }
 
 void nsHtml5TreeBuilder::errNoElementToCloseButEndTagSeen(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNoElementToCloseButEndTagSeen",
-                                      aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-no-element-to-close-but-end-tag-seen", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errHtmlStartTagInForeignContext(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errHtmlStartTagInForeignContext", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-html-start-tag-in-foreign-context", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errNoTableRowToClose() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNoTableRowToClose");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-no-table-row-to-close");
   }
 }
 
 void nsHtml5TreeBuilder::errNonSpaceInTable() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNonSpaceInTable");
+    mViewSource->AddErrorToCurrentRun("html-parser-error-non-space-in-table");
   }
 }
 
 void nsHtml5TreeBuilder::errUnclosedChildrenInRuby() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errUnclosedChildrenInRuby");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-unclosed-children-in-ruby");
   }
 }
 
 void nsHtml5TreeBuilder::errStartTagSeenWithoutRuby(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errStartTagSeenWithoutRuby", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-start-tag-seen-without-ruby", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errSelfClosing() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentSlash("errSelfClosing");
+    mViewSource->AddErrorToCurrentSlash("html-parser-error-self-closing");
   }
 }
 
 void nsHtml5TreeBuilder::errNoCheckUnclosedElementsOnStack() {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errNoCheckUnclosedElementsOnStack");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-no-check-unclosed-elements-on-stack");
   }
 }
 
 void nsHtml5TreeBuilder::errEndTagDidNotMatchCurrentOpenElement(
     nsAtom* aName, nsAtom* aOther) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errEndTagDidNotMatchCurrentOpenElement",
-                                      aName, aOther);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-end-tag-did-not-match-current-open-element", aName,
+        aOther);
   }
 }
 
 void nsHtml5TreeBuilder::errEndTagViolatesNestingRules(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errEndTagViolatesNestingRules", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-end-tag-violates-nesting-rules", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errEndWithUnclosedElements(nsAtom* aName) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errEndWithUnclosedElements", aName);
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-end-with-unclosed-elements", aName);
   }
 }
 
 void nsHtml5TreeBuilder::errListUnclosedStartTags(int32_t aIgnored) {
   if (MOZ_UNLIKELY(mViewSource)) {
-    mViewSource->AddErrorToCurrentRun("errListUnclosedStartTags");
+    mViewSource->AddErrorToCurrentRun(
+        "html-parser-error-list-unclosed-start-tags");
   }
 }

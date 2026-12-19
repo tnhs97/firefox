@@ -12,6 +12,7 @@
 #include "mozilla/dom/ReferrerPolicyBinding.h"
 #include "mozilla/dom/ServiceWorkerDescriptor.h"
 #include "mozilla/dom/UserNavigationInvolvement.h"
+#include "nsCharsetSource.h"
 #include "nsContentUtils.h"
 #include "nsIInterceptionInfo.h"
 #include "nsILoadInfo.h"
@@ -138,14 +139,6 @@ nsresult LoadInfoArgsToLoadInfo(const mozilla::net::LoadInfoArgs& aLoadInfoArgs,
   GETTER(bool, DocumentHasUserInteracted, documentHasUserInteracted, false)    \
   SETTER(bool, DocumentHasUserInteracted)                                      \
                                                                                \
-  GETTER(bool, AllowListFutureDocumentsCreatedFromThisRedirectChain,           \
-         allowListFutureDocumentsCreatedFromThisRedirectChain, false)          \
-  SETTER(bool, AllowListFutureDocumentsCreatedFromThisRedirectChain)           \
-                                                                               \
-  GETTER(bool, NeedForCheckingAntiTrackingHeuristic,                           \
-         needForCheckingAntiTrackingHeuristic, false)                          \
-  SETTER(bool, NeedForCheckingAntiTrackingHeuristic)                           \
-                                                                               \
   GETTER(bool, SkipContentSniffing, skipContentSniffing, false)                \
   SETTER(bool, SkipContentSniffing)                                            \
                                                                                \
@@ -153,7 +146,7 @@ nsresult LoadInfoArgsToLoadInfo(const mozilla::net::LoadInfoArgs& aLoadInfoArgs,
          nsILoadInfo::HTTPS_ONLY_UNINITIALIZED)                                \
   SETTER(uint32_t, HttpsOnlyStatus)                                            \
                                                                                \
-  GETTER(bool, HstsStatus, httpsOnlyStatus, false)                             \
+  GETTER(bool, HstsStatus, hstsStatus, false)                                  \
   SETTER(bool, HstsStatus)                                                     \
                                                                                \
   GETTER(bool, HasValidUserGestureActivation, hasValidUserGestureActivation,   \
@@ -222,7 +215,11 @@ nsresult LoadInfoArgsToLoadInfo(const mozilla::net::LoadInfoArgs& aLoadInfoArgs,
   SETTER(nsILoadInfo::HTTPSUpgradeTelemetryType, HttpsUpgradeTelemetry)        \
                                                                                \
   GETTER(bool, IsNewWindowTarget, isNewWindowTarget, false)                    \
-  SETTER(bool, IsNewWindowTarget)
+  SETTER(bool, IsNewWindowTarget)                                              \
+                                                                               \
+  /* NB: TYPE_DOCUMENT implies !third-party. */                                \
+  GETTER(bool, IsInThirdPartyContext, isInThirdPartyContext, false)            \
+  SETTER(bool, IsInThirdPartyContext)
 
 // Heads-up: LoadInfoToLoadInfoArgs still needs to be manually updated.
 
@@ -395,7 +392,6 @@ class LoadInfo final : public nsILoadInfo {
 #undef DEFINE_PARAMETER
 
           bool aInitialSecurityCheckDone,
-      bool aIsThirdPartyContext,
       const Maybe<bool>& aIsThirdPartyContextToTopWindow,
       const OriginAttributes& aOriginAttributes,
       RedirectHistoryArray&& aRedirectChainIncludingInternalRedirects,
@@ -493,8 +489,6 @@ class LoadInfo final : public nsILoadInfo {
 #undef DEFINE_FIELD
 
   bool mInitialSecurityCheckDone = false;
-  // NB: TYPE_DOCUMENT implies !third-party.
-  bool mIsThirdPartyContext = false;
   Maybe<bool> mIsThirdPartyContextToTopWindow;
   OriginAttributes mOriginAttributes;
   RedirectHistoryArray mRedirectChainIncludingInternalRedirects;
@@ -524,6 +518,9 @@ class LoadInfo final : public nsILoadInfo {
 
   dom::UserNavigationInvolvement mUserNavigationInvolvement =
       dom::UserNavigationInvolvement::None;
+
+  const Encoding* mReloadEncoding = nullptr;
+  int32_t mReloadEncodingSource = kCharsetUninitialized;
 
   bool mSkipHTTPSUpgrade = false;
 };

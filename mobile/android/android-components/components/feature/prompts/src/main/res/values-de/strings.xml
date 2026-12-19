@@ -70,9 +70,9 @@
   <!-- Leave button of the dialog shown when a user is leaving a website and there is still data not saved yet, this indicates that the user wants to leave in the website. -->
   <string name="mozac_feature_prompts_before_unload_leave">Verlassen</string>
   <!-- Message shown when a site wants to create a passkey for a related domain. %1$s is the requesting site, %2$s is the related domain the passkey is for. -->
-  <string name="webauthn_related_origin_create_message">%1$s will einen Zugangsschlüssel für %2$s erstellen.</string>
+  <string name="webauthn_related_origin_create_message">%1$s möchte einen Passkey für %2$s erstellen.</string>
   <!-- Message shown when a site wants to use a passkey from a related domain. %1$s is the requesting site, %2$s is the related domain the passkey is for. -->
-  <string name="webauthn_related_origin_use_message">%1$s will einen Zugangsschlüssel für %2$s verwenden.</string>
+  <string name="webauthn_related_origin_use_message">%1$s möchte einen Passkey für %2$s verwenden.</string>
   <!-- Continue button label for WebAuthn related origin prompt. -->
   <string name="webauthn_continue">Weiter</string>
   <!-- Title of the month chooser dialog. -->
@@ -192,6 +192,10 @@
   <string name="mozac_feature_prompts_edit_credit_card_expiry_year">Jahr des Ablaufdatums</string>
   <!-- Edit credit card screen - label for the credit card security code field (CVV is the common short form in English and stands for Card Verification Value) -->
   <string name="mozac_feature_prompts_edit_credit_card_security_code">Prüfnummer (optional)</string>
+  <!-- Edit credit card screen - Error message for a security code that does not meet the 3-digit length requirement. -->
+  <string name="mozac_feature_prompts_edit_credit_card_security_code_length_error">Der Sicherheitscode muss dreistellig sein</string>
+  <!-- Edit credit card screen - Error message for a security code that does not meet the 4-digit length requirement (used for American Express cards only). -->
+  <string name="mozac_feature_prompts_edit_credit_card_security_code_amex_error">Sicherheitscodes von American Express sind vierstellig</string>
   <!-- Edit credit card screen - Error message for the security code field when the entered code is too short. -->
   <string name="mozac_feature_prompts_edit_credit_card_security_code_error">Geben Sie einen 3- oder 4-stelligen Sicherheitscode ein</string>
   <!-- Edit credit card screen - Accessibility description of the button that clears the security code field -->

@@ -12,8 +12,6 @@ import uuid
 from pathlib import Path
 from xml.dom import getDOMImplementation
 
-from mozpack.files import FileFinder
-
 from mozbuild.base import ExecutionSummary
 
 from ..frontend.data import (
@@ -206,9 +204,19 @@ class VisualStudioBackend(CommonBackend):
             sources = set(os.path.join("$(TopSrcDir)", path, s) for s in sources)
             sources = set(os.path.normpath(s) for s in sources)
 
-            finder = FileFinder(os.path.join(self.environment.topsrcdir, path))
-
-            headers = [t[0] for t in finder.find("*.h")]
+            try:
+                with os.scandir(
+                    os.path.join(self.environment.topsrcdir, path)
+                ) as entries:
+                    headers = sorted(
+                        e.name
+                        for e in entries
+                        if e.name.endswith(".h")
+                        and not e.name.startswith(".")
+                        and e.is_file()
+                    )
+            except FileNotFoundError:
+                headers = []
             headers = [
                 os.path.normpath(os.path.join("$(TopSrcDir)", path, f)) for f in headers
             ]
@@ -227,7 +235,6 @@ class VisualStudioBackend(CommonBackend):
                 "MOZ_JPEG_CFLAGS",
                 "MOZ_PNG_CFLAGS",
                 "MOZ_ZLIB_CFLAGS",
-                "MOZ_PIXMAN_CFLAGS",
             ):
                 if not config:
                     break
@@ -575,7 +582,7 @@ class VisualStudioBackend(CommonBackend):
         return project_id
 
     @staticmethod
-    def write_vs_project(
+    def write_vs_project(  # noqa: PLR0913
         fh,
         version,
         project_id,

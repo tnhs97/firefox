@@ -19,6 +19,7 @@ projects:
     - components:compose-cfr
     - components:compose-draggable
     - components:compose-menu
+    - components:compose-settings
     - components:concept-accelerometer
     - components:concept-ai-controls
     - components:concept-awesomebar
@@ -27,6 +28,7 @@ projects:
     - components:concept-fetch
     - components:concept-file-importer
     - components:concept-file-parser
+    - components:concept-firefox-accounts
     - components:concept-integrity
     - components:concept-llm
     - components:concept-menu
@@ -70,6 +72,7 @@ projects:
     - components:feature-summarize
     - components:feature-syncedtabs
     - components:feature-tab-collections
+    - components:feature-tab-settings
     - components:feature-tabdata-coordinator
     - components:feature-tabgroups-storage
     - components:feature-tabs

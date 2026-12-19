@@ -9,6 +9,7 @@
 #include "mozilla/CheckedInt.h"
 #include "mozilla/Utf16.h"
 #include "mozilla/Utf8.h"
+#include "mozilla/Utf8Iter.h"
 #include "nsString.h"
 #include "nsTArray.h"
 #include "nsUnicharUtils.h"
@@ -581,7 +582,12 @@ const nsCString& VoidCString() {
 }
 
 int32_t CompareUTF8toUTF16(const nsACString& aUTF8String,
-                           const nsAString& aUTF16String) {
+                           const nsAString& aUTF16String,
+                           bool* aHadUTF16Error) {
+  if (aHadUTF16Error) {
+    *aHadUTF16Error = false;
+  }
+
   const char* u8;
   const char* u8end;
   aUTF8String.BeginReading(u8);
@@ -607,9 +613,10 @@ int32_t CompareUTF8toUTF16(const nsACString& aUTF8String,
     if (mozilla::IsAscii(unit)) {
       scalar8 = unit.toUint8();
     } else {
-      scalar8 = LossyDecodeOneUtf8CodePoint(unit, &u8, u8end);
+      scalar8 = mozilla::LossyDecodeOneUtf8Scalar(unit, &u8, u8end);
     }
-    uint32_t scalar16 = mozilla::DecodeOneUtf16CodePoint(&u16, u16end);
+    uint32_t scalar16 =
+        mozilla::DecodeOneUtf16CodePoint(&u16, u16end, aHadUTF16Error);
     if (scalar16 == scalar8) {
       continue;
     }

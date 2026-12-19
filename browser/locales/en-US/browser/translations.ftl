@@ -123,56 +123,6 @@ translations-panel-choose-language =
 translations-panel-restore-button =
   .label = Show original
 
-## Firefox Translations language management in about:preferences.
-
-translations-manage-header = Translations
-translations-manage-settings-button =
-    .label = Settings…
-    .accesskey = t
-translations-manage-intro-2 = Set your language and site translation preferences and manage languages downloaded for offline translation.
-translations-manage-download-description = Download languages for offline translation
-translations-manage-language-download-button =
-    .label = Download
-translations-manage-language-download-all-button =
-    .label = Download all
-    .accesskey = D
-translations-manage-language-remove-button =
-    .label = Remove
-translations-manage-language-remove-all-button =
-    .label = Remove all
-    .accesskey = e
-translations-manage-error-download = There was a problem downloading the language files. Please try again.
-translations-manage-error-remove = There was an error removing the language files. Please try again.
-translations-manage-error-list = Failed to get the list of available languages for translation. Refresh the page to try again.
-
-translations-settings-title =
-    .title = Translations Settings
-    .style = min-width: 36em
-translations-settings-close-key =
-    .key = w
-translations-settings-always-translate-langs-description = Translation will happen automatically for the following languages
-translations-settings-never-translate-langs-description = Translation will not be offered for the following languages
-translations-settings-never-translate-sites-description = Translation will not be offered for the following sites
-translations-settings-languages-column =
-    .label = Languages
-translations-settings-remove-language-button =
-    .label = Remove Language
-    .accesskey = R
-translations-settings-remove-all-languages-button =
-    .label = Remove All Languages
-    .accesskey = e
-translations-settings-sites-column =
-    .label = Websites
-translations-settings-remove-site-button =
-    .label = Remove Site
-    .accesskey = S
-translations-settings-remove-all-sites-button =
-    .label = Remove All Sites
-    .accesskey = m
-translations-settings-close-dialog =
-    .buttonlabelaccept = Close
-    .buttonaccesskeyaccept = C
-
 # Text displayed in the right-click context menu for translating
 # selected text to a yet-to-be-determined language.
 main-context-menu-translate-selection =
@@ -202,6 +152,21 @@ main-context-menu-translate-link-text =
 main-context-menu-translate-link-text-to-language =
     .label = Translate Link Text to { $language }
     .accesskey = n
+
+# Text displayed in the right-click context menu for translating
+# the current page to a yet-to-be-determined language.
+main-context-menu-translate-page =
+    .label = Translate Page…
+    .accesskey = l
+
+# Text displayed in the right-click context menu for translating
+# the current page to a target language.
+#
+# Variables:
+#   $language (string) - The localized display name of the target language
+main-context-menu-translate-page-to-language =
+    .label = Translate Page to { $language }
+    .accesskey = l
 
 # Text displayed in the select translations panel header.
 select-translations-panel-header = Translation

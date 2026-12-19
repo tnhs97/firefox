@@ -351,6 +351,10 @@ class TrackBuffersManager final
     MozPromiseRequestHolder<MediaTrackDemuxer::SamplesPromise> mDemuxRequest;
     // Highest end timestamp of the last media segment demuxed.
     media::TimeUnit mLastParsedEndTime;
+    // The last audio frame dropped for being outside the append window, kept
+    // until the next frame added to the track buffer so that it primes the
+    // decoder for that frame, if they are adjacent.
+    RefPtr<MediaRawData> mPrerollSample;
 
     // If set, position where the next contiguous frame will be inserted.
     // If a discontinuity is detected, it will be unset and recalculated upon
@@ -391,6 +395,11 @@ class TrackBuffersManager final
     media::TimeUnit mNextSampleTimecode;
     // Approximation of the next sample's presentation timestamp.
     media::TimeUnit mNextSampleTime;
+    // Smallest and largest presentation time minus decode time of the video
+    // frames inserted since the last reset. A frame whose difference is not a
+    // valid finite time is not counted.
+    Maybe<media::TimeUnit> mMinCompositionOffset;
+    Maybe<media::TimeUnit> mMaxCompositionOffset;
 
     struct EvictionIndex {
       EvictionIndex() { Reset(); }
@@ -420,6 +429,7 @@ class TrackBuffersManager final
 
     void Reset() {
       ResetAppendState();
+      mPrerollSample = nullptr;
       mEvictionIndex.Reset();
       for (auto& buffer : mBuffers) {
         buffer.Clear();
@@ -428,6 +438,8 @@ class TrackBuffersManager final
       mNextGetSampleIndex.reset();
       mBufferedRanges.Clear();
       mSanitizedBufferedRanges.Clear();
+      mMinCompositionOffset.reset();
+      mMaxCompositionOffset.reset();
     }
 
     void AddSizeOfResources(MediaSourceDecoder::ResourceSizes* aSizes) const;
@@ -451,6 +463,11 @@ class TrackBuffersManager final
   // from a later buffered frame. Adds the extended time to the buffered ranges.
   void EndFramesAtNextPresentation(TrackData& aTrackData, uint32_t aStart,
                                    uint32_t aCount)
+      MOZ_REQUIRES(mTaskQueueCapability);
+  // Updates the smallest and largest composition offset of the video track
+  // with the aCount frames inserted at aStart.
+  void RecordCompositionOffsets(TrackData& aTrackData, uint32_t aStart,
+                                uint32_t aCount)
       MOZ_REQUIRES(mTaskQueueCapability);
   void UpdateHighestTimestamp(TrackData& aTrackData,
                               const media::TimeUnit& aHighestTime)

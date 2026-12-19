@@ -268,6 +268,32 @@ class TabsTrayStoreReducerTest {
     }
 
     @Test
+    fun `GIVEN the private tabs page is selected WHEN the tab search button is pressed THEN private tabs are searched`() {
+        val resultState =
+            TabsTrayReducer.reduce(
+                state = TabsTrayState(selectedPage = Page.PrivateTabs),
+                action = TabsTrayAction.TabSearchClicked,
+            )
+
+        assertTrue(resultState.tabSearchState.isPrivate)
+    }
+
+    @Test
+    fun `GIVEN the normal tabs page is selected WHEN the tab search button is pressed THEN private tabs are not searched`() {
+        val resultState =
+            TabsTrayReducer.reduce(
+                state =
+                    TabsTrayState(
+                        selectedPage = Page.NormalTabs,
+                        tabSearchState = TabSearchState(isPrivate = true),
+                    ),
+                action = TabsTrayAction.TabSearchClicked,
+            )
+
+        assertFalse(resultState.tabSearchState.isPrivate)
+    }
+
+    @Test
     fun `GIVEN the synced tab header is expanded WHEN the synced tabs header is toggled THEN the synced tabs header is collapsed`() {
         val syncedTabs = getFakeSyncedTabList()
         val initialState =
@@ -522,13 +548,13 @@ class TabsTrayStoreReducerTest {
     }
 
     @Test
-    fun `WHEN DismissInactiveTabsCFR THEN showInactiveTabsCFR is set to false`() {
+    fun `WHEN DismissInactiveTabsCfr THEN showInactiveTabsCFR is set to false`() {
         val initialState = TabsTrayState(inactiveTabs = TabsTrayState.InactiveTabsState(showCFR = true))
 
         val resultState =
             TabsTrayReducer.reduce(
                 initialState,
-                TabsTrayAction.DismissInactiveTabsCFR,
+                TabsTrayAction.DismissInactiveTabsCfr,
             )
 
         assertFalse(resultState.inactiveTabs.showCFR)
@@ -571,6 +597,7 @@ class TabsTrayStoreReducerTest {
                         privateTabs = expectedPrivateTabs,
                         selectedPrivateItemIndex = expectedSelectedPrivateTabIndex,
                         tabGroups = expectedTabGroups,
+                        tabGroupsEnabled = true,
                     )
             )
         val expectedState =
@@ -589,6 +616,7 @@ class TabsTrayStoreReducerTest {
                         selectedItemIndex = expectedSelectedPrivateTabIndex,
                     ),
                 tabGroupState = TabsTrayState.TabGroupState(groups = expectedTabGroups),
+                config = TabsTrayState.TabsTrayConfig(tabGroupsEnabled = true),
                 hasTabDataLoaded = true,
             )
         val resultState = TabsTrayReducer.reduce(state = initialState, action = action)

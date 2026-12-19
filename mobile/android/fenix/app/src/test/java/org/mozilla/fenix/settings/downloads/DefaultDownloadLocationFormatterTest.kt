@@ -4,6 +4,7 @@
 
 package org.mozilla.fenix.settings.downloads
 
+import android.annotation.SuppressLint
 import androidx.core.net.toUri
 import org.junit.Assert.assertEquals
 import org.junit.Test
@@ -44,6 +45,8 @@ class DefaultDownloadLocationFormatterTest {
     }
 
     @Test
+    // Fixture path, never touched on disk.
+    @SuppressLint("SdCardPath")
     fun `GIVEN a file path outside primary storage, WHEN getFriendlyPath is called, THEN it should be formatted correctly`() {
         val fakeAndroidFileUtils = FakeAndroidFileUtils()
         val formatter = DefaultDownloadLocationFormatter(fakeAndroidFileUtils)
@@ -98,6 +101,28 @@ class DefaultDownloadLocationFormatterTest {
         val friendlyPath = formatter.getFriendlyPath(treeUri)
 
         assertEquals("~/Download", friendlyPath)
+    }
+
+    @Test
+    fun `GIVEN an SAF tree URI with a percent sign in the folder name, WHEN getFriendlyPath is called, THEN it should keep the name as is`() {
+        val treeUri = "content://com.android.externalstorage.documents/tree/primary%3A100%25"
+        val fakeAndroidFileUtils = FakeAndroidFileUtils(getTreeDocumentId = { "primary:100%" })
+        val formatter = DefaultDownloadLocationFormatter(fakeAndroidFileUtils)
+
+        val friendlyPath = formatter.getFriendlyPath(treeUri)
+
+        assertEquals("~/100%", friendlyPath)
+    }
+
+    @Test
+    fun `GIVEN an SAF tree URI with a plus sign in the folder name, WHEN getFriendlyPath is called, THEN it should keep the name as is`() {
+        val treeUri = "content://com.android.externalstorage.documents/tree/primary%3Aa%2Bb"
+        val fakeAndroidFileUtils = FakeAndroidFileUtils(getTreeDocumentId = { "primary:a+b" })
+        val formatter = DefaultDownloadLocationFormatter(fakeAndroidFileUtils)
+
+        val friendlyPath = formatter.getFriendlyPath(treeUri)
+
+        assertEquals("~/a+b", friendlyPath)
     }
 
     @Test

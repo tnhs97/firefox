@@ -15,13 +15,11 @@
 #include "base/message_loop.h"
 #include "base/task.h"
 #include "base/thread.h"
-#include "cairo.h"
 #include "gfx2DGlue.h"
 #include "gfxConfig.h"
 #include "gfxContext.h"
 #include "gfxFT2FontBase.h"
 #include "gfxFcPlatformFontList.h"
-#include "gfxImageSurface.h"
 #include "gfxTextRun.h"
 #include "gfxUserFontSet.h"
 #include "gfxUtils.h"
@@ -29,6 +27,7 @@
 #include "mozilla/FontPropertyTypes.h"
 #include "mozilla/Monitor.h"
 #include "mozilla/Preferences.h"
+#include "mozilla/ScopeExit.h"
 #include "mozilla/StaticPrefs_gfx.h"
 #include "mozilla/StaticPrefs_layers.h"
 #include "mozilla/StaticPrefs_media.h"
@@ -50,8 +49,6 @@
 #  include "GLContextGLX.h"
 #  include "GLXLibrary.h"
 #  include "SoftwareVsyncSource.h"
-#  include "cairo-xlib.h"
-#  include "gfxXlibSurface.h"
 #  include "mozilla/X11Util.h"
 #  include "mozilla/gfx/XlibDisplay.h"
 
@@ -84,15 +81,6 @@ using namespace mozilla::widget;
 
 static FT_Library gPlatformFTLibrary = nullptr;
 
-#if defined(MOZ_X11)
-// TODO(aosmond): The envvar is deprecated. We should remove it once EGL is the
-// default in release.
-static bool IsX11EGLEnvvarEnabled() {
-  const char* eglPref = PR_GetEnv("MOZ_X11_EGL");
-  return (eglPref && *eglPref);
-}
-#endif
-
 gfxPlatformGtk::gfxPlatformGtk() {
   if (!gfxPlatform::IsHeadless()) {
     if (!gtk_init_check(nullptr, nullptr)) {
@@ -105,28 +93,10 @@ gfxPlatformGtk::gfxPlatformGtk() {
   }
 
   mIsX11Display = gfxPlatform::IsHeadless() ? false : GdkIsX11Display();
-  if (XRE_IsParentProcess()) {
-    InitX11EGLConfig();
-    if (IsWaylandDisplay() || gfxConfig::IsEnabled(Feature::X11_EGL)) {
-      gfxVars::SetUseEGL(true);
-    }
-    InitDmabufConfig();
-    if (gfxConfig::IsEnabled(Feature::DMABUF)) {
-      gfxVars::SetUseDMABuf(true);
-    }
-  }
-
-  InitBackendPrefs(GetBackendPrefs());
 
   gPlatformFTLibrary = Factory::NewFTLibrary();
   MOZ_RELEASE_ASSERT(gPlatformFTLibrary);
   Factory::SetFTLibrary(gPlatformFTLibrary);
-
-  // Bug 1714483: Force disable FXAA Antialiasing on NV drivers. This is a
-  // temporary workaround for a driver bug.
-  PR_SetEnv("__GL_ALLOW_FXAA_USAGE=0");
-
-  InitMesaThreading();
 }
 
 gfxPlatformGtk::~gfxPlatformGtk() {
@@ -135,6 +105,16 @@ gfxPlatformGtk::~gfxPlatformGtk() {
 }
 
 void gfxPlatformGtk::InitAcceleration() {
+  if (XRE_IsParentProcess()) {
+    InitDmabufConfig();
+  }
+
+  // Bug 1714483: Force disable FXAA Antialiasing on NV drivers. This is a
+  // temporary workaround for a driver bug.
+  PR_SetEnv("__GL_ALLOW_FXAA_USAGE=0");
+
+  InitMesaThreading();
+
   gfxPlatform::InitAcceleration();
 
   if (XRE_IsContentProcess()) {
@@ -142,118 +122,187 @@ void gfxPlatformGtk::InitAcceleration() {
   }
 }
 
-void gfxPlatformGtk::InitX11EGLConfig() {
-  FeatureState& feature = gfxConfig::GetFeature(Feature::X11_EGL);
-#ifdef MOZ_X11
-  feature.EnableByDefault();
-
-  if (StaticPrefs::gfx_x11_egl_force_enabled_AtStartup()) {
-    feature.UserForceEnable("Force enabled by pref");
-  } else if (IsX11EGLEnvvarEnabled()) {
-    feature.UserForceEnable("Force enabled by envvar");
-  } else if (StaticPrefs::gfx_x11_egl_force_disabled_AtStartup()) {
-    feature.UserDisable("Force disabled by pref",
-                        "FEATURE_FAILURE_USER_FORCE_DISABLED"_ns);
-  }
-
-  nsCString failureId;
-  int32_t status;
-  nsCOMPtr<nsIGfxInfo> gfxInfo = components::GfxInfo::Service();
-  if (NS_FAILED(gfxInfo->GetFeatureStatus(nsIGfxInfo::FEATURE_X11_EGL,
-                                          failureId, &status))) {
-    feature.Disable(FeatureStatus::BlockedNoGfxInfo, "gfxInfo is broken",
-                    "FEATURE_FAILURE_NO_GFX_INFO"_ns);
-  } else if (status != nsIGfxInfo::FEATURE_STATUS_OK) {
-    feature.Disable(FeatureStatus::Blocklisted, "Blocklisted by gfxInfo",
-                    failureId);
-  }
-
-  nsAutoString testType;
-  gfxInfo->GetTestType(testType);
-  // We can only use X11/EGL if we actually found the EGL library and
-  // successfully use it to determine system information in glxtest.
-  if (testType != u"EGL") {
-    feature.ForceDisable(FeatureStatus::Broken, "glxtest could not use EGL",
-                         "FEATURE_FAILURE_GLXTEST_NO_EGL"_ns);
-  }
-#else
-  feature.DisableByDefault(FeatureStatus::Unavailable, "X11 support missing",
-                           "FEATURE_FAILURE_NO_X11"_ns);
-#endif
-}
-
 void gfxPlatformGtk::InitDmabufConfig() {
-  FeatureState& feature = gfxConfig::GetFeature(Feature::DMABUF);
-  feature.EnableByDefault();
-
   nsCString failureId;
   int32_t status;
+
   nsCOMPtr<nsIGfxInfo> gfxInfo = components::GfxInfo::Service();
-  if (NS_FAILED(gfxInfo->GetFeatureStatus(nsIGfxInfo::FEATURE_DMABUF, failureId,
-                                          &status))) {
-    feature.Disable(FeatureStatus::BlockedNoGfxInfo, "gfxInfo is broken",
-                    "FEATURE_FAILURE_NO_GFX_INFO"_ns);
-  } else if (status != nsIGfxInfo::FEATURE_STATUS_OK) {
-    feature.Disable(FeatureStatus::Blocklisted, "Blocklisted by gfxInfo",
-                    failureId);
-  }
-
-  if (StaticPrefs::widget_dmabuf_force_enabled_AtStartup()) {
-    feature.UserForceEnable("Force enabled by pref");
-  } else if (!StaticPrefs::widget_dmabuf_enabled_AtStartup()) {
-    feature.UserDisable("Force disable by pref",
-                        "FEATURE_FAILURE_USER_FORCE_DISABLED"_ns);
-  }
-
-  if (!gfxVars::UseEGL()) {
-    feature.ForceDisable(FeatureStatus::Unavailable, "Requires EGL",
-                         "FEATURE_FAILURE_REQUIRES_EGL"_ns);
-  }
-
-  if (!gfxVars::WebglUseHardware()) {
-    feature.Disable(FeatureStatus::Blocklisted,
-                    "DMABuf disabled with software rendering", failureId);
-  }
-
   nsAutoCString drmRenderDevice;
   gfxInfo->GetDrmRenderDevice(drmRenderDevice);
   gfxVars::SetDrmRenderDevice(drmRenderDevice);
 
-  if (feature.IsEnabled()) {
+  FeatureState& featureDmabuf = gfxConfig::GetFeature(Feature::DMABUF);
+  featureDmabuf.EnableByDefault();
+  if (NS_FAILED(gfxInfo->GetFeatureStatus(nsIGfxInfo::FEATURE_DMABUF, failureId,
+                                          &status))) {
+    featureDmabuf.Disable(FeatureStatus::BlockedNoGfxInfo, "gfxInfo is broken",
+                          "FEATURE_FAILURE_NO_GFX_INFO"_ns);
+  } else if (status != nsIGfxInfo::FEATURE_STATUS_OK) {
+    featureDmabuf.Disable(FeatureStatus::Blocklisted, "Blocklisted by gfxInfo",
+                          failureId);
+  }
+
+  if (StaticPrefs::widget_dmabuf_force_enabled_AtStartup()) {
+    featureDmabuf.UserForceEnable("Force enabled by pref");
+  } else if (!StaticPrefs::widget_dmabuf_enabled_AtStartup()) {
+    featureDmabuf.UserDisable("Force disable by pref",
+                              "FEATURE_FAILURE_USER_FORCE_DISABLED"_ns);
+  }
+
+  if (featureDmabuf.IsEnabled()) {
     DMABufDeviceLock device;
     if (!device.GetDMABufDevice()->IsEnabled(failureId)) {
-      feature.ForceDisable(FeatureStatus::Failed, "Failed to configure",
-                           failureId);
+      featureDmabuf.ForceDisable(FeatureStatus::Failed, "Failed to configure",
+                                 failureId);
     }
-    status = nsIGfxInfo::FEATURE_STATUS_UNKNOWN;
-    gfxVars::SetUseDMABufYUVDirectComposition(
-        NS_SUCCEEDED(gfxInfo->GetFeatureStatus(
-            nsIGfxInfo::FEATURE_DMABUF_YUV_DIRECT_COMPOSITION, failureId,
-            &status)) &&
-        status == nsIGfxInfo::FEATURE_STATUS_OK);
+  }
 
+  if (featureDmabuf.IsEnabled()) {
     // Make sure we have DMABuf formats available.
-    (void)GetGlobalDMABufFormats();
+    GetGlobalDMABufFormats();
+    gfxVars::SetUseDMABuf(true);
+  }
+
+  if (gfxVars::UseDMABuf() &&
+      NS_SUCCEEDED(gfxInfo->GetFeatureStatus(
+          nsIGfxInfo::FEATURE_DMABUF_YUV_DIRECT_COMPOSITION, failureId,
+          &status)) &&
+      status == nsIGfxInfo::FEATURE_STATUS_OK) {
+    gfxVars::SetUseDMABufYUVDirectComposition(true);
+  }
+
+  FeatureState& featureExport =
+      gfxConfig::GetFeature(Feature::DMABUF_SURFACE_EXPORT);
+  featureExport.EnableByDefault();
+  if (NS_FAILED(gfxInfo->GetFeatureStatus(
+          nsIGfxInfo::FEATURE_DMABUF_SURFACE_EXPORT, failureId, &status)) ||
+      status != nsIGfxInfo::FEATURE_STATUS_OK) {
+#ifdef NIGHTLY_BUILD
+    if (StaticPrefs::widget_dmabuf_export_force_enabled_AtStartup()) {
+      featureExport.UserForceEnable("Force-enabled by pref");
+    } else
+#endif
+    {
+      featureExport.Disable(FeatureStatus::Blocked, "Blocklisted by gfxInfo",
+                            failureId);
+    }
+  }
+  CheckDmabuf(featureExport);
+  gfxVars::SetUseDMABufSurfaceExport(featureExport.IsEnabled());
+
+  FeatureState& featureDmabufWebGL =
+      gfxConfig::GetFeature(Feature::DMABUF_WEBGL);
+  featureDmabufWebGL.EnableByDefault();
+  if (!StaticPrefs::widget_dmabuf_webgl_enabled_AtStartup()) {
+    featureDmabufWebGL.UserDisable("Disabled by pref",
+                                   "FEATURE_FAILURE_DISABLED_BY_PREF"_ns);
+  }
+  if (NS_FAILED(gfxInfo->GetFeatureStatus(nsIGfxInfo::FEATURE_DMABUF_WEBGL,
+                                          failureId, &status)) ||
+      status != nsIGfxInfo::FEATURE_STATUS_OK) {
+    featureDmabufWebGL.Disable(FeatureStatus::Blocked, "Blocklisted by gfxInfo",
+                               failureId);
+  }
+  CheckDmabuf(featureDmabufWebGL);
+  gfxVars::SetUseDMABufWebGL(featureDmabufWebGL.IsEnabled());
+}
+
+bool gfxPlatformGtk::CheckDmabuf(FeatureState& aFeature) {
+  if (!gfxVars::UseDMABuf()) {
+    aFeature.ForceDisable(FeatureStatus::Unavailable, "Requires Dmabuf",
+                          "FEATURE_FAILURE_REQUIRES_DMABUF"_ns);
+    return false;
+  }
+  return true;
+}
+
+void gfxPlatformGtk::InitHDRConfig() {
+  FeatureState& featureHDR = gfxConfig::GetFeature(Feature::VIDEO_HDR);
+
+  if (!IsWaylandDisplay()) {
+    featureHDR.ForceDisable(FeatureStatus::Unavailable, "Requires Wayland",
+                            "FEATURE_FAILURE_REQUIRES_WAYLAND"_ns);
+    return;
+  }
+
+  auto setPref = MakeScopeExit([&]() {
+    gfxVars::SetVideoHDR(featureHDR.IsEnabled());
+
+    FeatureState& featureCompositor =
+        gfxConfig::GetFeature(Feature::WEBRENDER_COMPOSITOR);
+    if (featureCompositor.IsEnabled() && !featureHDR.IsEnabled() &&
+        !gfxConfig::IsEnabled(Feature::GPU_PROCESS)) {
+      featureCompositor.Disable(FeatureStatus::Blocked,
+                                "Not used, HDR and GPU process are disabled",
+                                "FEATURE_FAILURE_NOT_USED"_ns);
+      if (!featureCompositor.IsEnabled()) {
+        gfxVars::SetUseWebRenderCompositor(false);
+      }
+    }
+  });
+
+  if (!CheckDmabuf(featureHDR)) {
+    return;
+  }
+
+#ifdef MOZ_WAYLAND
+  if (featureHDR.IsEnabled()) {
+    if (gfxVars::UseSoftwareWebRender()) {
+      featureHDR.ForceDisable(FeatureStatus::Unavailable,
+                              "Requires hardware WebRender",
+                              "FEATURE_FAILURE_REQUIRES_HW_WEBRENDER"_ns);
+      return;
+    }
+
+    bool displaySupport = WaylandDisplayGet()->IsHDREnabled() &&
+                          WaylandDisplayGet()->GetFractionalScaleManager();
+    if (!displaySupport) {
+      featureHDR.Disable(FeatureStatus::Blocklisted,
+                         "Missing Wayland display HDR protocol support",
+                         "FEATURE_FAILURE_REQUIRES_DISPLAY"_ns);
+    }
+  }
+  if (featureHDR.IsEnabled() && !gfxVars::UseDMABufYUVDirectComposition()) {
+    featureHDR.Disable(
+        FeatureStatus::Unavailable,
+        "Requires YUV composition (DMABUF_YUV_DIRECT_COMPOSITION)",
+        "FEATURE_FAILURE_REQUIRES_YUV"_ns);
+  }
+  if (featureHDR.IsEnabled() &&
+      !GetGlobalDMABufFormats()->SupportsHDRComposition()) {
+    featureHDR.Disable(FeatureStatus::Unavailable,
+                       "Missing dmabuf Wayland compositor support",
+                       "FEATURE_FAILURE_REQUIRES_HDR_DMABUF"_ns);
+  }
+#endif
+
+  if (!featureHDR.IsEnabled() &&
+      StaticPrefs::gfx_color_management_hdr_force_enabled()) {
+    featureHDR.UserForceEnable("Force enabled by pref");
   }
 }
 
+void gfxPlatformGtk::InitPlatformGPUProcessPrefs() {
+  FeatureState& feature = gfxConfig::GetFeature(Feature::GPU_PROCESS);
+
+  // GPU process uses WebRender compositor and dmabuf on Wayland.
+  if (IsWaylandDisplay() && !CheckDmabuf(feature)) {
+    return;
+  }
+
+  // GPU process also needs WEBRENDER_COMPOSITOR but we configure that
+  // together with HDR setup at InitHDRConfig().
+}
+
 void gfxPlatformGtk::InitPlatformHardwareVideoConfig() {
+  // Init HDR video playback setup first
+  InitHDRConfig();
+
   FeatureState& featureDec =
       gfxConfig::GetFeature(Feature::HARDWARE_VIDEO_DECODING);
-  if (!gfxVars::UseEGL()) {
-    featureDec.ForceDisable(FeatureStatus::Unavailable, "Requires EGL",
-                            "FEATURE_FAILURE_REQUIRES_EGL"_ns);
-    gfxConfig::ForceDisable(Feature::HARDWARE_VIDEO_ENCODING,
-                            FeatureStatus::Unavailable, "Requires EGL",
-                            "FEATURE_FAILURE_REQUIRES_EGL"_ns);
-  }
-  if (!gfxVars::UseDMABuf()) {
-    featureDec.ForceDisable(FeatureStatus::Unavailable, "Requires DMABUF",
-                            "FEATURE_FAILURE_REQUIRES_DMABUF"_ns);
-    gfxConfig::ForceDisable(Feature::HARDWARE_VIDEO_ENCODING,
-                            FeatureStatus::Unavailable, "Requires DMABUF",
-                            "FEATURE_FAILURE_REQUIRES_DMABUF"_ns);
-  }
+
+  CheckDmabuf(featureDec);
+  CheckDmabuf(gfxConfig::GetFeature(Feature::HARDWARE_VIDEO_ENCODING));
 
   if (!featureDec.IsEnabled()) {
     return;
@@ -306,22 +355,17 @@ void gfxPlatformGtk::InitWebRenderConfig() {
   // HDR requires compositor to work
 #if defined(MOZ_WAYLAND)
   if (feature.IsEnabled()) {
-    if (!IsWaylandDisplay()) {
+    if (!IsWaylandDisplay() || !widget::WaylandDisplayGet()) {
       feature.ForceDisable(FeatureStatus::Unavailable,
                            "Wayland support missing",
                            "FEATURE_FAILURE_NO_WAYLAND"_ns);
-    } else if (gfxConfig::IsEnabled(Feature::WEBRENDER) &&
-               !gfxConfig::IsEnabled(Feature::DMABUF)) {
-      // We use zwp_linux_dmabuf_v1 and GBM directly to manage FBOs. In theory
-      // this is also possible vie EGLstreams, but we don't bother to implement
-      // it as recent NVidia drivers support GBM and DMABuf as well.
-      feature.ForceDisable(FeatureStatus::Unavailable,
-                           "Hardware Webrender requires DMAbuf support",
-                           "FEATURE_FAILURE_NO_DMABUF"_ns);
     } else if (!widget::WaylandDisplayGet()->GetViewporter()) {
       feature.ForceDisable(FeatureStatus::Unavailable,
                            "Requires wp_viewporter protocol support",
                            "FEATURE_FAILURE_REQUIRES_WPVIEWPORTER"_ns);
+    } else if (gfxConfig::IsEnabled(Feature::WEBRENDER)) {
+      // We use zwp_linux_dmabuf_v1 and GBM directly to manage FBOs.
+      CheckDmabuf(feature);
     }
   }
 #else  // MOZ_WAYLAND
@@ -364,7 +408,7 @@ void gfxPlatformGtk::InitMesaThreading() {
   }
 
   // Enabling glthread crashes on X11/EGL, see bug 1670545
-  if (gfxConfig::IsEnabled(Feature::X11_EGL) && IsX11Display()) {
+  if (IsX11Display()) {
     featureMesaThreading.Disable(FeatureStatus::Failed,
                                  "No glthread with EGL and X11",
                                  "FEATURE_FAILURE_EGL_X11"_ns);
@@ -373,43 +417,6 @@ void gfxPlatformGtk::InitMesaThreading() {
   if (!featureMesaThreading.IsEnabled()) {
     PR_SetEnv("mesa_glthread=false");
   }
-}
-
-already_AddRefed<gfxASurface> gfxPlatformGtk::CreateOffscreenSurface(
-    const IntSize& aSize, gfxImageFormat aFormat) {
-  if (!Factory::AllowedSurfaceSize(aSize)) {
-    return nullptr;
-  }
-
-  RefPtr<gfxASurface> newSurface;
-  bool needsClear = true;
-  // XXX we really need a different interface here, something that passes
-  // in more context, including the display and/or target surface type that
-  // we should try to match
-  GdkScreen* gdkScreen = gdk_screen_get_default();
-  if (gdkScreen) {
-    newSurface = new gfxImageSurface(aSize, aFormat);
-    // The gfxImageSurface ctor zeroes this for us, no need to
-    // waste time clearing again
-    needsClear = false;
-  }
-
-  if (!newSurface) {
-    // We couldn't create a native surface for whatever reason;
-    // e.g., no display, no RENDER, bad size, etc.
-    // Fall back to image surface for the data.
-    newSurface = new gfxImageSurface(aSize, aFormat);
-  }
-
-  if (newSurface->CairoStatus()) {
-    newSurface = nullptr;  // surface isn't valid for some reason
-  }
-
-  if (newSurface && needsClear) {
-    gfxUtils::ClearThebesSurface(newSurface);
-  }
-
-  return newSurface.forget();
 }
 
 nsresult gfxPlatformGtk::GetFontList(nsAtom* aLangGroup,
@@ -526,7 +533,10 @@ static nsTArray<uint8_t> GetDisplayICCProfile(Display* dpy, Window& root) {
   return result;
 }
 
+#endif  // defined(MOZ_X11)
+
 nsTArray<uint8_t> gfxPlatformGtk::GetPlatformCMSOutputProfileData() {
+  mWaylandOutput.reset();
   nsTArray<uint8_t> prefProfileData = GetPrefCMSOutputProfileData();
   if (!prefProfileData.IsEmpty()) {
     return prefProfileData;
@@ -546,9 +556,33 @@ nsTArray<uint8_t> gfxPlatformGtk::GetPlatformCMSOutputProfileData() {
   }
 
   if (!mIsX11Display) {
-    return nsTArray<uint8_t>();
+    nsTArray<uint8_t> result;
+#ifdef MOZ_WAYLAND
+    if (gfxPlatform::IsHeadless()) {
+      return result;
+    }
+    if (auto* display = widget::WaylandDisplayGet()) {
+      mWaylandOutput = display->GetOutputColorSpace();
+    }
+    if (!mWaylandOutput) {
+      return result;
+    }
+    void* mem = nullptr;
+    size_t size = 0;
+    qcms_data_create_rgb_with_gamma(mWaylandOutput->mPrimaries.mWhite,
+                                    mWaylandOutput->mPrimaries.mRGB,
+                                    mWaylandOutput->mGamma, &mem, &size);
+    if (mem) {
+      result.AppendElements(static_cast<uint8_t*>(mem), size);
+      free(mem);
+    } else {
+      mWaylandOutput.reset();
+    }
+#endif
+    return result;
   }
 
+#if defined(MOZ_X11)
   GdkDisplay* display = gdk_display_get_default();
   Display* dpy = GDK_DISPLAY_XDISPLAY(display);
   // In xpcshell tests, we never initialize X and hence don't have a Display.
@@ -633,15 +667,16 @@ nsTArray<uint8_t> gfxPlatformGtk::GetPlatformCMSOutputProfileData() {
   // XXX: It seems like we get wrong colors when using this constructed profile:
   // See bug 1696819. For now just forget that we made it.
   return nsTArray<uint8_t>();
-}
-
-#else  // defined(MOZ_X11)
-
-nsTArray<uint8_t> gfxPlatformGtk::GetPlatformCMSOutputProfileData() {
+#else
   return nsTArray<uint8_t>();
+#endif
 }
 
-#endif
+void gfxPlatformGtk::CMSOutputProfileLoaded() {
+  if (mWaylandOutput) {
+    gfxVars::SetWaylandWideGamutOutput(true);
+  }
+}
 
 bool gfxPlatformGtk::CheckVariationFontSupport() {
   // Although there was some variation/multiple-master support in FreeType
@@ -650,6 +685,13 @@ bool gfxPlatformGtk::CheckVariationFontSupport() {
   FT_Int major, minor, patch;
   FT_Library_Version(Factory::GetFTLibrary(), &major, &minor, &patch);
   return major * 1000000 + minor * 1000 + patch >= 2007001;
+}
+
+bool gfxPlatformGtk::CheckAvar2Support() {
+  // FreeType applies avar v2 since 2.13.0.
+  FT_Int major, minor, patch;
+  FT_Library_Version(Factory::GetFTLibrary(), &major, &minor, &patch);
+  return major * 1000000 + minor * 1000 + patch >= 2013000;
 }
 
 #ifdef MOZ_X11
@@ -971,12 +1013,10 @@ gfxPlatformGtk::CreateGlobalHardwareVsyncSource() {
   // is not worth it when using basic composition. Do not use it on Xwayland, as
   // Xwayland will give us a software timer as we are listening for the root
   // window, which does not have a Wayland equivalent. Don't call
-  // gl::sGLXLibrary.SupportsVideoSync() when EGL is used as NVIDIA drivers
-  // refuse to use EGL GL context when GLX was initialized first and fail
-  // silently.
+  // gl::sGLXLibrary.SupportsVideoSync() on NVIDIA drivers as they refuse to use
+  // EGL GL context when GLX was initialized first and fail silently.
   if (StaticPrefs::gfx_x11_glx_sgi_video_sync_AtStartup() &&
-      gfxConfig::IsEnabled(Feature::HW_COMPOSITING) && !isXwayland &&
-      (!gfxVars::UseEGL() || isMesa) &&
+      gfxConfig::IsEnabled(Feature::HW_COMPOSITING) && !isXwayland && isMesa &&
       gl::sGLXLibrary.SupportsVideoSync(DefaultXDisplay())) {
     RefPtr<GtkVsyncSource> vsyncSource = new GtkVsyncSource();
     if (!vsyncSource->Setup()) {

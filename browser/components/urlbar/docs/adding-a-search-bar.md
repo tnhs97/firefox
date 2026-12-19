@@ -15,12 +15,13 @@ telemetry.
 
 Subclass `UrlbarInputBase` and define your own custom element, as
 {searchfox}`SearchbarInput.mjs <browser/components/urlbar/content/SearchbarInput.mjs>`
-does for `<moz-searchbar>`. Put behavior that belongs to your element alone in
-the base class's hooks (`sapInit`, `sapConnectedCallback`,
+does for `<moz-searchbar>`. A second example is
+{searchfox}`NewtabSearchbarInput.mjs <browser/components/urlbar/content/NewtabSearchbarInput.mjs>`
+for `<moz-newtab-searchbar>`, which loads in a content process and so can
+import only content-safe modules. Put behavior that belongs to your element
+alone in the base class's hooks (`sapInit`, `sapConnectedCallback`,
 `sapDisconnectedCallback`, `initSapContextMenuItems`,
-`handleEmptyValueNavigation`) rather than in `sapName` checks in the base. The
-New Tab search bar predates this and still runs on `<moz-urlbar>`
-([Bug 2077531](https://bugzilla.mozilla.org/show_bug.cgi?id=2077531)).
+`handleEmptyValueNavigation`) rather than in `sapName` checks in the base.
 
 Whatever creates the element has to set its `sap-name` attribute. Without it,
 the parent controller can't be created and the input does nothing.
@@ -109,12 +110,8 @@ name records wrong or missing data without an error.
   with no providers, so its queries return no results.
 - **Result groups.** `UrlbarPrefs.getResultGroups()` throws
   `Unknown SAP name` for a name its `switch` doesn't list.
-- **Engagement telemetry.** `#searchSourceToSap` in `UrlbarParentController`
-  needs a branch for the new input. Without one, an input in a tab falls through
-  to the address bar's checks and records the wrong `sap`, such as
-  `urlbar_newtab`. An input with no browser window throws instead; the error is
-  logged as `Could not record engagement:`, and the engagement, abandonment and
-  exposure events are lost.
+- **Types.** Add the name to `UrlbarSapName` in
+  `browser/components/urlbar/types/urlbar.ts`.
 - **Zero-prefix counters.** `urlbar.zeroprefix2.*` are labeled counters keyed
   by SAP name. An unlisted name counts into `__other__`.
 - **Search counts.** `BrowserSearchTelemetry.recordSearch()` logs

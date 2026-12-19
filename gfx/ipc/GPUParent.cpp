@@ -19,7 +19,6 @@
 #include "VRManager.h"
 #include "VRManagerParent.h"
 #include "VsyncBridgeParent.h"
-#include "cairo.h"
 #include "gfxConfig.h"
 #include "gfxCrashReporterUtils.h"
 #include "gfxGradientCache.h"
@@ -46,7 +45,6 @@
 #include "mozilla/ipc/CrashReporterClient.h"
 #include "mozilla/ipc/ProcessChild.h"
 #include "mozilla/ipc/ProcessUtils.h"
-#include "mozilla/layers/APZBridgeParent.h"
 #include "mozilla/layers/APZPublicUtils.h"  // for apz::InitializeGlobalState
 #include "mozilla/layers/APZThreadUtils.h"
 #include "mozilla/layers/CompositeProcessFencesHolderMap.h"
@@ -514,12 +512,6 @@ mozilla::ipc::IPCResult GPUParent::RecvInitUiCompositorController(
   return IPC_OK();
 }
 
-mozilla::ipc::IPCResult GPUParent::RecvInitAPZBridge(
-    const LayersId& aRootLayerTreeId, Endpoint<PAPZBridgeParent>&& aEndpoint) {
-  APZBridgeParent::Create(aRootLayerTreeId, std::move(aEndpoint));
-  return IPC_OK();
-}
-
 mozilla::ipc::IPCResult GPUParent::RecvInitProfiler(
     Endpoint<PProfilerChild>&& aEndpoint) {
   mProfilerController = ChildProfilerController::Create(std::move(aEndpoint));
@@ -822,7 +814,6 @@ void GPUParent::ActorDestroy(ActorDestroyReason aWhy) {
     // that would normally be handled by it.
 #ifdef NS_FREE_PERMANENT_DATA
         SkGraphics::PurgeFontCache();
-        cairo_debug_reset_static_data();
 #endif
 
 #if defined(XP_WIN)

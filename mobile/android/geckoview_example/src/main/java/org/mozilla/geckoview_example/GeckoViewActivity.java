@@ -5,7 +5,6 @@
 package org.mozilla.geckoview_example;
 
 import android.Manifest;
-import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.app.ActivityManager;
 import android.app.AlertDialog;
@@ -1134,7 +1133,7 @@ public class GeckoViewActivity extends AppCompatActivity
               } else {
                 notificationManager.notify(mLastID++, builder.build());
               }
-              runOnUiThread(notification::show);
+              notification.show();
             }
 
             @Override
@@ -1342,7 +1341,9 @@ public class GeckoViewActivity extends AppCompatActivity
       implements PictureInPictureController.SessionPictureInPicture.Delegate {
     @Override
     public void onEnterPictureInPicture(
-        final @NonNull GeckoSession session, final @NonNull String placementToken) {
+        final @NonNull GeckoSession session,
+        final @NonNull String placementToken,
+        final @NonNull PictureInPictureController.VideoDetails videoDetails) {
       final PictureInPictureActivity window = PipSessionHolder.getActiveActivity();
       final boolean windowIsUp = window != null && !window.isFinishing();
 
@@ -1664,7 +1665,6 @@ public class GeckoViewActivity extends AppCompatActivity
             });
   }
 
-  @SuppressLint("WrongThread")
   @UiThread
   private void savePdf(GeckoSession session) {
     session

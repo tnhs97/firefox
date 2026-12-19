@@ -7,11 +7,14 @@ const lazy = {};
 import {
   classMap,
   html,
+  nothing,
   when,
 } from "chrome://global/content/vendor/lit.all.mjs";
 import { searchTabList } from "chrome://browser/content/firefoxview/search-helpers.mjs";
 
 import { SidebarPage } from "./sidebar-page.mjs";
+// eslint-disable-next-line import-x/no-unassigned-import
+import "chrome://browser/content/sidebar/sidebar-tab-group.mjs";
 
 ChromeUtils.defineESModuleGetters(lazy, {
   FxAccounts: "resource://gre/modules/FxAccounts.sys.mjs",
@@ -161,7 +164,7 @@ export class SidebarOpenTabs extends SidebarPage {
   }
 
   openMenu(e) {
-    const menuPos = this.sidebarController._positionStart
+    const menuPos = this.sidebarController.positionStart
       ? "after_start"
       : "after_end";
     this._menu.openPopup(e.target, menuPos, 0, 0, false, false, e);
@@ -285,6 +288,52 @@ export class SidebarOpenTabs extends SidebarPage {
     `;
   }
 
+  /**
+   * While searching, groups are shown expanded so that their matching tabs are
+   * visible, and toggling a group does not change it in the tab strip. Starting
+   * or clearing a search renders new group elements, so each group then takes
+   * its state from the tab strip again.
+   *
+   * @param {object} group
+   * @param {Array} tabItems
+   * @param {boolean} isCurrent
+   * @returns {TemplateResult}
+   */
+  #tabGroupTemplate(group, tabItems, isCurrent) {
+    return html`<sidebar-tab-group
+      label=${group.name || nothing}
+      data-l10n-id=${group.name ? nothing : "sidebar-tab-group-unnamed"}
+      color=${group.color}
+      .expanded=${!!this.searchQuery || !group.collapsed}
+      @toggle=${e => {
+        if (this.searchQuery) {
+          return;
+        }
+        group.tabElement.collapsed = !e.target.expanded;
+        this.requestUpdate();
+      }}
+    >
+      ${this.#tabListTemplate(tabItems, isCurrent)}
+    </sidebar-tab-group>`;
+  }
+
+  #tabListTemplate(tabItems, isCurrent) {
+    return html`
+      <sidebar-tab-list
+        maxTabsLength="-1"
+        secondaryActionClass="dismiss-button"
+        .multiSelect=${false}
+        .searchQuery=${this.searchQuery}
+        .mediumView=${true}
+        .inactiveWindow=${!isCurrent}
+        .dateTimeFormat=${"time"}
+        .tabItems=${tabItems}
+        @fxview-tab-list-primary-action=${this.onPrimaryAction}
+        @fxview-tab-list-secondary-action=${this.onSecondaryAction}
+      ></sidebar-tab-list>
+    `;
+  }
+
   #windowCardTemplate(win, winID, isCurrent) {
     let items = this.getTabItemsForWindow(win);
     if (this.searchQuery) {
@@ -316,18 +365,19 @@ export class SidebarOpenTabs extends SidebarPage {
         ${when(pinnedTabItems.length, () =>
           this.#pinnedTabsTemplate(pinnedTabItems, isCurrent)
         )}
-        <sidebar-tab-list
-          maxTabsLength="-1"
-          secondaryActionClass="dismiss-button"
-          .multiSelect=${false}
-          .searchQuery=${this.searchQuery}
-          .mediumView=${true}
-          .inactiveWindow=${!isCurrent}
-          .dateTimeFormat=${"time"}
-          .tabItems=${unpinnedTabItems}
-          @fxview-tab-list-primary-action=${this.onPrimaryAction}
-          @fxview-tab-list-secondary-action=${this.onSecondaryAction}
-        ></sidebar-tab-list>
+        ${this.sortOption === "recency"
+          ? this.#tabListTemplate(unpinnedTabItems, isCurrent)
+          : this.controller
+              .sectionTabListItems(unpinnedTabItems)
+              .map(tabItems =>
+                tabItems[0].tabGroup
+                  ? this.#tabGroupTemplate(
+                      tabItems[0].tabGroup,
+                      tabItems,
+                      isCurrent
+                    )
+                  : this.#tabListTemplate(tabItems, isCurrent)
+              )}
       </moz-card>
     `;
   }

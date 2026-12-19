@@ -103,7 +103,7 @@ abstract class BasePage(protected val composeRule: AndroidComposeTestRule<HomeAc
             }
         }
 
-    override fun dismissOverlays() = dismissKnownOverlaysIfPresent()
+    override fun dismissOverlays(excluding: Set<Selector>) = dismissKnownOverlaysIfPresent(excluding)
 
     // Both layers, because they answer different questions. dump() is the readable trace and the
     // structured dumpNode records triage queries; dumpAll() additionally writes a screenshot and
@@ -261,6 +261,7 @@ abstract class BasePage(protected val composeRule: AndroidComposeTestRule<HomeAc
                             mDevice.waitForIdle()
                         }
                         is NavigationStep.WaitForIdle -> composeRule.waitForIdle()
+                        is NavigationStep.WaitUntilPresent -> mozVerify(navigationStep.selector, navigationStep.timeout)
                         is NavigationStep.PressBackUntilGone ->
                             mozPressBackUntilGone(navigationStep.selector, navigationStep.maxPresses)
                     }
@@ -486,11 +487,18 @@ abstract class BasePage(protected val composeRule: AndroidComposeTestRule<HomeAc
      * Returns true if an overlay was DETECTED and a dismiss attempted - not that it worked. Callers re-probe for their
      * own target rather than trusting this.
      *
+     * An overlay whose presence selector names the same element as one in [excluding] is skipped: a page can be both a
+     * navigation destination and a registered overlay (the Add to Home screen dialog is both), and while arriving at it
+     * its own anchor must not be mistaken for a popup to clear. Without this, a readiness poll that lands
+     * mid-entrance - one anchor up, another not yet - would dismiss the dialog it is waiting for (flaked
+     * verifyTheAddToHomeScreenSubMenuOptionTest).
+     *
      * Exercised with one registered overlay only; read the OverlayRegistry KDoc before adding more.
      */
-    fun dismissKnownOverlaysIfPresent(): Boolean {
+    fun dismissKnownOverlaysIfPresent(excluding: Set<Selector> = emptySet()): Boolean {
         var handled = false
         for (overlay in OverlayRegistry.known) {
+            if (excluding.any { it.namesSameElementAs(overlay.presence) }) continue
             if (mozVerifyElement(overlay.presence, applyPreconditions = false)) {
                 Log.i("BasePage", "⚠ Blocking overlay detected: '${overlay.name}' — attempting dismiss")
                 for (dismiss in overlay.dismiss) {
@@ -851,7 +859,9 @@ abstract class BasePage(protected val composeRule: AndroidComposeTestRule<HomeAc
         reportAround("set_slider", "Setting '${selector.description}' to $value", dumpOnFailure = true) {
             composeRule.onNodeWithTag(selector.value).run {
                 assertExists()
-                performSemanticsAction(SemanticsActions.SetProgress) { it(value).let {} }
+                performSemanticsAction(SemanticsActions.SetProgress) {
+                    val _ = it(value)
+                }
             }
         }
 

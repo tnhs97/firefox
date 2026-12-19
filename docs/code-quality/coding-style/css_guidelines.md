@@ -16,8 +16,10 @@ CSS:
 - Avoid `!important` but if you have to use it, make sure it's
   obvious why you're using it (ideally with a comment). The
   [Overriding CSS] section contains more information about this.
-  Stylelint's `declaration-no-important` rule reports it only in New Tab,
-  about:welcome and ASRouter code.
+  In `browser/` and `toolkit/`, the
+  [no-uncommented-important](/code-quality/lint/linters/stylelint-plugin-mozilla/rules/no-uncommented-important.md)
+  stylelint rule reports one without a comment; New Tab, about:welcome and
+  ASRouter code bans it with `declaration-no-important`.
 
 - Avoid magic numbers; prefer automatic sizing or alignment methods.
   Some examples to avoid:
@@ -262,8 +264,8 @@ forced colors is the regime there, while on Linux and macOS, where
 contrast entirely.
 
 [Scoping token overrides](/accessible/HCMMediaQueries.md#scoping-token-overrides-with-media-not-forced-colors)
-covers the companion case: an override that does sit in a layer still needs
-`@media (not (forced-colors))` to leave the token layer's system color in place.
+covers the companion case: an override that does sit in a layer still needs a
+guard so that the token layer's value stays in place.
 
 ### Overriding across a shadow boundary
 
@@ -320,6 +322,15 @@ The
 in Storybook lists them and says how they are generated. The
 [stylelint-plugin-mozilla/use-design-tokens](../lint/linters/stylelint-plugin-mozilla/rules/use-design-tokens.md)
 rule reports a literal value where a token is expected.
+
+Stylesheets listed in the `chrome-pixel-spacing` override in `.stylelintrc.js`
+may use px spacing without a lint error. This exempts existing px-based chrome
+styles and does not generally make px the preferred choice there: new spacing
+should use space tokens unless rem scaling with the system font is wrong for it
+(e.g. when a layout needs to stay compact and not take more space than strictly
+needed). The
+[space](../lint/linters/stylelint-plugin-mozilla/rules/use-design-tokens/space.md)
+page of the lint rule explains how space tokens scale in chrome.
 
 #### Use the variable according to its naming
 

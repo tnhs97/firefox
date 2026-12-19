@@ -138,7 +138,7 @@ class FilterNodeSoftware : public FilterNode,
   already_AddRefed<DataSourceSurface> GetInputDataSourceSurface(
       uint32_t aInputEnumIndex, const IntRect& aRect,
       FormatHint aFormatHint = CAN_HANDLE_A8,
-      ConvolveMatrixEdgeMode aEdgeMode = EDGE_MODE_NONE,
+      EdgeMode aEdgeMode = EDGE_MODE_NONE,
       const IntRect* aTransparencyPaddedSourceRect = nullptr);
 
   /**
@@ -517,7 +517,7 @@ class FilterNodeConvolveMatrixSoftware : public FilterNodeSoftware {
   Float mBias;
   IntPoint mTarget;
   IntRect mRenderRect;
-  ConvolveMatrixEdgeMode mEdgeMode;
+  EdgeMode mEdgeMode;
   Size mKernelUnitLength;
   bool mPreserveAlpha;
 };
@@ -637,6 +637,9 @@ class FilterNodeBlurXYSoftware : public FilterNodeSoftware {
 
   // Implemented by subclasses.
   virtual Size StdDeviationXY() = 0;
+
+  IntRect mRenderRect;
+  EdgeMode mEdgeMode = EDGE_MODE_NONE;
 };
 
 class FilterNodeGaussianBlurSoftware : public FilterNodeBlurXYSoftware {
@@ -647,6 +650,8 @@ class FilterNodeGaussianBlurSoftware : public FilterNodeBlurXYSoftware {
   const char* GetName() override { return "GaussianBlur"; }
   using FilterNodeSoftware::SetAttribute;
   void SetAttribute(uint32_t aIndex, Float aStdDeviation) override;
+  void SetAttribute(uint32_t aIndex, const IntRect& aSourceRect) override;
+  void SetAttribute(uint32_t aIndex, uint32_t aEdgeMode) override;
 
  protected:
   Size StdDeviationXY() override;
@@ -663,7 +668,8 @@ class FilterNodeDirectionalBlurSoftware : public FilterNodeBlurXYSoftware {
   const char* GetName() override { return "DirectionalBlur"; }
   using FilterNodeSoftware::SetAttribute;
   void SetAttribute(uint32_t aIndex, Float aStdDeviation) override;
-  void SetAttribute(uint32_t aIndex, uint32_t aBlurDirection) override;
+  void SetAttribute(uint32_t aIndex, const IntRect& aSourceRect) override;
+  void SetAttribute(uint32_t aIndex, uint32_t aValue) override;
 
  protected:
   Size StdDeviationXY() override;

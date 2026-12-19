@@ -1105,20 +1105,6 @@ class WebRenderGroupData : public WebRenderUserData {
   DIGroup mFollowingGroup;
 };
 
-enum class ItemActivity : uint8_t {
-  /// Item must not be active.
-  No = 0,
-  /// Could be active if it has no layerization cost.
-  /// Typically active if first of an item group.
-  Could = 1,
-  /// Should be active for animation unless affected by a complex mask.
-  ShouldForAnimation = 2,
-  /// Should be active unless something external makes that less useful.
-  Should = 3,
-  /// Must be active regardless of external factors.
-  Must = 4,
-};
-
 ItemActivity CombineActivity(ItemActivity a, ItemActivity b) {
   return a > b ? a : b;
 }
@@ -1133,7 +1119,7 @@ static ItemActivity IsItemProbablyActive(
     const mozilla::layers::StackingContextHelper& aSc,
     mozilla::layers::RenderRootStateManager* aManager,
     nsDisplayListBuilder* aDisplayListBuilder, bool aSiblingActive,
-    const Matrix& aTransform);
+    const Matrix& aTransform, bool aIsProbe);
 
 static ItemActivity HasActiveChildren(
     const nsDisplayList& aList, mozilla::wr::DisplayListBuilder& aBuilder,
@@ -1152,7 +1138,8 @@ static ItemActivity HasActiveChildren(
     // make them active more aggressively.
     auto childActivity =
         IsItemProbablyActive(item, aBuilder, aResources, aSc, aManager,
-                             aDisplayListBuilder, false, aTransform);
+                             aDisplayListBuilder, false, aTransform,
+                             /* aIsProbe = */ true);
     activity = CombineActivity(activity, childActivity);
     if (activity == ItemActivity::Must) {
       return activity;
@@ -1165,6 +1152,17 @@ static ItemActivity AssessBounds(const StackingContextHelper& aSc,
                                  nsDisplayListBuilder* aDisplayListBuilder,
                                  nsDisplayItem* aItem,
                                  bool aHasActivePrecedingSibling) {
+  bool snap = false;
+  return AssessBoundsActivity(
+      aItem->GetBounds(aDisplayListBuilder, &snap),
+      aItem->Frame()->PresContext()->AppUnitsPerDevPixel(),
+      aSc.GetInheritedScale(), aHasActivePrecedingSibling);
+}
+
+ItemActivity AssessBoundsActivity(const nsRect& aBounds,
+                                  int32_t aAppUnitsPerDevPixel,
+                                  const gfx::MatrixScales& aScale,
+                                  bool aHasActivePrecedingSibling) {
   // Arbitrary threshold up for adjustments. What we want to avoid here
   // is alternating between active and non active items and create a lot
   // of overlapping blobs, so we only make images active if they are
@@ -1173,17 +1171,13 @@ static ItemActivity AssessBounds(const StackingContextHelper& aSc,
   // concern.
   const float largeish = float(StaticPrefs::gfx_webrender_blob_largeish_px());
 
-  bool snap = false;
-  nsRect bounds = aItem->GetBounds(aDisplayListBuilder, &snap);
-
-  float appUnitsPerDevPixel =
-      static_cast<float>(aItem->Frame()->PresContext()->AppUnitsPerDevPixel());
+  float appUnitsPerDevPixel = static_cast<float>(aAppUnitsPerDevPixel);
 
   // Size of the item in device pixels.
-  float width = static_cast<float>(bounds.width) / appUnitsPerDevPixel *
-                aSc.GetInheritedScale().xScale;
-  float height = static_cast<float>(bounds.height) / appUnitsPerDevPixel *
-                 aSc.GetInheritedScale().yScale;
+  float width =
+      static_cast<float>(aBounds.width) / appUnitsPerDevPixel * aScale.xScale;
+  float height =
+      static_cast<float>(aBounds.height) / appUnitsPerDevPixel * aScale.yScale;
 
   // Webrender doesn't handle primitives smaller than a pixel well, so
   // avoid making them active.
@@ -1205,13 +1199,17 @@ static ItemActivity AssessBounds(const StackingContextHelper& aSc,
 //
 // We can't easily use GetLayerState because it wants a bunch of layers related
 // information.
+//
+// aIsProbe is set when the answer does not directly make aItem active, for
+// example when looking at the children of a container. Expensive checks can
+// then be skipped, at the risk of a false positive.
 static ItemActivity IsItemProbablyActive(
     nsDisplayItem* aItem, mozilla::wr::DisplayListBuilder& aBuilder,
     mozilla::wr::IpcResourceUpdateQueue& aResources,
     const mozilla::layers::StackingContextHelper& aSc,
     mozilla::layers::RenderRootStateManager* aManager,
     nsDisplayListBuilder* aDisplayListBuilder, bool aHasActivePrecedingSibling,
-    const Matrix& aTransform) {
+    const Matrix& aTransform, bool aIsProbe) {
   switch (aItem->GetType()) {
     case DisplayItemType::TYPE_TRANSFORM: {
       nsDisplayTransform* transformItem =
@@ -1271,7 +1269,7 @@ static ItemActivity IsItemProbablyActive(
       auto* textItem = static_cast<DisplaySVGText*>(aItem);
       if (StaticPrefs::gfx_webrender_svg_text() &&
           textItem->ShouldBeActive(aBuilder, aResources, aSc, aManager,
-                                   aDisplayListBuilder)) {
+                                   aDisplayListBuilder, aIsProbe)) {
         // Text is expensive to rasterize on the CPU, so it is worth a layer
         // split whatever its size.
         return ItemActivity::Should;
@@ -1376,8 +1374,8 @@ void Grouper::ConstructGroups(nsDisplayListBuilder* aDisplayListBuilder,
       }
       total++;
       if (IsItemProbablyActive(item, aBuilder, aResources, aSc, manager,
-                               mDisplayListBuilder, false,
-                               Matrix()) >= ItemActivity::Could) {
+                               mDisplayListBuilder, false, Matrix(),
+                               /* aIsProbe = */ true) >= ItemActivity::Could) {
         couldBeActive++;
       }
     }
@@ -1410,9 +1408,9 @@ void Grouper::ConstructGroups(nsDisplayListBuilder* aDisplayListBuilder,
     ++next;
     bool isLast = next == aList->end();
 
-    auto activity = IsItemProbablyActive(item, aBuilder, aResources, aSc,
-                                         manager, mDisplayListBuilder,
-                                         encounteredActiveItem, Matrix());
+    auto activity = IsItemProbablyActive(
+        item, aBuilder, aResources, aSc, manager, mDisplayListBuilder,
+        encounteredActiveItem, Matrix(), /* aIsProbe = */ false);
     auto threshold = isFirst || isLast || lowerMiddleThreshold
                          ? ItemActivity::Could
                          : ItemActivity::ShouldForAnimation;
@@ -2499,22 +2497,9 @@ Maybe<wr::ImageKey> WebRenderCommandBuilder::CreateImageProviderKey(
 }
 
 bool WebRenderCommandBuilder::PushImageProvider(
-    nsDisplayItem* aItem, image::WebRenderImageProvider* aProvider,
-    image::ImgDrawResult aDrawResult, mozilla::wr::DisplayListBuilder& aBuilder,
-    mozilla::wr::IpcResourceUpdateQueue& aResources,
-    const LayoutDeviceRect& aRect, const LayoutDeviceRect& aClip,
-    bool aRasterizedForRect, float aOpacity) {
-  return PushImageProvider(
-      aItem->Frame(), aItem->GetPerFrameKey(), aItem->BackfaceIsHidden(),
-      aItem->GetType() == DisplayItemType::TYPE_SVG_GEOMETRY, aProvider,
-      aDrawResult, aBuilder, aResources, aRect, aClip, aRasterizedForRect,
-      aOpacity);
-}
-
-bool WebRenderCommandBuilder::PushImageProvider(
     nsIFrame* aFrame, uint32_t aPerFrameKey, bool aBackfaceHidden,
-    bool aAntialiased, image::WebRenderImageProvider* aProvider,
-    image::ImgDrawResult aDrawResult, mozilla::wr::DisplayListBuilder& aBuilder,
+    image::WebRenderImageProvider* aProvider, image::ImgDrawResult aDrawResult,
+    mozilla::wr::DisplayListBuilder& aBuilder,
     mozilla::wr::IpcResourceUpdateQueue& aResources,
     const LayoutDeviceRect& aRect, const LayoutDeviceRect& aClip,
     bool aRasterizedForRect, float aOpacity) {
@@ -2527,9 +2512,10 @@ bool WebRenderCommandBuilder::PushImageProvider(
   auto rendering = wr::ToImageRendering(aFrame->UsedImageRendering());
   auto r = wr::ToLayoutRect(aRect);
   auto c = wr::ToLayoutRect(aClip);
-  aBuilder.PushImage(r, c, !aBackfaceHidden, aAntialiased, rendering,
-                     key.value(), true, wr::ColorF{1.0f, 1.0f, 1.0f, aOpacity},
-                     false, false, aRasterizedForRect);
+  aBuilder.PushImage(r, c, !aBackfaceHidden, /* aForceAntiAliasing = */ false,
+                     rendering, key.value(), true,
+                     wr::ColorF{1.0f, 1.0f, 1.0f, aOpacity}, false, false,
+                     aRasterizedForRect);
 
   return true;
 }

@@ -19,6 +19,7 @@
 #include "gc/Memory.h"
 #include "jit/FlushICache.h"  // js::jit::FlushICache
 #include "jit/JitOptions.h"
+#include "js/ProfilingFrameIterator.h"  // JS::GetJitCodeRange
 #include "threading/LockGuard.h"
 #include "threading/Mutex.h"
 #include "util/Memory.h"
@@ -29,19 +30,23 @@
 
 #ifdef XP_WIN
 #  include "mozilla/StackWalk_windows.h"
-#elif defined(__wasi__)
-#  if defined(JS_CODEGEN_WASM32)
-#    include <cstdlib>
-#  else
-// Nothing.
-#  endif
-#else
+#elif !defined(__wasi__)
 #  include <sys/mman.h>
 #  include <unistd.h>
 #endif
 
 #ifdef MOZ_VALGRIND
 #  include <valgrind/valgrind.h>
+#endif
+
+#if defined(JS_HW_INDIRECT_TARGETS) && defined(JS_CODEGEN_ARM64) && \
+    !defined(JS_SIMULATOR_ARM64) && defined(XP_LINUX)
+#  define USE_PROT_BTI
+#  include "jit/arm64/Architecture-arm64.h"
+// The sysroot headers may predate PROT_BTI.
+#  ifndef PROT_BTI
+#    define PROT_BTI 0x10
+#  endif
 #endif
 
 using namespace js;
@@ -79,18 +84,9 @@ static void* ComputeRandomAllocationAddress() {
 }
 
 #  ifdef NEED_JIT_UNWIND_HANDLING
-static js::JitExceptionHandler sJitExceptionHandler;
+static js::Win64JitExceptionHandler sJitExceptionHandler;
 static bool sHasInstalledFunctionTable = false;
 #  endif
-
-JS_PUBLIC_API void js::SetJitExceptionHandler(JitExceptionHandler handler) {
-#  ifdef NEED_JIT_UNWIND_HANDLING
-  MOZ_ASSERT(!sJitExceptionHandler);
-  sJitExceptionHandler = handler;
-#  else
-  // Just do nothing if unwind handling is disabled.
-#  endif
-}
 
 #  ifdef NEED_JIT_UNWIND_HANDLING
 #    if defined(_M_ARM64)
@@ -195,7 +191,7 @@ extern "C" NTSYSAPI DWORD NTAPI RtlAddGrowableFunctionTable(
     DWORD MaximumEntryCount, ULONG_PTR RangeBase, ULONG_PTR RangeEnd);
 
 // For an explanation of the problem being solved here, see
-// SetJitExceptionFilter in jsfriendapi.h.
+// SetWin64JitExceptionHandler in jsfriendapi.h.
 static bool RegisterExecutableMemory(void* p, size_t bytes, size_t pageSize) {
   if (!VirtualAlloc(p, pageSize, MEM_COMMIT, PAGE_READWRITE)) {
     MOZ_CRASH();
@@ -393,23 +389,6 @@ static void DecommitPages(void* addr, size_t bytes) {
   }
 }
 #elif defined(__wasi__)
-#  if defined(JS_CODEGEN_WASM32)
-static void* ReserveProcessExecutableMemory(size_t bytes) {
-  return malloc(bytes);
-}
-
-static void DeallocateProcessExecutableMemory(void* addr, size_t bytes) {
-  free(addr);
-}
-
-[[nodiscard]] static bool CommitPages(void* addr, size_t bytes,
-                                      ProtectionSetting protection) {
-  return true;
-}
-
-static void DecommitPages(void* addr, size_t bytes) {}
-
-#  else
 static void* ReserveProcessExecutableMemory(size_t bytes) {
   MOZ_CRASH("NYI for WASI.");
   return nullptr;
@@ -425,7 +404,6 @@ static void DeallocateProcessExecutableMemory(void* addr, size_t bytes) {
 static void DecommitPages(void* addr, size_t bytes) {
   MOZ_CRASH("NYI for WASI.");
 }
-#  endif
 #else  // !XP_WIN && !__wasi__
 #  ifndef MAP_NORESERVE
 #    define MAP_NORESERVE 0
@@ -529,9 +507,19 @@ static void DeallocateProcessExecutableMemory(void* addr, size_t bytes) {
   MOZ_ASSERT(!result || errno == ENOMEM);
 }
 
+static unsigned ProtExecFlags() {
+#  ifdef USE_PROT_BTI
+  // Map JIT code as BTI guarded if the kernel/CPU supports it.
+  if (ARM64Flags::GetCPUFeatures().Has(vixl::CPUFeatures::kBTI)) {
+    return PROT_EXEC | PROT_BTI;
+  }
+#  endif
+  return PROT_EXEC;
+}
+
 static unsigned ProtectionSettingToFlags(ProtectionSetting protection) {
   if (!JitOptions.writeProtectCode) {
-    return PROT_READ | PROT_WRITE | PROT_EXEC;
+    return PROT_READ | PROT_WRITE | ProtExecFlags();
   }
 #  ifdef MOZ_VALGRIND
   // If we're configured for Valgrind and running on it, use a slacker
@@ -554,7 +542,7 @@ static unsigned ProtectionSettingToFlags(ProtectionSetting protection) {
     case ProtectionSetting::Writable:
       return PROT_READ | PROT_WRITE;
     case ProtectionSetting::Executable:
-      return PROT_READ | PROT_EXEC;
+      return PROT_READ | ProtExecFlags();
   }
   MOZ_CRASH();
 }
@@ -612,6 +600,16 @@ static void DecommitPages(void* addr, size_t bytes) {
 #  endif
 }
 #endif
+
+JS_PUBLIC_API void js::SetWin64JitExceptionHandler(
+    js::Win64JitExceptionHandler handler) {
+#ifdef NEED_JIT_UNWIND_HANDLING
+  MOZ_ASSERT(!sJitExceptionHandler);
+  sJitExceptionHandler = handler;
+#else
+  // Just do nothing if unwind handling is disabled.
+#endif
+}
 
 template <size_t NumBits>
 class PageBitSet {
@@ -686,8 +684,9 @@ class ProcessExecutableMemory {
 
   // Start of the MaxCodeBytesPerProcess memory block or nullptr if
   // uninitialized. Note that this is NOT guaranteed to be aligned to
-  // ExecutableCodePageSize.
-  uint8_t* base_;
+  // ExecutableCodePageSize. It is an Atomic because JS::GetJitCodeRange reads
+  // it on other threads, such as the profiler's sampler thread.
+  mozilla::Atomic<uint8_t*, mozilla::Relaxed> base_;
 
   // The fields below should only be accessed while we hold the lock.
   Mutex lock_ MOZ_UNANNOTATED;
@@ -732,7 +731,7 @@ class ProcessExecutableMemory {
 
   uint8_t* base() const { return base_; }
 
-  bool initialized() const { return base_ != nullptr; }
+  bool initialized() const { return base() != nullptr; }
 
   size_t bytesAllocated() const {
     MOZ_ASSERT(pagesAllocated_ <= MaxCodePages);
@@ -743,21 +742,23 @@ class ProcessExecutableMemory {
     MOZ_ASSERT(initialized());
     MOZ_ASSERT(pages_.empty());
     MOZ_ASSERT(pagesAllocated_ == 0);
-    DeallocateProcessExecutableMemory(base_, MaxCodeBytesPerProcess);
+    uint8_t* base = base_;
     base_ = nullptr;
+    DeallocateProcessExecutableMemory(base, MaxCodeBytesPerProcess);
     rng_.reset();
     MOZ_ASSERT(!initialized());
   }
 
   void assertValidAddress(void* p, size_t bytes) const {
-    MOZ_RELEASE_ASSERT(p >= base_ &&
+    uint8_t* base = base_;
+    MOZ_RELEASE_ASSERT(p >= base &&
                        uintptr_t(p) + bytes <=
-                           uintptr_t(base_) + MaxCodeBytesPerProcess);
+                           uintptr_t(base) + MaxCodeBytesPerProcess);
   }
 
   bool containsAddress(const void* p) const {
-    return p >= base_ &&
-           uintptr_t(p) < uintptr_t(base_) + MaxCodeBytesPerProcess;
+    uint8_t* base = base_;
+    return p >= base && uintptr_t(p) < uintptr_t(base) + MaxCodeBytesPerProcess;
   }
 
   void* allocate(size_t bytes, ProtectionSetting protection,
@@ -824,7 +825,7 @@ void* ProcessExecutableMemory::allocate(size_t bytes,
         cursor_ = page + numPages;
       }
 
-      p = base_ + page * ExecutableCodePageSize;
+      p = base() + page * ExecutableCodePageSize;
       break;
     }
     if (!p) {
@@ -858,7 +859,7 @@ void ProcessExecutableMemory::deallocate(void* addr, size_t bytes,
   assertValidAddress(addr, bytes);
 
   size_t firstPage =
-      (static_cast<uint8_t*>(addr) - base_) / ExecutableCodePageSize;
+      (static_cast<uint8_t*>(addr) - base()) / ExecutableCodePageSize;
   size_t numPages = bytes / ExecutableCodePageSize;
 
   // Decommit before taking the lock.
@@ -920,13 +921,19 @@ bool js::jit::AddressIsInExecutableMemory(const void* p) {
   return execMemory.containsAddress(p);
 }
 
+JS_PUBLIC_API bool JS::GetJitCodeRange(const void** start, size_t* length) {
+  const void* base = execMemory.base();
+  if (!base) {
+    return false;
+  }
+  *start = base;
+  *length = MaxCodeBytesPerProcess;
+  return true;
+}
+
 bool js::jit::ReprotectRegion(void* start, size_t size,
                               ProtectionSetting protection,
                               MustFlushICache flushICache) {
-#if defined(JS_CODEGEN_WASM32)
-  return true;
-#endif
-
   // Flush ICache when making code executable, before we modify |size|.
   if (flushICache == MustFlushICache::Yes) {
     MOZ_ASSERT(protection == ProtectionSetting::Executable);

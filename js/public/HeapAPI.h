@@ -41,7 +41,7 @@ const size_t ArenaShift = 12;
 const size_t ArenaSize = size_t(1) << ArenaShift;
 const size_t ArenaMask = ArenaSize - 1;
 
-#if defined(XP_DARWIN) && defined(__aarch64__)
+#if defined(__APPLE__) && defined(__aarch64__)
 const size_t PageShift = 14;
 #else
 const size_t PageShift = 12;
@@ -493,7 +493,8 @@ enum StackKind {
 /*
  * Default maximum size for the generational nursery in bytes. This is the
  * initial value. In the browser this configured by the
- * javascript.options.mem.nursery.max_kb pref.
+ * javascript.options.mem.nursery.max_kb and
+ * javascript.options.mem.worker.nursery.max_kb prefs.
  */
 const uint32_t DefaultNurseryMaxBytes = 64 * js::gc::ChunkSize;
 
@@ -916,7 +917,7 @@ static MOZ_ALWAYS_INLINE void ExposeGCThingToActiveJS(JS::GCCellPtr thing) {
   MOZ_ASSERT(!thing.mayBeOwnedByOtherRuntime());
 
   auto* zone = JS::shadow::Zone::from(detail::GetTenuredGCThingZone(cell));
-  if (zone->needsMarkingBarrier()) {
+  if (zone->needsIncrementalBarrier()) {
     PerformIncrementalReadBarrier(thing);
   } else if (!zone->isGCPreparing() && detail::NonBlackCellIsMarkedGray(cell)) {
     MOZ_ALWAYS_TRUE(JS::UnmarkGrayGCThingRecursively(thing));
@@ -935,7 +936,8 @@ static MOZ_ALWAYS_INLINE void IncrementalReadBarrier(JS::GCCellPtr thing) {
 
   auto* cell = reinterpret_cast<TenuredCell*>(thing.asCell());
   auto* zone = JS::shadow::Zone::from(detail::GetTenuredGCThingZone(cell));
-  if (zone->needsMarkingBarrier() && !detail::TenuredCellIsMarkedBlack(cell)) {
+  if (zone->needsIncrementalBarrier() &&
+      !detail::TenuredCellIsMarkedBlack(cell)) {
     // GC things owned by other runtimes are always black.
     MOZ_ASSERT(!thing.mayBeOwnedByOtherRuntime());
     PerformIncrementalReadBarrier(thing);

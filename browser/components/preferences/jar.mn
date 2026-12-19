@@ -4,10 +4,8 @@
 
 browser.jar:
    content/browser/preferences/preferences.js
-   content/browser/preferences/extensionControlled.js
 *  content/browser/preferences/preferences.xhtml
 
-   content/browser/preferences/main.js
    content/browser/preferences/translations.js
    content/browser/preferences/fxaPairDevice.xhtml
    content/browser/preferences/fxaPairDevice.js
@@ -20,7 +18,6 @@ browser.jar:
    content/browser/preferences/etp-toggle-promo.svg
    content/browser/preferences/etp-advanced-banner.svg
    content/browser/preferences/spell-check-promo.svg
-   content/browser/preferences/OnDeviceModelManager.mjs
    content/browser/preferences/FocusHistory.mjs
    content/browser/preferences/DefaultBrowserHelper.mjs
    content/browser/preferences/config/about-firefox.mjs                 (config/about-firefox.mjs)
@@ -48,8 +45,15 @@ browser.jar:
    content/browser/preferences/config/translations.mjs                  (config/translations.mjs)
    content/browser/preferences/config/SettingGroupManager.mjs           (config/SettingGroupManager.mjs)
    content/browser/preferences/config/SettingPaneManager.mjs            (config/SettingPaneManager.mjs)
+   content/browser/preferences/settings/aiFeatures.mjs                  (settings/aiFeatures.mjs)
+   content/browser/preferences/settings/default-browser-state.mjs       (settings/default-browser-state.mjs)
+   content/browser/preferences/settings/passwords.mjs                   (settings/passwords.mjs)
+   content/browser/preferences/settings/permissions.mjs                 (settings/permissions.mjs)
+   content/browser/preferences/settings/privateBrowsing.mjs             (settings/privateBrowsing.mjs)
    content/browser/preferences/widgets/browser-language-restart-message.mjs          (widgets/browser-language-restart-message/browser-language-restart-message.mjs)
    content/browser/preferences/widgets/browser-language-restart-message.css          (widgets/browser-language-restart-message/browser-language-restart-message.css)
+   content/browser/preferences/widgets/extension-message.mjs            (widgets/extension-message/extension-message.mjs)
+   content/browser/preferences/widgets/extension-message.css            (widgets/extension-message/extension-message.css)
    content/browser/preferences/widgets/placeholder-message.mjs          (widgets/placeholder-message/placeholder-message.mjs)
    content/browser/preferences/widgets/placeholder-message.css          (widgets/placeholder-message/placeholder-message.css)
    content/browser/preferences/widgets/nav-notice.mjs                   (widgets/nav-notice/nav-notice.mjs)

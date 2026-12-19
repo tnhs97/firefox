@@ -9,6 +9,7 @@ import android.app.ActivityManager
 import android.app.ApplicationExitInfo
 import android.content.Context
 import android.os.Build
+import mozilla.components.browser.state.action.AppLifecycleAction
 import mozilla.components.browser.state.action.AwesomeBarAction
 import mozilla.components.browser.state.action.BrowserAction
 import mozilla.components.browser.state.action.ContentAction
@@ -35,11 +36,14 @@ import org.mozilla.fenix.GleanMetrics.Addons
 import org.mozilla.fenix.GleanMetrics.EngineTab as EngineMetrics
 import org.mozilla.fenix.GleanMetrics.Events
 import org.mozilla.fenix.GleanMetrics.Metrics
+import org.mozilla.fenix.GleanMetrics.Pip
+import org.mozilla.fenix.GleanMetrics.TabsTray
 import org.mozilla.fenix.GleanMetrics.Translations
 import org.mozilla.fenix.GleanMetrics.Urlbar
 import org.mozilla.fenix.components.metrics.Event
 import org.mozilla.fenix.components.metrics.MetricController
 import org.mozilla.fenix.ext.components
+import org.mozilla.fenix.ext.potentialInactiveTabs
 import org.mozilla.fenix.utils.Settings
 
 /**
@@ -87,9 +91,14 @@ class TelemetryMiddleware(
         next: (BrowserAction) -> Unit,
         action: BrowserAction,
     ) {
+        var inactiveTabIdsBeforeRemoval = emptyList<String>()
+
         // Pre process actions
 
         when (action) {
+            is TabListAction.RemoveAllNormalTabsAction -> {
+                inactiveTabIdsBeforeRemoval = store.state.potentialInactiveTabs.map { it.id }
+            }
             is TabListAction.RestoreAction -> {
                 if (androidVersionSupportsEngineTabTelemetry && !wasLastExitUserRequested()) {
                     sessionRestoredTabIds.addAll(action.tabs.map { it.state.id })
@@ -126,12 +135,21 @@ class TelemetryMiddleware(
             is EngineAction.LoadUrlAction -> {
                 metrics.track(Event.GrowthData.ConversionEvent3)
             }
+            is AppLifecycleAction.ResumeAction -> {
+                if (store.state.pictureInPictureWindow.session != null) {
+                    Pip.appForegrounded.record(NoExtras())
+                }
+            }
             else -> {
                 // no-op
             }
         }
 
         next(action)
+
+        if (action is TabListAction.RemoveAllNormalTabsAction) {
+            recordInactiveTabsRemoved(inactiveTabIdsBeforeRemoval, store.state, ACTION_TYPE_REMOVE_ALL_NORMAL)
+        }
 
         // Post process actions
         when (action) {
@@ -195,6 +213,24 @@ class TelemetryMiddleware(
     }
 
     /**
+     * Records [TabsTray.inactiveTabsRemoved] for the tabs in [inactiveTabIdsBeforeRemoval], the inactive normal tabs
+     * that existed before the action, that are no longer present in [state], the state after the action was applied.
+     */
+    private fun recordInactiveTabsRemoved(
+        inactiveTabIdsBeforeRemoval: List<String>,
+        state: BrowserState,
+        actionType: String,
+    ) {
+        val openTabIds = state.tabs.mapTo(mutableSetOf()) { it.id }
+        val count = inactiveTabIdsBeforeRemoval.count { it !in openTabIds }
+        if (count > 0) {
+            TabsTray.inactiveTabsRemoved.record(
+                TabsTray.InactiveTabsRemovedExtra(actionType = actionType, count = count)
+            )
+        }
+    }
+
+    /**
      * Collecting some engine-specific (GeckoView) telemetry.
      * https://github.com/mozilla-mobile/android-components/issues/9366
      */
@@ -214,6 +250,7 @@ class TelemetryMiddleware(
                 foregroundTab = isSelected,
                 appForeground = context.components.appStore.state.isForeground,
                 hadFormData = tab.content.hasFormData,
+                inPip = tab.content.pictureInPictureEnabled || state.pictureInPictureWindow.session?.tabId == tab.id,
             )
         )
     }
@@ -276,5 +313,9 @@ class TelemetryMiddleware(
                 )
             )
         }
+    }
+
+    private companion object {
+        const val ACTION_TYPE_REMOVE_ALL_NORMAL = "remove_all_normal"
     }
 }

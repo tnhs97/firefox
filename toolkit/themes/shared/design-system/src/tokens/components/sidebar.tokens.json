@@ -25,7 +25,7 @@
         "prefersContrast": "{card.border.color}",
         "nova": {
           "value": {
-            "default": "var(--chrome-content-separator-color)",
+            "default": "var(--chrome-content-separator-color, {card.border.color})",
             "nativeTheme": "-moz-sidebarborder"
           }
         }
@@ -69,6 +69,20 @@
           }
         }
       }
+    }
+  },
+  "max-width": {
+    "value": "75vw"
+  },
+  "min-width": {
+    "value": "14em"
+  },
+  "width": {
+    "@base": {
+      "value": "280px"
+    },
+    "narrow": {
+      "value": "118px"
     }
   }
 }

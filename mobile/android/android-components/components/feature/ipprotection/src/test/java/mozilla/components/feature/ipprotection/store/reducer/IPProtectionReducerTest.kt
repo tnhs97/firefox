@@ -14,6 +14,7 @@ import mozilla.components.concept.engine.ipprotection.CurrentAuthProvider
 import mozilla.components.concept.engine.ipprotection.IPProtectionHandler
 import mozilla.components.concept.engine.ipprotection.ProxyState
 import mozilla.components.concept.engine.ipprotection.ServiceState
+import mozilla.components.concept.sync.FxAEntryPoint
 import mozilla.components.feature.ipprotection.storage.buildIPProtectionState
 import mozilla.components.feature.ipprotection.store.ActivationOperation
 import mozilla.components.feature.ipprotection.store.CachedLocationStatus
@@ -32,11 +33,65 @@ import mozilla.components.feature.ipprotection.store.state.Recommended
 import mozilla.components.feature.ipprotection.store.state.Uninitialized
 import mozilla.components.feature.ipprotection.store.state.UsageQuota
 import org.junit.Assert.assertEquals
-import org.junit.Assert.assertThrows
 import org.junit.Test
 
 @OptIn(ExperimentalAndroidComponentsApi::class)
 class IPProtectionReducerTest {
+
+    private val testEntryPoint =
+        object : FxAEntryPoint {
+            override val entryName = "test-entry-point"
+        }
+
+    @Test
+    fun `WHEN RequestAuthentication is dispatched for an account needing authentication THEN the request is stored`() {
+        val state = buildIPProtectionState(accountStatus = AccountStatus.NeedsAuthentication)
+
+        val resultState =
+            iPProtectionReducer(
+                state,
+                IPProtectionAction.AccountAction.RequestAuthentication(testEntryPoint),
+            )
+
+        assertEquals(AccountStatus.RequestingAuthentication, resultState.accountState.status)
+        assertEquals(testEntryPoint, resultState.accountState.authEntrypoint)
+    }
+
+    @Test
+    fun `WHEN RequestAuthentication is dispatched for an account needing authorization THEN authorization is requested`() {
+        val state = buildIPProtectionState(accountStatus = AccountStatus.NeedsAuthorization)
+
+        val resultState =
+            iPProtectionReducer(
+                state,
+                IPProtectionAction.AccountAction.RequestAuthentication(testEntryPoint),
+            )
+
+        assertEquals(AccountStatus.RequestingAuthorization, resultState.accountState.status)
+        assertEquals(testEntryPoint, resultState.accountState.authEntrypoint)
+    }
+
+    @Test
+    fun `WHEN auth is awaited THEN the pending auth entry point is cleared`() {
+        val state =
+            buildIPProtectionState(accountStatus = AccountStatus.RequestingAuthentication)
+                .copy(
+                    accountState =
+                        AccountState(
+                            status = AccountStatus.RequestingAuthentication,
+                            authEntrypoint = testEntryPoint,
+                        )
+                )
+
+        val resultState =
+            iPProtectionReducer(
+                state,
+                IPProtectionAction.AccountAction.AwaitingAuth(AccountStatus.AwaitingAuthentication),
+            )
+
+        assertEquals(AccountStatus.AwaitingAuthentication, resultState.accountState.status)
+        assertNull(resultState.accountState.authEntrypoint)
+    }
 
     @Test
     fun `WHEN EligibilityChanged is dispatched THEN eligibilityStatus is updated`() {
@@ -552,17 +607,18 @@ class IPProtectionReducerTest {
     }
 
     @Test
-    fun `WHEN Toggle is dispatched while unauthenticated but the account is already authenticated THEN the invalid state is rejected`() {
-        // An authenticated account with an unauthenticated service is a contradiction the state machine cannot resolve.
+    fun `WHEN Toggle is dispatched with an authenticated account and an unauthenticated service THEN the state is left untouched`() {
+        // The engine has not reported the service ready yet (AwaitingService), so the toggle is ignored.
         val state =
             buildIPProtectionState(
                 accountStatus = AccountStatus.Authenticated,
                 serviceStatus = ServiceState.Unauthenticated,
             )
 
-        assertThrows(IllegalStateException::class.java) {
-            iPProtectionReducer(state, IPProtectionAction.ActivationAction.Toggle)
-        }
+        assertEquals(
+            state,
+            iPProtectionReducer(state, IPProtectionAction.ActivationAction.Toggle),
+        )
     }
 
     @Test
@@ -905,7 +961,10 @@ class IPProtectionReducerTest {
         val resultState =
             iPProtectionReducer(
                 state = initialState,
-                action = IPProtectionAction.LocationAction.LocationUpdateFailed(RuntimeException("unknown-error")),
+                action =
+                    IPProtectionAction.LocationAction.LocationUpdateFailed(
+                        IPProtectionHandler.RequestError(errorCode = null, cause = RuntimeException("unknown-error"))
+                    ),
             )
 
         assertEquals(LocationListUpdateState.Failed, resultState.locationState.updateState)
@@ -918,7 +977,10 @@ class IPProtectionReducerTest {
         val resultState =
             iPProtectionReducer(
                 state = initialState,
-                action = IPProtectionAction.LocationAction.LocationUpdateFailed(RuntimeException("unknown-error")),
+                action =
+                    IPProtectionAction.LocationAction.LocationUpdateFailed(
+                        IPProtectionHandler.RequestError(errorCode = null, cause = RuntimeException("unknown-error"))
+                    ),
             )
 
         assertEquals(LocationListUpdateState.NotRequested, resultState.locationState.updateState)

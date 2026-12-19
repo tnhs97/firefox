@@ -95,7 +95,10 @@ export let RemotePageAccessManager = {
       RPMSetPref: ["browser.aboutpdf.promo.dismissed"],
     },
     "about:keyboard": {
-      RPMAddMessageListener: ["CustomKeys:CapturedKey"],
+      RPMAddMessageListener: [
+        "CustomKeys:CapturedKey",
+        "CustomKeys:KeyChanged",
+      ],
       RPMGetFormatURLPref: ["app.support.baseURL"],
       RPMSendAsyncMessage: ["CustomKeys:CaptureKey"],
       RPMSendQuery: [
@@ -149,6 +152,7 @@ export let RemotePageAccessManager = {
         "browser.netError.illustration.enabled",
       ],
       RPMGetHostForDisplay: ["*"],
+      RPMGetShortDescriptionArgs: ["*"],
       RPMGetInnermostAsciiHost: ["*"],
       RPMGetHttpResponseHeader: ["*"],
       RPMIsTRROnlyFailure: ["*"],
@@ -204,7 +208,6 @@ export let RemotePageAccessManager = {
     "about:editprofile": {
       RPMSendQuery: [
         "Profiles:GetEditProfileContent",
-        "Profiles:UpdateProfileTheme",
         "Profiles:UpdateProfileAvatar",
         "Profiles:SetDesktopShortcut",
       ],
@@ -220,7 +223,6 @@ export let RemotePageAccessManager = {
     "about:newprofile": {
       RPMSendQuery: [
         "Profiles:GetNewProfileContent",
-        "Profiles:UpdateProfileTheme",
         "Profiles:UpdateProfileAvatar",
         "Profiles:GetEditProfileContent",
       ],

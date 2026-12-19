@@ -17,7 +17,11 @@ from mozperfcommon.comparisons import (
     Comparisons,
     UnknownComparisonError,
 )
-from mozperfcommon.detect import XtremeRegression, XtremeRegressionError
+from mozperfcommon.detect import (
+    XtremeRegression,
+    XtremeRegressionError,
+    regression_help,
+)
 from mozperfcommon.perfherder import PerfherderClient
 from mozperfcommon.utils import UnknownFrameworkError
 
@@ -104,6 +108,15 @@ PUSHES = {
 END_DATE = "2026-10-01T03:26:56"
 START_DATE = "2026-09-24T03:26:56"
 
+PERFCOMPARE_URL = (
+    "https://perf.compare/compare-results?baseRev=rev7&baseRepo=autoland"
+    "&newRev=landedrev&newRepo=autoland&framework=1"
+)
+XTREME_HELP_INTRO = (
+    "These results are extremely different from the recent history of these "
+    "tests in Perfherder."
+)
+
 
 SESSIONRESTORE_SUBTEST = {
     "name": "sessionrestore",
@@ -173,6 +186,7 @@ def summary(signature_id, params):
                 "push_id": push_id,
                 "job_id": job_id,
                 "push_timestamp": PUSH_TIMES[push_id],
+                "revision": f"rev{push_id}",
                 "value": value,
             }
             for push_id, job_id, value in points
@@ -221,7 +235,7 @@ def historical_min_nums(monkeypatch):
 @pytest.fixture(autouse=True)
 def ci_revision(monkeypatch):
     # Run as in CI by default, so that the history window contains PUSH_TIMES.
-    monkeypatch.setenv("GECKO_HEAD_REV", "landedrev")
+    monkeypatch.setenv("MOZ_SOURCE_CHANGESET", "landedrev")
 
 
 @pytest.fixture(autouse=True)
@@ -273,6 +287,7 @@ def test_detect(client):
                 "firefox",
             ),
             "expected_change": None,
+            "perfcompare_url": PERFCOMPARE_URL,
         },
         {
             "suite": "about_preferences_basic",
@@ -295,6 +310,7 @@ def test_detect(client):
                 "firefox",
             ),
             "expected_change": None,
+            "perfcompare_url": PERFCOMPARE_URL,
         },
         {
             "suite": "about_preferences_basic",
@@ -317,6 +333,7 @@ def test_detect(client):
                 "firefox",
             ),
             "expected_change": None,
+            "perfcompare_url": None,
         },
     ]
 
@@ -441,6 +458,7 @@ def test_detect_suite_without_value(client, session):
                 "firefox",
             ),
             "expected_change": None,
+            "perfcompare_url": PERFCOMPARE_URL,
         }
     ]
     assert [params["signature"] for params in summary_params(session)] == [13]
@@ -836,7 +854,7 @@ def test_detect_uses_ci_revision(client, session):
 
 
 def test_detect_explicit_revision_overrides_ci(client, session, monkeypatch):
-    monkeypatch.setenv("GECKO_HEAD_REV", "otherrev")
+    monkeypatch.setenv("MOZ_SOURCE_CHANGESET", "otherrev")
     XtremeRegression("linux1804-64-shippable", revision="landedrev").detect(
         perfherder_data()
     )
@@ -896,7 +914,8 @@ def test_detect_survives_treeherder_failure(client, session, caplog, path):
 
 
 def test_detect_without_revision_uses_now(client, session, monkeypatch):
-    monkeypatch.delenv("GECKO_HEAD_REV")
+    monkeypatch.delenv("MOZ_SOURCE_CHANGESET")
+    monkeypatch.delenv("GECKO_HEAD_REV", raising=False)
     before = datetime.now(timezone.utc).replace(microsecond=0)
     XtremeRegression("linux1804-64-shippable", days=3).detect(perfherder_data())
     after = datetime.now(timezone.utc)
@@ -971,7 +990,15 @@ def test_xtreme_regression_error(client):
         "  about_preferences_basic (e10s, fission) [firefox]: "
         "difference 15.00 (+13.64%)\n"
         "  about_preferences_basic preferences (e10s, fission) [firefox]: "
-        "difference -5.00 (-10.00%)"
+        "difference -5.00 (-10.00%)\n"
+        "\n"
+        + regression_help(
+            XTREME_HELP_INTRO,
+            [
+                "- Check the PerfCompare results against the previous push that "
+                f"ran the tests: {PERFCOMPARE_URL}"
+            ],
+        )
     )
 
 
@@ -993,7 +1020,53 @@ def test_xtreme_regression_error_top_regressions():
         "4 extreme regression(s) detected, top 3: "
         "suite b (-40.00%), suite d (+20.00%), suite a (+5.00%)"
     )
-    assert len(lines) == 5
+    assert lines[5:] == ["", *regression_help(XTREME_HELP_INTRO).splitlines()]
+
+
+def test_regression_help():
+    lines = regression_help("It regressed.", ["- Check the comparison"]).splitlines()
+
+    assert lines[0] == "It regressed."
+    assert "#perf-help" in lines[4]
+    assert lines[6] == "Action guide details:"
+    assert lines[8] == "- Check the comparison"
+    assert "testing/performance/common/expected_changes.yml" in lines[-1]
+    assert len(regression_help("It regressed.").splitlines()) == len(lines) - 1
+
+
+@pytest.mark.parametrize(
+    "kwargs, expected",
+    [
+        ({}, PERFCOMPARE_URL),
+        # The previous push is the latest of those the push limit keeps.
+        ({"push_limit": 2}, PERFCOMPARE_URL),
+        (
+            {"revision": "tryrev", "revision_repository": "try"},
+            "https://perf.compare/compare-results?baseRev=rev7&baseRepo=autoland"
+            "&newRev=tryrev&newRepo=try&framework=1",
+        ),
+    ],
+)
+def test_detect_perfcompare_url(client, kwargs, expected):
+    results = XtremeRegression("linux1804-64-shippable", **kwargs).detect(
+        perfherder_data()
+    )
+
+    # The search subtest has no history, so no previous push to compare with.
+    assert [result["perfcompare_url"] for result in results] == [
+        expected,
+        expected,
+        None,
+    ]
+
+
+def test_detect_perfcompare_url_without_revision(client, monkeypatch):
+    monkeypatch.delenv("MOZ_SOURCE_CHANGESET")
+    monkeypatch.delenv("GECKO_HEAD_REV", raising=False)
+
+    results = XtremeRegression("linux1804-64-shippable").detect(perfherder_data())
+
+    assert {result["perfcompare_url"] for result in results} == {None}
 
 
 def test_detect_caches_signatures(session):

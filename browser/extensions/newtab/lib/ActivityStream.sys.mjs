@@ -384,33 +384,15 @@ function getDefaultWidgetSize() {
 }
 
 /**
- * Determines the default size for the consolidated weather widget by inferring
- * what the user previously had visible before Nova was enabled. This runs at
- * startup so that existing users are migrated to the correct size without any
- * explicit one-time migration step.
- *
- * This sets a default pref, not a user pref. Users who change their size via
- * the UI are fully migrated (their choice becomes a user pref — see the
- * sentinel approach documented in WidgetsRegistry.mjs). Users who never touch
- * the UI remain dependent on this function at every startup.
- *
- * widgets.weather.size uses getValue here instead of value: "" (the approach
- * used by other widget size prefs) because the correct initial value depends
- * on the user's prior weather configuration and cannot be a static default.
+ * Infers the size the user had for the weather widget before the Weather and
+ * Weather Forecast widgets were merged, from the old weather prefs.
  *
  * - No forecast system pref → user had the classic weather widget → "small" (sidebar)
  * - Forecast enabled + display !== "detailed" → user switched to simple weather → "small"
  * - Forecast enabled + maximized → user had the large forecast widget → "large"
  * - Forecast enabled + not maximized → user had the medium forecast widget → "medium"
  */
-// @nova-cleanup(remove-pref): Do NOT fold this into the pref removal -- it does
-// not read nova.enabled, and changing it is user-data-affecting. Split it to its
-// own bug: replace with a one-time _migratePref that writes the computed size as
-// a user pref, then set widgets.weather.size to value: "" like the other widget
-// size prefs. A user who had classic weather but never picked a size currently
-// gets "small" recomputed each startup and would otherwise silently resize, so
-// it needs QA against an upgraded profile.
-function getWeatherWidgetSize() {
+function inferPreviousWeatherWidgetSize() {
   const forecastSystemEnabled = Services.prefs.getBoolPref(
     "browser.newtabpage.activity-stream.widgets.system.weatherForecast.enabled",
     false
@@ -536,8 +518,10 @@ function skipsNightlyDefault(prefKey) {
 function marketGateEnabled() {
   return Services.prefs.getBoolPref(
     PREF_MARKET_GATE_ENABLED,
-    // eslint-disable-next-line no-use-before-define
-    PREFS_CONFIG.get("widgets.marketGate.enabled").value
+    /** @type {boolean} */ (
+      // eslint-disable-next-line no-use-before-define
+      PREFS_CONFIG.get("widgets.marketGate.enabled").value
+    )
   );
 }
 
@@ -547,8 +531,10 @@ function showsEveryWidgetOnNightly(prefKey) {
     !skipsNightlyDefault(prefKey) &&
     !Services.prefs.getBoolPref(
       PREF_MARKET_GATE_ENFORCE_ON_NIGHTLY,
-      // eslint-disable-next-line no-use-before-define
-      PREFS_CONFIG.get("widgets.marketGate.enforceOnNightly").value
+      /** @type {boolean} */ (
+        // eslint-disable-next-line no-use-before-define
+        PREFS_CONFIG.get("widgets.marketGate.enforceOnNightly").value
+      )
     )
   );
 }
@@ -664,7 +650,19 @@ const DEFAULT_SPACES_CONFIG = {
   },
 };
 
-export const PREFS_CONFIG = new Map([
+/**
+ * @typedef {object} PrefConfig
+ * @property {string} title
+ * @property {string | number | boolean} [value]
+ * @property {string | number | boolean} [value_local_dev]
+ * @property {(args: { geo: string, locale: string }) => string | number | boolean} [getValue]
+ * @property {boolean} [skipBroadcast]
+ * @property {{ type?: string, oneOf?: string[] }} [allowSetFromContent]
+ *   Lets content set the pref to a value of this type, or to one of these values.
+ */
+
+/** @type {[string, PrefConfig][]} */
+const PREFS_ENTRIES = [
   [
     "default.sites",
     {
@@ -898,14 +896,6 @@ export const PREFS_CONFIG = new Map([
     },
   ],
   [
-    "weather.staticData.enabled",
-    {
-      title:
-        "Static weather data shown when user has not set/enabled location from opt-in.",
-      value: true,
-    },
-  ],
-  [
     "weather.query",
     {
       title: "weather.query",
@@ -926,15 +916,6 @@ export const PREFS_CONFIG = new Map([
       title: "Switch the temperature between Celsius and Fahrenheit",
       getValue: ({ geo }) => (geo === "US" ? "f" : "c"),
       allowSetFromContent: { oneOf: ["c", "f"] },
-    },
-  ],
-  [
-    "weather.display",
-    {
-      title:
-        "Toggle the weather widget to include a text summary of the current conditions",
-      value: "detailed",
-      allowSetFromContent: { oneOf: ["simple", "detailed"] },
     },
   ],
   [
@@ -1818,13 +1799,6 @@ export const PREFS_CONFIG = new Map([
     },
   ],
   [
-    "widgets.weatherForecast.enabled",
-    {
-      title: "Enables the weather forecast widget",
-      value: true,
-    },
-  ],
-  [
     "widgets.weather.enabled",
     {
       title: "Enables the weather widget",
@@ -1841,25 +1815,10 @@ export const PREFS_CONFIG = new Map([
     },
   ],
   [
-    "widgets.system.weatherForecast.enabled",
-    {
-      title: "Enables the weather forecast widget experiment in Nimbus",
-      value: false,
-    },
-  ],
-  [
-    "widgets.weatherForecast.interaction",
-    {
-      title:
-        "Boolean flag for determining if a user has interacted with the weather forecast widget",
-      value: false,
-    },
-  ],
-  [
     "widgets.weather.size",
     {
       title: "Size of the weather forecast widget (small, medium, or large)",
-      getValue: getWeatherWidgetSize,
+      value: "",
       allowSetFromContent: { oneOf: ["small", "medium", "large"] },
     },
   ],
@@ -2671,13 +2630,6 @@ export const PREFS_CONFIG = new Map([
     },
   ],
   [
-    "nova.enabled",
-    {
-      title: "Boolean flag to enable Nova",
-      value: false,
-    },
-  ],
-  [
     "spaces.storiesOptOut",
     {
       title:
@@ -2762,7 +2714,9 @@ export const PREFS_CONFIG = new Map([
       value: false,
     },
   ],
-]);
+];
+
+export const PREFS_CONFIG = new Map(PREFS_ENTRIES);
 
 // Array of each feed's FEEDS_CONFIG factory and values to add to PREFS_CONFIG
 const FEEDS_DATA = [
@@ -3017,6 +2971,9 @@ export class ActivityStream {
 
   init() {
     this._updateDynamicPrefs();
+    // Must run before the defaults are written: the old weather prefs have to
+    // fall back to the values getWeatherWidgetSize() saw, not PREFS_CONFIG's.
+    this._migrateWeatherSize();
     this._defaultPrefs.init();
     Services.obs.addObserver(this, "intl:app-locales-changed");
     Services.prefs.addObserver(PREF_IMAGE_PROXY_ENABLED, this);
@@ -3117,7 +3074,7 @@ export class ActivityStream {
    *
    * @param {nsIChannel} channel
    * @param {nsIProxyInfo} proxyInfo
-   * @param {nsIProtocolProxyChannelFilter} callback
+   * @param {nsIProxyProtocolFilterResult} callback
    */
   applyFilter(channel, proxyInfo, callback) {
     const { browsingContext } = channel.loadInfo;
@@ -3190,6 +3147,27 @@ export class ActivityStream {
     Services.prefs.clearUserPref(oldPrefName);
   }
 
+  /**
+   * Saves the weather widget size inferred from the old weather prefs for
+   * users who never picked a size. A size equal to the registry default is not
+   * saved, so those users keep following the default like other widgets. A
+   * saved size is never overwritten, so this is safe to run at every startup.
+   */
+  _migrateWeatherSize() {
+    const weatherSizePref =
+      "browser.newtabpage.activity-stream.widgets.weather.size";
+    if (Services.prefs.prefHasUserValue(weatherSizePref)) {
+      return;
+    }
+    const weatherDefaultSize = WIDGET_REGISTRY.find(
+      widget => widget.id === "weather"
+    ).defaultSize;
+    const previousWeatherSize = inferPreviousWeatherWidgetSize();
+    if (previousWeatherSize !== weatherDefaultSize) {
+      Services.prefs.setStringPref(weatherSizePref, previousWeatherSize);
+    }
+  }
+
   uninit() {
     if (this.geo === "") {
       Services.obs.removeObserver(this, lazy.Region.REGION_TOPIC);
@@ -3220,7 +3198,13 @@ export class ActivityStream {
       this.geo = "";
     }
 
-    this.locale = Services.locale.appLocaleAsBCP47;
+    /**
+     * @backward-compat { version 164 }
+     * Bug 2098563 renamed Services.locale.appLocaleAsBCP47 as .appLocale
+     */
+    // @ts-expect-error
+    // eslint-disable-next-line mozilla/valid-services-property
+    this.locale = Services.locale.appLocale ?? Services.locale.appLocaleAsBCP47;
 
     // Update the pref config of those with dynamic values
     for (const pref of PREFS_CONFIG.keys()) {

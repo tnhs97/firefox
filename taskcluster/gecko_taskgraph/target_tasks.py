@@ -33,6 +33,7 @@ from gecko_taskgraph.util.attributes import (
 )
 from gecko_taskgraph.util.constants import TEST_KINDS
 from gecko_taskgraph.util.hg import find_hg_revision_push_info, get_hg_commit_message
+from gecko_taskgraph.util.perftest import is_detect_task
 from gecko_taskgraph.util.platforms import platform_family
 from gecko_taskgraph.util.taskcluster import find_task, insert_index
 
@@ -90,7 +91,9 @@ def index_exists(index_path, reason=""):
 
 def cron_index_exists(graph_config, parameters, cron_name):
     """Check the taskcluster index for an existing decision task with the same name on the same revision"""
-    if not os.environ.get("MOZ_AUTOMATION"):
+    if not os.environ.get("MOZ_AUTOMATION") or os.environ.get(
+        "TASKGRAPH_SKIP_CRON_INDEX_CHECK"
+    ):
         return False
     index_path = (
         f"{graph_config['trust-domain']}.v2.{parameters['project']}.revision."
@@ -748,6 +751,28 @@ def target_tasks_promote_desktop(full_task_graph, parameters, graph_config):
     return [l for l, t in full_task_graph.tasks.items() if filter(t)]
 
 
+@register_target_task("promote_partner")
+def target_tasks_promote_partner(full_task_graph, parameters, graph_config):
+    kinds = []
+    if parameters["release_enable_partner_repack"]:
+        kinds.append("release-partner-repack")
+    if parameters["release_enable_partner_attribution"]:
+        kinds.append("release-partner-attribution")
+    return [
+        label
+        for label, task in full_task_graph.tasks.items()
+        if task.kind.startswith(tuple(kinds))
+        and task.attributes.get("shipping_phase") == "promote"
+    ]
+
+
+@register_target_task("push_partner")
+def target_tasks_push_partner(full_task_graph, parameters, graph_config):
+    return [
+        label for label in full_task_graph.tasks if label == "firefox-push-to-release"
+    ]
+
+
 @register_target_task("push_desktop")
 def target_tasks_push_desktop(full_task_graph, parameters, graph_config):
     """Select the set of tasks required to push a build of desktop to cdns.
@@ -873,8 +898,6 @@ def target_tasks_custom_car_perf_testing(full_task_graph, parameters, graph_conf
         attributes = task.attributes
         if attributes.get("unittest_suite") != "raptor":
             return False
-        if attributes.get("ab_profiles"):
-            return False
 
         try_name = attributes.get("raptor_try_name")
         if "network-bench" in try_name and "linux" not in platform:
@@ -904,15 +927,19 @@ def target_tasks_general_perf_testing(full_task_graph, parameters, graph_config)
     Select tasks required for running performance tests 3 times a week.
     """
 
-    def filter(task):
+    def filter(task):  # noqa: PLR0912
         platform = task.attributes.get("test_platform")
         attributes = task.attributes
         if attributes.get("unittest_suite") != "raptor":
             return False
-        if attributes.get("ab_profiles"):
+        if attributes.get("ab_profiles") or attributes.get("ab_task"):
             return False
 
         try_name = attributes.get("raptor_try_name")
+
+        # The detect tasks only run on autoland
+        if is_detect_task(try_name):
+            return False
 
         if "tp6-bench" in try_name:
             return False
@@ -987,8 +1014,6 @@ def target_tasks_general_perf_testing(full_task_graph, parameters, graph_config)
                 if "-power" in try_name:
                     return True
 
-            if "geckoview" in try_name:
-                return False
             # Select browsertime-specific tests
             if "browsertime" in try_name:
                 # Don't run android CaR sp tests as we already have a cron for this.
@@ -1003,35 +1028,6 @@ def target_tasks_general_perf_testing(full_task_graph, parameters, graph_config)
                 if "motionmark" in try_name and "1-3" in try_name:
                     if "chrome-m" in try_name:
                         return True
-        return False
-
-    return [l for l, t in full_task_graph.tasks.items() if filter(t)]
-
-
-@register_target_task("geckoview-perftest")
-def target_tasks_geckoview_perftest(full_task_graph, parameters, graph_config):
-    """
-    Select tasks required for running geckoview tests 2 times a week.
-    """
-
-    def filter(task):
-        platform = task.attributes.get("test_platform")
-        attributes = task.attributes
-        if attributes.get("unittest_suite") != "raptor":
-            return False
-
-        if accept_raptor_android_build(platform):
-            try_name = attributes.get("raptor_try_name")
-            # Bug 2014270 - Disable speedometer2 on production branches
-            if "speedometer2" in try_name:
-                return False
-            if "geckoview" in try_name and "browsertime" in try_name:
-                if "hw-s24" in platform and "speedometer3" not in try_name:
-                    return False
-                if "live" in try_name and "cnn-amp" not in try_name:
-                    return False
-                return True
-
         return False
 
     return [l for l, t in full_task_graph.tasks.items() if filter(t)]
@@ -1329,6 +1325,12 @@ def target_tasks_build_linux64_clang_trunk_perf(
     return [l for l, t in full_task_graph.tasks.items() if filter(t.label)]
 
 
+@register_target_task("linux64_gcc_snapshot")
+def target_tasks_linux64_gcc_snapshot(full_task_graph, parameters, graph_config):
+    """Select the linux64 debug build with gcc-snapshot"""
+    return ["build-linux64-gcc-snapshot/debug"]
+
+
 @register_target_task("linux64_mold_debug")
 def target_tasks_linux64_mold_debug(full_task_graph, parameters, graph_config):
     """Select the linux64 debug build linked with mold"""
@@ -1546,6 +1548,10 @@ def target_tasks_daily_beta_perf(full_task_graph, parameters, graph_config):
         if not platform:
             return False
 
+        # The detect tasks only run on autoland
+        if is_detect_task(try_name):
+            return False
+
         # Bug 2014270 - Disable speedometer2 on production branches
         if "speedometer2" in try_name:
             return False
@@ -1604,9 +1610,6 @@ def target_tasks_daily_beta_perf(full_task_graph, parameters, graph_config):
                     return True
                 if "benchmark" in try_name:
                     return True
-        elif accept_raptor_android_build(platform):
-            if "browsertime" and "geckoview" in try_name:
-                return False
 
         return False
 
@@ -1627,6 +1630,10 @@ def target_tasks_weekly_release_perf(full_task_graph, parameters, graph_config):
         if attributes.get("unittest_suite") not in ("raptor", "awsy"):
             return False
         if not platform:
+            return False
+
+        # The detect tasks only run on autoland
+        if is_detect_task(try_name):
             return False
 
         # Bug 2014270 - Disable speedometer2 on production branches
@@ -1664,9 +1671,6 @@ def target_tasks_weekly_release_perf(full_task_graph, parameters, graph_config):
                     return True
                 if "youtube-playback" in try_name:
                     return True
-        elif accept_raptor_android_build(platform):
-            if "browsertime" and "geckoview" in try_name:
-                return False
 
         return False
 
@@ -1811,7 +1815,9 @@ def target_tasks_perftest_fenix_startup(full_task_graph, parameters, graph_confi
     Select perftest tasks we want to run daily for fenix startup
     """
     # Bug 2070794 - the shopify applink tests perma-fails on the bitbar p6 and s24
+    # Bug 2088754 - the shopify applink tests perma-fails on the a55
     FENIX_STARTUP_EXCLUDED_LABELS = {
+        "perftest-android-hw-a55-aarch64-shippable-startup-fenix-shopify-applink-startup",
         "perftest-android-hw-p6-aarch64-shippable-startup-fenix-shopify-applink-startup",
         "perftest-android-hw-s24-aarch64-shippable-startup-fenix-shopify-applink-startup",
     }
@@ -1864,10 +1870,14 @@ def retrigger_perftests_autoland_commits(full_task_graph, parameters, graph_conf
     """
     retrigger_count = 4
     for name, task in full_task_graph.tasks.items():
+        # The detect tasks compare two builds from enough data of their own
+        if is_detect_task(task.label):
+            continue
         if (
             (
                 "perftest-android-hw-a55-aarch64-shippable-startup-fenix" in task.label
                 and "simple" not in task.label
+                and "storage-applink" not in task.label
             )
             or "test-windows11-64-24h2-shippable/opt-browsertime-benchmark-firefox-speedometer3"
             in task.label

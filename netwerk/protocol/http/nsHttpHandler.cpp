@@ -14,13 +14,11 @@
 #include "SerializedLoadContext.h"
 #include "TRRServiceChannel.h"
 #include "Tickler.h"
-#include "mozilla/AntiTrackingRedirectHeuristic.h"
 #include "mozilla/AppShutdown.h"
 #include "mozilla/Base64.h"
 #include "mozilla/BasePrincipal.h"
 #include "mozilla/ClearOnShutdown.h"
 #include "mozilla/Components.h"
-#include "mozilla/DynamicFpiRedirectHeuristic.h"
 #include "mozilla/EndianUtils.h"
 #include "mozilla/LazyIdleThread.h"
 #include "mozilla/OriginAttributesHashKey.h"
@@ -902,18 +900,6 @@ nsresult nsHttpHandler::AsyncOnChannelRedirect(
     nsIEventTarget* mainThreadEventTarget) {
   MOZ_ASSERT(NS_IsMainThread() && (oldChan && newChan));
 
-  nsCOMPtr<nsIURI> oldURI;
-  oldChan->GetURI(getter_AddRefs(oldURI));
-  MOZ_ASSERT(oldURI);
-
-  nsCOMPtr<nsIURI> newURI;
-  newChan->GetURI(getter_AddRefs(newURI));
-  MOZ_ASSERT(newURI);
-
-  PrepareForAntiTrackingRedirectHeuristic(oldChan, oldURI, newChan, newURI);
-
-  DynamicFpiRedirectHeuristic(oldChan, oldURI, newChan, newURI);
-
   // TODO E10S This helper has to be initialized on the other process
   RefPtr<nsAsyncRedirectVerifyHelper> redirectCallbackHelper =
       new nsAsyncRedirectVerifyHelper();
@@ -937,8 +923,8 @@ uint8_t nsHttpHandler::UrgencyFromCoSFlags(uint32_t cos,
     // priority
     urgency = 1;
   } else if (cos & nsIClassOfService::Leader) {
-    // main html document normal priority
-    urgency = 2;
+    // render-blocking stylesheets and synchronous head scripts
+    urgency = 1;
   } else if (cos & nsIClassOfService::Unblocked) {
     urgency = 3;
   } else if (cos & nsIClassOfService::Follower) {
@@ -968,10 +954,17 @@ uint8_t nsHttpHandler::UrgencyFromCoSFlags(uint32_t cos,
     }
   }
 
-  auto adjustUrgency = [](uint8_t u, int8_t a) -> uint8_t {
+  // A priority boost mustn't put a request at or ahead of render-blocking
+  // ones; servers send equal-urgency responses in request order.
+  uint8_t minUrgency =
+      (cos & (nsIClassOfService::UrgentStart | nsIClassOfService::Leader))
+          ? 0
+          : std::min<uint8_t>(urgency, 2);
+
+  auto adjustUrgency = [minUrgency](uint8_t u, int8_t a) -> uint8_t {
     int16_t result = static_cast<int16_t>(u) + a;
-    if (result <= 0) {
-      return 0;
+    if (result <= minUrgency) {
+      return minUrgency;
     }
     if (result >= 6) {
       return 6;
@@ -2035,28 +2028,6 @@ void nsHttpHandler::PrefsChanged(const char* pref) {
 #undef MULTI_PREF_CHANGED
 }
 
-/**
- *  Allocates a C string into that contains a ISO 639 language list
- *  notated with HTTP "q" values for output with a HTTP Accept-Language
- *  header. Previous q values will be stripped because the order of
- *  the langs imply the q value. The q values are calculated by dividing
- *  1.0 amongst the number of languages present.
- *
- *  Ex: passing: "en, ja"
- *      returns: "en,ja;q=0.5"
- *
- *      passing: "en, ja, fr_CA"
- *      returns: "en,ja;q=0.7,fr_CA;q=0.3"
- */
-static nsresult PrepareAcceptLanguages(const char* i_AcceptLanguages,
-                                       nsACString& o_AcceptLanguages) {
-  if (!i_AcceptLanguages) return NS_OK;
-
-  const nsAutoCString ns_accept_languages(i_AcceptLanguages);
-  return rust_prepare_accept_languages(&ns_accept_languages,
-                                       &o_AcceptLanguages);
-}
-
 // Ensure that we've fetched the AcceptLanguages setting
 /* static */
 void nsHttpHandler::PresetAcceptLanguages() {
@@ -2088,11 +2059,11 @@ nsresult nsHttpHandler::SetAcceptLanguages() {
 
   mAcceptLanguagesIsDirty = false;
 
-  nsAutoCString acceptLanguages;
+  nsTArray<nsCString> acceptLanguages;
   intl::LocaleService::GetInstance()->GetAcceptLanguages(acceptLanguages);
 
   nsAutoCString buf;
-  nsresult rv = PrepareAcceptLanguages(acceptLanguages.get(), buf);
+  nsresult rv = rust_prepare_accept_languages(&acceptLanguages, &buf);
   if (NS_SUCCEEDED(rv)) {
     mAcceptLanguages.Assign(buf);
   }

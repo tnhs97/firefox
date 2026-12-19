@@ -54,6 +54,7 @@
 #include "mozilla/dom/nsMixedContentBlocker.h"
 #include "mozilla/glean/NetwerkProtocolHttpMetrics.h"
 #include "mozilla/net/ChannelClassifierUtils.h"
+#include "mozilla/net/DocumentLoadListener.h"
 #include "mozilla/net/OpaqueResponseUtils.h"
 #include "mozilla/net/SFV.h"
 #include "nsBufferedStreams.h"
@@ -2136,7 +2137,10 @@ nsresult HttpBaseChannel::SetRequestHeaderInternal(
   LOG(
       ("HttpBaseChannel::SetRequestHeader [this=%p header=\"%s\" value=\"%s\" "
        "merge=%u]\n",
-       this, flatHeader.get(), flatValue.get(), aMerge));
+       this, flatHeader.get(),
+       PromiseFlatCString(SanitizeHeaderValueForLog(flatHeader, flatValue))
+           .get(),
+       aMerge));
 
   // Verify header names are valid HTTP tokens and header values are reasonably
   // close to whats allowed in RFC 2616.
@@ -2221,7 +2225,8 @@ HttpBaseChannel::SetResponseHeader(const nsACString& header,
   LOG(
       ("HttpBaseChannel::SetResponseHeader [this=%p header=\"%s\" value=\"%s\" "
        "merge=%u]\n",
-       this, PromiseFlatCString(header).get(), PromiseFlatCString(value).get(),
+       this, PromiseFlatCString(header).get(),
+       PromiseFlatCString(SanitizeHeaderValueForLog(header, value)).get(),
        merge));
 
   if (!mResponseHead) return NS_ERROR_NOT_AVAILABLE;
@@ -4708,6 +4713,19 @@ already_AddRefed<nsILoadInfo> HttpBaseChannel::CloneLoadInfoForRedirect(
     // Preserve the container from the channel attributes, as it could
     // legitimately differ from the loadContext.
     attrs.mUserContextId = channelAttrs.mUserContextId;
+
+    // The container must be settled before any redirect sink derives a
+    // principal or a client from the new channel. The DocumentLoadListener is
+    // found through the browsing context rather than the notification
+    // callbacks, which may have been wrapped (e.g. by
+    // webRequest.onAuthRequired) in a way that does not forward C++-only IIDs.
+    RefPtr<DocumentLoadListener> documentLoadListener =
+        XRE_IsParentProcess() ? DocumentLoadListener::GetForChannel(this)
+                              : nullptr;
+    if (documentLoadListener) {
+      documentLoadListener->SelectContainerForRedirect(aNewURI, aRedirectFlags,
+                                                       attrs);
+    }
 
     MOZ_ASSERT(
         attrs.mPrivateBrowsingId == channelAttrs.mPrivateBrowsingId,

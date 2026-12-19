@@ -16,17 +16,16 @@ const { Conversation } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/Conversation.sys.mjs"
 );
 const { MemoryStore } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/services/MemoryStore.sys.mjs"
+  "moz-src:///browser/components/aiwindow/models/memories/MemoryStore.sys.mjs"
 );
-const { FEATURE_MAJOR_VERSIONS, MODEL_FEATURES, SERVICE_TYPES, PURPOSES } =
-  ChromeUtils.importESModule(
-    "moz-src:///browser/components/aiwindow/models/Utils.sys.mjs"
-  );
+const { MODEL_FEATURES, SERVICE_TYPES, PURPOSES } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/Utils.sys.mjs"
+);
 
 const { PlacesTestUtils } = ChromeUtils.importESModule(
   "resource://testing-common/PlacesTestUtils.sys.mjs"
 );
-const { AIWindowTestUtils, MockEngineManager } = ChromeUtils.importESModule(
+const { MockEngineManager, promptRecordVersion } = ChromeUtils.importESModule(
   "resource://testing-common/AIWindowTestUtils.sys.mjs"
 );
 const { AIWindowUI } = ChromeUtils.importESModule(
@@ -38,8 +37,8 @@ const { AITabStore } = ChromeUtils.importESModule(
 const { IntentClassifier } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/IntentClassifier.sys.mjs"
 );
-const { GET_PAGE_CONTENT } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/models/Tools.sys.mjs"
+const { GetPageContentTool } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/tools/GetPageContentTool.sys.mjs"
 );
 const { _setRemoteClientForTesting, _clearRemoteClientForTesting } =
   ChromeUtils.importESModule(
@@ -48,8 +47,6 @@ const { _setRemoteClientForTesting, _clearRemoteClientForTesting } =
 const { _setLoadPromptForTesting } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/ui/modules/ChatConversation.sys.mjs"
 );
-
-AIWindowTestUtils.init(this, window);
 
 const TEST_MODEL = "test-model";
 
@@ -198,8 +195,7 @@ add_task(async function test_chat_tool_call_search_browsing_history() {
       "History tool returns stored visits"
     );
   } finally {
-    await mockEngineManager.rejectAllRequests();
-    mockEngineManager.cleanupMocks();
+    await mockEngineManager.cleanupMocks();
     await PlacesUtils.history.clear();
   }
 });
@@ -260,8 +256,7 @@ add_task(async function test_chat_tool_call_get_page_content() {
       "Page content should be extracted"
     );
   } finally {
-    await mockEngineManager.rejectAllRequests();
-    mockEngineManager.cleanupMocks();
+    await mockEngineManager.cleanupMocks();
     window.document.documentElement.removeAttribute("ai-window");
     BrowserTestUtils.removeTab(tab);
     await new Promise(resolve => pageServer.stop(resolve));
@@ -269,8 +264,8 @@ add_task(async function test_chat_tool_call_get_page_content() {
 });
 
 add_task(async function test_chat_tool_call_get_navigation_info() {
-  const { SmartWindowNavigationInfo } = ChromeUtils.importESModule(
-    "moz-src:///browser/components/aiwindow/models/SmartWindowNavigationInfo.sys.mjs"
+  const { GetNavigationInfoTool } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/aiwindow/models/tools/GetNavigationInfoTool.sys.mjs"
   );
 
   const FAKE_NAV_RESULTS = [
@@ -284,9 +279,9 @@ add_task(async function test_chat_tool_call_get_navigation_info() {
   ];
 
   const sb = sinon.createSandbox();
-  sb.stub(SmartWindowNavigationInfo, "getRelevantNavigation").resolves(
-    FAKE_NAV_RESULTS
-  );
+  sb.stub(GetNavigationInfoTool, "execute").resolves({
+    result: FAKE_NAV_RESULTS,
+  });
 
   const mockEngineManager = new MockEngineManager();
 
@@ -345,8 +340,7 @@ add_task(async function test_chat_tool_call_get_navigation_info() {
     Assert.ok(navResults[0].label, "Nav entry has label");
     Assert.ok(navResults[0].breadcrumb, "Nav entry has breadcrumb");
   } finally {
-    await mockEngineManager.rejectAllRequests();
-    mockEngineManager.cleanupMocks();
+    await mockEngineManager.cleanupMocks();
     sb.restore();
   }
 });
@@ -440,8 +434,7 @@ add_task(async function test_chat_tool_call_get_user_memories() {
       "Memories tool call should return exactly 2 memories"
     );
   } finally {
-    await mockEngineManager.rejectAllRequests();
-    mockEngineManager.cleanupMocks();
+    await mockEngineManager.cleanupMocks();
     // Clear temp memories
     const postTestMemories = await MemoryStore.getMemories({
       includeSoftDeleted: true,
@@ -453,23 +446,21 @@ add_task(async function test_chat_tool_call_get_user_memories() {
 });
 
 async function setupSmartPageChatEnvironment() {
-  const version = feature => `v${FEATURE_MAJOR_VERSIONS[feature]}.0`;
   const records = [
-    MODEL_FEATURES.CHAT,
     MODEL_FEATURES.TITLE_GENERATION,
     MODEL_FEATURES.CONVERSATION_STARTERS_SIDEBAR_SYSTEM,
     MODEL_FEATURES.CONVERSATION_SUGGESTIONS_SIDEBAR_STARTER,
     MODEL_FEATURES.CONVERSATION_SUGGESTIONS_ASSISTANT_LIMITATIONS,
   ].map(feature => ({
     feature,
-    model: feature === MODEL_FEATURES.CHAT ? "generic" : "test-model",
+    model: "test-model",
     service_type: "ai",
     parameters: {},
     prompts:
       feature === MODEL_FEATURES.CONVERSATION_SUGGESTIONS_SIDEBAR_STARTER
         ? "Generate {n} prompts for {current_tab}.\nOpen tabs: {open_tabs}"
         : "Test system prompt.",
-    version: version(feature),
+    version: promptRecordVersion(feature),
     is_default: true,
   }));
   records.push({
@@ -480,7 +471,7 @@ async function setupSmartPageChatEnvironment() {
     service_type: "ai",
     purpose: "chat",
     parameters: {},
-    version: version(MODEL_FEATURES.CHAT),
+    version: promptRecordVersion(MODEL_FEATURES.CHAT),
     is_default: true,
   });
 
@@ -494,7 +485,6 @@ async function setupSmartPageChatEnvironment() {
       ["browser.search.suggest.enabled", false],
       ["browser.smartwindow.firstrun.hasCompleted", true],
       ["browser.smartwindow.chat.interactionCount", 0],
-      ["browser.smartwindow.endpoint", "http://localhost:0/v1"],
     ],
   });
 
@@ -560,17 +550,9 @@ async function openSmartPageSidebar(win, smartPageUrl) {
     "https://example.com/",
     true
   );
-  if (!AIWindowUI.isSidebarOpen(win)) {
-    AIWindowUI.toggleSidebar(win);
-  }
-  const sidebarBrowser = win.document.getElementById("ai-window-browser");
-  await BrowserTestUtils.waitForMutationCondition(
-    sidebarBrowser,
-    { attributes: true, attributeFilter: ["data-conversation-id"] },
-    () => sidebarBrowser.hasAttribute("data-conversation-id")
-  );
   await AIWindowUI.openSidebar(win, null);
-  return sidebarBrowser;
+
+  return win.document.getElementById("ai-window-browser");
 }
 
 async function submitSmartPageChatPrompt(sidebarBrowser, prompt) {
@@ -593,9 +575,15 @@ async function submitSmartPageChatPrompt(sidebarBrowser, prompt) {
     smartbar.removeContextMention(chips.websites[0].url);
 
     smartbar.inputField.focus();
+    const textApplied = ContentTaskUtils.waitForEvent(
+      smartbar.inputField,
+      "input"
+    );
     EventUtils.sendString(inputText, content);
+    await textApplied;
     await smartbar.lastQueryContextPromise;
   });
+
   await AIWindowTestUtils.selectExplicitSmartbarAction(sidebarBrowser, "chat");
   await AIWindowTestUtils.waitForSmartbarAction(sidebarBrowser, "chat");
   await SpecialPowers.spawn(sidebarBrowser, [], async () => {
@@ -618,6 +606,7 @@ add_task(async function test_chat_tool_call_reads_smartpage_and_sets_flags() {
     page = await seedSmartPageRecord(bodyText);
     win = await AIWindowTestUtils.openReadyAIWindow();
     const sidebarBrowser = await openSmartPageSidebar(win, smartPageUrl);
+    info("Submit a chat prompt from the sidebar");
     await submitSmartPageChatPrompt(
       sidebarBrowser,
       "Read the stored test page."
@@ -648,7 +637,7 @@ add_task(async function test_chat_tool_call_reads_smartpage_and_sets_flags() {
         {
           id: "call_read_smartpage",
           function: {
-            name: GET_PAGE_CONTENT,
+            name: GetPageContentTool.name,
             arguments: JSON.stringify({ url_list: [smartPageUrl] }),
           },
         },
@@ -663,7 +652,7 @@ add_task(async function test_chat_tool_call_reads_smartpage_and_sets_flags() {
         ),
       "The tool adds a result to the sidebar conversation"
     );
-    Assert.equal(toolMessage.content.name, GET_PAGE_CONTENT);
+    Assert.equal(toolMessage.content.name, GetPageContentTool.name);
     Assert.ok(
       toolMessage.content.body[0].includes(bodyText),
       "The tool result contains text extracted from the stored page"
@@ -686,8 +675,7 @@ add_task(async function test_chat_tool_call_reads_smartpage_and_sets_flags() {
       response: "Stored page",
     });
   } finally {
-    await mockEngine.rejectAllRequests();
-    mockEngine.cleanupMocks();
+    await mockEngine.cleanupMocks();
     if (win) {
       await BrowserTestUtils.closeWindow(win);
     }

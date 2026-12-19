@@ -2,16 +2,16 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
-import os
 import re
 import sys
+from pathlib import Path
 from unittest import mock
 
 import mozunit
 import pytest
 
-here = os.path.abspath(os.path.dirname(__file__))
-raptor_dir = os.path.join(os.path.dirname(here), "raptor")
+here = str(Path(__file__).absolute().parent)
+raptor_dir = str(Path(here).parent / "raptor")
 sys.path.insert(0, raptor_dir)
 
 from browsertime import Browsertime
@@ -315,7 +315,7 @@ def test_build_browser_profile(app, merges):
         bt.build_browser_profile()
 
     if merges:
-        bt.profile.merge.assert_any_call(os.path.join("profile_data", "raptor-android"))
+        bt.profile.merge.assert_any_call(str(Path("profile_data", "raptor-android")))
     else:
         bt.profile.merge.assert_not_called()
     bt.remove_mozprofile_delimiters_from_profile.assert_called()

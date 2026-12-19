@@ -61,17 +61,24 @@ const ENDPOINT_PREF = "browser.widgets.generated.endpoint";
 const CUSTOM_ENDPOINT_PREF = "browser.widgets.generated.customEndpoint";
 const API_KEY_PREF = "browser.widgets.generated.apiKey";
 const MODEL_PREF = "browser.widgets.generated.model";
+const PARAMETERS_PREF = "browser.widgets.generated.parameters";
 const MAX_TURNS_PREF = "browser.widgets.generated.maxTurns";
 const LOCAL_PROMPT_PREF = "browser.widgets.generated.localPrompt";
 
 const COLLECTION = "widget-generation";
 const LOCAL_PROMPT_URL = "chrome://browser/content/widgets/prompt.md";
 
+const DEFAULT_MODEL = "deepseek-v4.1-flash-1017";
+const DEFAULT_PARAMETERS = Object.freeze({
+  reasoning_effort: "medium",
+  max_completion_tokens: 32768,
+});
+
 /**
  * The record version this build reads. Bump it when the tools or file checks
  * change.
  */
-export const PROMPT_MAJOR_VERSION = 2;
+export const PROMPT_MAJOR_VERSION = 3;
 
 /**
  * The codes of a WidgetGeneratorError.
@@ -91,8 +98,23 @@ export const GENERATION_ERRORS = Object.freeze({
   CAPACITY: "capacity",
   /** The network blocks requests to the service. */
   NETWORK: "network",
-  /** The model's files don't make a widget. */
-  GENERATION: "generation",
+  /** The device has no internet connection. */
+  OFFLINE: "offline",
+  /** The prompt is too long for the service. */
+  PROMPT_TOO_LONG: "prompt_too_long",
+  /** The model finished without writing any files. */
+  NO_FILES: "no_files",
+  /** The model stopped after a tool call failed, without writing a file. */
+  TOOL_ERROR: "tool_error",
+  /** The model was still calling tools after the last turn. */
+  TURN_LIMIT: "turn_limit",
+  /**
+   * The model's manifest.json is missing, not valid JSON or has no name or
+   * description.
+   */
+  INVALID_MANIFEST: "invalid_manifest",
+  /** The model didn't write the widget page. */
+  MISSING_PAGE: "missing_page",
   /** The model declined a request that needs more than a widget can do. */
   UNSUPPORTED: DECLINE_KINDS.UNSUPPORTED,
   /** The model declined a request that doesn't describe a widget. */
@@ -107,51 +129,62 @@ export const GENERATION_ERRORS = Object.freeze({
 const MLPA_ERRORS = Object.freeze({
   BUDGET_EXCEEDED: 1,
   RATE_LIMIT_EXCEEDED: 2,
+  REQUEST_TOO_LARGE: 3,
   MAX_USERS_REACHED: 4,
   UPSTREAM_RATE_LIMIT: 5,
   FASTLY_WAF_RATE_LIMIT: 6,
   GLOBAL_BUDGET_EXCEEDED: 10,
+  GUEST_BUDGET_EXCEEDED: 11,
+  MAX_GUESTS_REACHED: 12,
 });
 
 /**
- * The GENERATION_ERRORS code for each HTTP status of a failed model request,
- * either directly or by the MLPA error code in the response body.
+ * The GENERATION_ERRORS code for each MLPA error code of a failed model
+ * request.
  */
-const REQUEST_ERRORS = new Map([
-  [401, GENERATION_ERRORS.AUTH],
-  [403, new Map([[MLPA_ERRORS.MAX_USERS_REACHED, GENERATION_ERRORS.CAPACITY]])],
-  [406, GENERATION_ERRORS.NETWORK],
-  [413, GENERATION_ERRORS.GENERATION],
-  [
-    429,
-    new Map([
-      [MLPA_ERRORS.BUDGET_EXCEEDED, GENERATION_ERRORS.BUDGET],
-      [MLPA_ERRORS.RATE_LIMIT_EXCEEDED, GENERATION_ERRORS.RATE_LIMIT],
-      [MLPA_ERRORS.UPSTREAM_RATE_LIMIT, GENERATION_ERRORS.RATE_LIMIT],
-      [MLPA_ERRORS.FASTLY_WAF_RATE_LIMIT, GENERATION_ERRORS.RATE_LIMIT],
-      [MLPA_ERRORS.GLOBAL_BUDGET_EXCEEDED, GENERATION_ERRORS.CAPACITY],
-    ]),
-  ],
-  [
-    500,
-    new Map([[MLPA_ERRORS.GLOBAL_BUDGET_EXCEEDED, GENERATION_ERRORS.CAPACITY]]),
-  ],
+const MLPA_REQUEST_ERRORS = new Map([
+  [MLPA_ERRORS.BUDGET_EXCEEDED, GENERATION_ERRORS.BUDGET],
+  [MLPA_ERRORS.RATE_LIMIT_EXCEEDED, GENERATION_ERRORS.RATE_LIMIT],
+  [MLPA_ERRORS.REQUEST_TOO_LARGE, GENERATION_ERRORS.PROMPT_TOO_LONG],
+  [MLPA_ERRORS.MAX_USERS_REACHED, GENERATION_ERRORS.CAPACITY],
+  [MLPA_ERRORS.UPSTREAM_RATE_LIMIT, GENERATION_ERRORS.RATE_LIMIT],
+  [MLPA_ERRORS.FASTLY_WAF_RATE_LIMIT, GENERATION_ERRORS.RATE_LIMIT],
+  [MLPA_ERRORS.GLOBAL_BUDGET_EXCEEDED, GENERATION_ERRORS.CAPACITY],
+  [MLPA_ERRORS.GUEST_BUDGET_EXCEEDED, GENERATION_ERRORS.BUDGET],
+  [MLPA_ERRORS.MAX_GUESTS_REACHED, GENERATION_ERRORS.CAPACITY],
 ]);
 
 /**
- * @param {Error} error - the error of a failed model request
- * @returns {string} the GENERATION_ERRORS code for it. A 429 without a known
- *   MLPA error code is a rate limit.
+ * The GENERATION_ERRORS code for each HTTP status of a failed model request
+ * without a known MLPA error code.
  */
-function requestErrorCode(error) {
-  let code = REQUEST_ERRORS.get(error?.status);
-  if (code instanceof Map) {
-    code = code.get(error.error);
+const REQUEST_ERRORS = new Map([
+  [401, GENERATION_ERRORS.AUTH],
+  [406, GENERATION_ERRORS.NETWORK],
+  [413, GENERATION_ERRORS.PROMPT_TOO_LONG],
+  [429, GENERATION_ERRORS.RATE_LIMIT],
+]);
+
+/**
+ * @param {Error|object} error - the error of a failed model request, or the
+ *   failed progress chunk of a streamed one
+ * @param {number} [error.status] - its HTTP status
+ * @param {number} [error.error] - its MLPA error code
+ * @param {object} [error.metadata] - the progress chunk's metadata, which
+ *   holds its MLPA error code in errorMessage
+ * @returns {string} OFFLINE when it got no response while the device has no
+ *   connection, or else the GENERATION_ERRORS code for its MLPA error code or
+ *   its HTTP status
+ */
+function requestErrorCode({ status, error, metadata }) {
+  if (!status && (Services.io.offline || !Services.io.connectivity)) {
+    return GENERATION_ERRORS.OFFLINE;
   }
-  if (!code && error?.status === 429) {
-    return GENERATION_ERRORS.RATE_LIMIT;
-  }
-  return code ?? GENERATION_ERRORS.SERVICE;
+  return (
+    MLPA_REQUEST_ERRORS.get(error ?? metadata?.errorMessage) ??
+    REQUEST_ERRORS.get(status) ??
+    GENERATION_ERRORS.SERVICE
+  );
 }
 
 /**
@@ -172,6 +205,13 @@ export class WidgetGeneratorError extends Error {
 }
 
 /**
+ * @typedef {object} GenerationResult
+ * @property {string} path - the new zip file
+ * @property {object} meta - extras for the widget_generation.created
+ *   event, keyed as in metrics.yaml
+ */
+
+/**
  * Turns a prompt into a widget's zip file.
  */
 class _WidgetGenerator {
@@ -182,16 +222,19 @@ class _WidgetGenerator {
    *
    * @param {object} options
    * @param {string} options.prompt - what the user asks for
+   * @param {?Map<string, string>} [options.files] - the files of the widget
+   *   to update
    * @param {AbortSignal} [options.signal] - aborting it ends generation at the
    *   next step
-   * @returns {Promise<string>} the path of the new zip file
+   * @returns {Promise<GenerationResult>} the zip file and its generation metadata
    */
-  async generate({ prompt, signal }) {
+  async generate({ prompt, files = null, signal }) {
+    let start = ChromeUtils.now();
     signal?.throwIfAborted();
     if (prompt.length > MAX_PROMPT_LENGTH) {
       throw new WidgetGeneratorError(
         `The prompt is longer than ${MAX_PROMPT_LENGTH} characters`,
-        GENERATION_ERRORS.GENERATION
+        GENERATION_ERRORS.PROMPT_TOO_LONG
       );
     }
     this.#throwIfBlocked();
@@ -222,10 +265,8 @@ class _WidgetGenerator {
 
     let config = await this.#loadConfig();
     signal?.throwIfAborted();
-    let engine = await this.#buildEngine({
-      ...connection,
-      model: Services.prefs.getStringPref(MODEL_PREF, "") || config.model,
-    });
+    let model = Services.prefs.getStringPref(MODEL_PREF, "") || config.model;
+    let engine = await this.#buildEngine({ ...connection, model });
     signal?.throwIfAborted();
     this.#throwIfBlocked();
     let conversation = this.#startConversation({
@@ -233,14 +274,28 @@ class _WidgetGenerator {
       engine,
       prompt,
     });
-    let files = await this.#runConversation(conversation, { token, signal });
-    if (!files.size) {
+    let written = await this.#runConversation(conversation, {
+      files,
+      token,
+      signal,
+    });
+    if (!written.changed || !written.files.size) {
       throw new WidgetGeneratorError(
         "The model wrote no files",
-        GENERATION_ERRORS.GENERATION
+        GENERATION_ERRORS.NO_FILES
       );
     }
-    return this.#package({ prompt, files, signal });
+    let path = await this.#package({ files: written.files, signal });
+    return {
+      path,
+      meta: {
+        model: model ?? "",
+        prompt_version: config.version ?? "",
+        effort: config.parameters?.reasoning_effort ?? "",
+        ...written.usage,
+        duration: Math.round(ChromeUtils.now() - start),
+      },
+    };
   }
 
   #throwIfBlocked() {
@@ -254,27 +309,61 @@ class _WidgetGenerator {
 
   /**
    * Reads the latest generator record for PROMPT_MAJOR_VERSION. Without one,
-   * the local prompt is used and the server picks the model and parameters.
-   * LOCAL_PROMPT_PREF uses the local prompt with any record. The prompt ends
-   * with the local date.
+   * the local prompt is used with DEFAULT_MODEL and DEFAULT_PARAMETERS.
+   * LOCAL_PROMPT_PREF uses the local prompt with any record, and a JSON object
+   * in PARAMETERS_PREF replaces the parameters. The prompt ends with the local
+   * date.
    *
-   * @returns {Promise<{systemPrompt: string, model: ?string, parameters: ?object}>}
+   * @returns {Promise<{systemPrompt: string, version: ?string, model: string, parameters: object}>}
+   *   version comes from the Remote Settings record, or is null for the
+   *   local prompt
    */
   async #loadConfig() {
     let record = await this.#loadRecord();
-    let systemPrompt =
-      record && !Services.prefs.getBoolPref(LOCAL_PROMPT_PREF, false)
-        ? record.prompt
-        : await this.#loadLocalPrompt();
+    let systemPrompt = record?.prompt;
+    let version = record?.version;
+    if (!record || Services.prefs.getBoolPref(LOCAL_PROMPT_PREF, false)) {
+      systemPrompt = await this.#loadLocalPrompt();
+      version = null;
+    }
     let today = lazy.getLocalIsoTime()?.split("T")[0];
     if (today) {
       systemPrompt += `\n\nToday is ${today}.`;
     }
     return {
       systemPrompt,
-      model: record?.model,
-      parameters: record?.parameters,
+      version,
+      model: record?.model ?? DEFAULT_MODEL,
+      parameters:
+        this.#readParametersPref() ?? record?.parameters ?? DEFAULT_PARAMETERS,
     };
+  }
+
+  /**
+   * @returns {?object} the object in PARAMETERS_PREF, or null when the pref is
+   *   empty or holds no JSON object
+   */
+  #readParametersPref() {
+    let value = Services.prefs.getStringPref(PARAMETERS_PREF, "");
+    if (!value) {
+      return null;
+    }
+    let parameters;
+    try {
+      parameters = JSON.parse(value);
+    } catch (error) {
+      lazy.logger.warn(`${PARAMETERS_PREF} is not valid JSON`, error);
+      return null;
+    }
+    if (
+      typeof parameters != "object" ||
+      !parameters ||
+      Array.isArray(parameters)
+    ) {
+      lazy.logger.warn(`${PARAMETERS_PREF} is not a JSON object`);
+      return null;
+    }
+    return parameters;
   }
 
   /**
@@ -357,17 +446,31 @@ class _WidgetGenerator {
   }
 
   /**
-   * Sends the conversation to the model for its next reply.
+   * Streams the model's next reply and collects it.
    *
    * @param {object} conversation - the conversation holding the request
    * @param {object} options
    * @param {?string} options.token - null when the custom endpoint pref is set
-   * @param {AbortSignal} [options.signal] - aborting it ends the request
-   * @returns {Promise<{finalOutput: string, toolCalls: object[]}>} the reply
+   * @param {AbortSignal} [options.signal] - aborting it ends the stream
+   * @returns {Promise<{finalOutput: string, toolCalls: object[], usage: ?object}>}
+   *   the reply and its token usage
    */
   async #runTurn(conversation, { token, signal }) {
     try {
-      return await conversation.run({ token, tools: TOOLS, signal });
+      let stream = conversation.runWithGenerator({
+        streamOptions: { enabled: true },
+        token,
+        chatId: conversation.id,
+        tools: TOOLS,
+        signal,
+      });
+      let { fullResponseText, pendingToolCalls, usage } =
+        await conversation.receiveResponse(stream);
+      return {
+        finalOutput: fullResponseText,
+        toolCalls: pendingToolCalls ?? [],
+        usage,
+      };
     } catch (error) {
       signal?.throwIfAborted();
       throw new WidgetGeneratorError(
@@ -384,18 +487,27 @@ class _WidgetGenerator {
    *
    * @param {object} conversation - the conversation holding the request
    * @param {object} options
+   * @param {?Map<string, string>} options.files - the files the model starts
+   *   with, by path, or null for none
    * @param {?string} options.token - null when the custom endpoint pref is set
    * @param {AbortSignal} [options.signal] - aborting it ends the request in
    *   progress
-   * @returns {Promise<Map<string, string>>} the files the model wrote, by path
+   * @returns {Promise<{files: Map<string, string>, changed: boolean, usage: object}>}
+   *   the widget's files after the model's tool calls, by path, whether a
+   *   tool call wrote, edited or deleted a file, and the turns, prompt_tokens,
+   *   completion_tokens and cached_tokens across its replies
    */
-  async #runConversation(conversation, { token, signal }) {
-    let workspace = new Workspace();
+  async #runConversation(conversation, { files, token, signal }) {
+    let workspace = new Workspace(files);
+    let turns = [];
     let lastError;
     let maxTurns = Services.prefs.getIntPref(MAX_TURNS_PREF, 30);
     for (let turn = 0; turn < maxTurns; turn++) {
       let response = await this.#runTurn(conversation, { token, signal });
       signal?.throwIfAborted();
+      if (response.usage) {
+        turns.push(response.usage);
+      }
       this.#throwIfBlocked();
       let text = response?.finalOutput?.trim();
       if (text) {
@@ -406,10 +518,26 @@ class _WidgetGenerator {
         if (!workspace.changed && lastError) {
           throw new WidgetGeneratorError(
             lastError,
-            GENERATION_ERRORS.GENERATION
+            GENERATION_ERRORS.TOOL_ERROR
           );
         }
-        return workspace.files;
+        return {
+          files: workspace.files,
+          changed: workspace.changed,
+          usage: {
+            turns: turns.length,
+            prompt_tokens: Math.sumPrecise(
+              turns.map(u => u.prompt_tokens ?? 0)
+            ),
+            completion_tokens: Math.sumPrecise(
+              turns.map(u => u.completion_tokens ?? 0)
+            ),
+            // prompt_tokens_details is optional in the usage object.
+            cached_tokens: Math.sumPrecise(
+              turns.map(u => u.prompt_tokens_details?.cached_tokens ?? 0)
+            ),
+          },
+        };
       }
       conversation.addAssistantMessage({}, { tool_calls: calls });
       for (let call of calls) {
@@ -435,7 +563,7 @@ class _WidgetGenerator {
     }
     throw new WidgetGeneratorError(
       "The model was still calling tools after the last turn",
-      GENERATION_ERRORS.GENERATION
+      GENERATION_ERRORS.TURN_LIMIT
     );
   }
 
@@ -453,50 +581,61 @@ class _WidgetGenerator {
     } catch (error) {
       throw new WidgetGeneratorError(
         "The manifest is missing or not valid JSON",
-        GENERATION_ERRORS.GENERATION,
+        GENERATION_ERRORS.INVALID_MANIFEST,
         error
       );
     }
   }
 
   /**
-   * Checks the manifest has a name and the files have a widget page.
+   * Checks the manifest has a name and a description and the files have a
+   * widget page.
    *
    * @param {object} manifest - the model's manifest
    * @param {Map<string, string>} files - the model's files, by path
-   * @throws {WidgetGeneratorError} when the name is missing or the files have
-   *   no widget.html
+   * @throws {WidgetGeneratorError} when the name or description is missing or
+   *   the files have no widget.html
    */
   #validate(manifest, files) {
     let name = manifest?.name;
     if (typeof name != "string" || !name.trim()) {
       throw new WidgetGeneratorError(
         "The widget has no name",
-        GENERATION_ERRORS.GENERATION
+        GENERATION_ERRORS.INVALID_MANIFEST
+      );
+    }
+    let description = manifest.description;
+    if (typeof description != "string" || !description.trim()) {
+      throw new WidgetGeneratorError(
+        "The widget has no description",
+        GENERATION_ERRORS.INVALID_MANIFEST
       );
     }
     if (!files.has(WIDGET_PAGE)) {
       throw new WidgetGeneratorError(
         "The widget page is missing",
-        GENERATION_ERRORS.GENERATION
+        GENERATION_ERRORS.MISSING_PAGE
       );
     }
   }
 
   /**
-   * Packages the widget's files and a widget.json with the model's name and the
-   * prompt.
+   * Packages the widget's files and a widget.json with the manifest's name and
+   * its description, cut to MAX_PROMPT_LENGTH, as the prompt.
    *
    * @param {object} widget
-   * @param {string} widget.prompt - the request that made the widget
    * @param {Map<string, string>} widget.files - the files the model wrote, by
    *   path
    * @param {AbortSignal} [widget.signal] - checked once the zip is written
    * @returns {Promise<string>} the path of the new zip file
    */
-  async #package({ prompt, files, signal }) {
+  async #package({ files, signal }) {
     let manifest = this.#readManifest(files);
     this.#validate(manifest, files);
+    let prompt = manifest.description.slice(0, MAX_PROMPT_LENGTH);
+    if (/[\uD800-\uDBFF]$/.test(prompt)) {
+      prompt = prompt.slice(0, -1);
+    }
     let packaged = new Map(files);
     packaged.delete("manifest.json");
     packaged.set(

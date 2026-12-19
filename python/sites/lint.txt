@@ -1,8 +1,8 @@
 requires-python:>=3.10
 pypi:codespell==2.4.3
 pypi:psutil==5.9.4
-pypi:ruff==0.17.6
-pypi:rumdl==0.3.5
+pypi:ruff==0.17.8
+pypi:rumdl==0.4.2
 requirements-txt:taskcluster/requirements.txt
 vendored:third_party/python/aiohappyeyeballs
 vendored:third_party/python/aiohttp
@@ -20,6 +20,7 @@ vendored:third_party/python/mohawk
 vendored:third_party/python/mozilla_repo_urls
 vendored:third_party/python/multidict
 vendored:third_party/python/pathspec
+vendored:third_party/python/ply
 vendored:third_party/python/propcache
 vendored:third_party/python/python_dateutil
 vendored:third_party/python/pyyaml/lib/

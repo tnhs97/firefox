@@ -21,6 +21,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
   ContentBlockingPrefs:
     "moz-src:///browser/components/protections/ContentBlockingPrefs.sys.mjs",
+  CrashMonitor:
+    "moz-src:///toolkit/components/crashmonitor/CrashMonitor.sys.mjs",
   DAPIncrementality: "resource://gre/modules/DAPIncrementality.sys.mjs",
   DAPTelemetrySender: "resource://gre/modules/DAPTelemetrySender.sys.mjs",
   DAPVisitCounter: "resource://gre/modules/DAPVisitCounter.sys.mjs",
@@ -32,7 +34,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   DownloadsViewableInternally:
     "moz-src:///browser/components/downloads/DownloadsViewableInternally.sys.mjs",
   ExtensionsUI: "resource:///modules/ExtensionsUI.sys.mjs",
-  FormAutofillUtils: "resource://gre/modules/shared/FormAutofillUtils.sys.mjs",
+  FormAutofillUtils:
+    "moz-src:///toolkit/components/formautofill/shared/FormAutofillUtils.sys.mjs",
   Interactions: "moz-src:///browser/components/places/Interactions.sys.mjs",
   LoginBreaches:
     "moz-src:///browser/components/aboutlogins/LoginBreaches.sys.mjs",
@@ -52,8 +55,11 @@ ChromeUtils.defineESModuleGetters(lazy, {
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   ProfileDataUpgrader:
     "moz-src:///browser/components/ProfileDataUpgrader.sys.mjs",
+  PushNotificationHelper:
+    "resource://gre/modules/PushNotificationHelper.sys.mjs",
   RemoteSettings: "resource://services-settings/remote-settings.sys.mjs",
-  SafeBrowsing: "resource://gre/modules/SafeBrowsing.sys.mjs",
+  SafeBrowsing:
+    "moz-src:///toolkit/components/url-classifier/SafeBrowsing.sys.mjs",
   Sanitizer: "resource:///modules/Sanitizer.sys.mjs",
   ScreenshotsUtils:
     "moz-src:///browser/components/screenshots/ScreenshotsUtils.sys.mjs",
@@ -132,6 +138,9 @@ ChromeUtils.defineLazyGetter(lazy, "gBrowserBundle", function () {
 const LATE_TASKS_IDLE_TIME_SEC = 20;
 // Time after we stop tracking startup crashes.
 const STARTUP_CRASHES_END_DELAY_MS = 30 * 1000;
+const RECEIVE_PUSH_MESSAGES_ARGUMENT = "receive-push-messages";
+// The CrashMonitor mark of a --receive-push-messages run that opens no window.
+export const RECEIVE_PUSH_MESSAGES_MARK = "receive-push-messages";
 
 /*
  * OS X has the concept of zero-window sessions and therefore ignores the
@@ -149,6 +158,9 @@ BrowserInitState.isLaunchOnLogin = false;
 // Whether this launch was initiated by a taskbar tab shortcut. A launch from
 // a taskbar tab shortcut will contain the "taskbar-tab" flag.
 BrowserInitState.isTaskbarTab = false;
+
+// Whether this launch was started with the "receive-push-messages" argument
+BrowserInitState.isReceivePushMessages = false;
 
 export function BrowserGlue() {
   XPCOMUtils.defineLazyServiceGetter(
@@ -213,7 +225,15 @@ BrowserGlue.prototype = {
   observe: async function BG_observe(subject, topic, data) {
     switch (topic) {
       case "notifications-open-settings":
-        this._openPreferences("privacy-permissions");
+        this._openPreferences("panePermissionsData-notifications").catch(
+          console.error
+        );
+        break;
+      case "notifications-disable-when-closed":
+        lazy.PushNotificationHelper.setEnabled(false);
+        this._openPreferences("panePermissionsData-notifications").catch(
+          console.error
+        );
         break;
       case "final-ui-startup":
         this._beforeUIStartup();
@@ -324,8 +344,19 @@ BrowserGlue.prototype = {
           "os-autostart",
           false
         );
+        BrowserInitState.isReceivePushMessages =
+          subject.findFlag(RECEIVE_PUSH_MESSAGES_ARGUMENT, false) != -1;
         break;
       }
+      case "command-line-startup":
+        Services.obs.removeObserver(this, "command-line-startup");
+        if (BrowserInitState.isReceivePushMessages) {
+          lazy.CrashMonitor.keepPreviousCheckpoints({
+            mark: RECEIVE_PUSH_MESSAGES_MARK,
+            until: "browser-window-before-show",
+          });
+        }
+        break;
     }
   },
 
@@ -334,6 +365,8 @@ BrowserGlue.prototype = {
     let os = Services.obs;
     [
       "notifications-open-settings",
+      "notifications-disable-when-closed",
+      "command-line-startup",
       "final-ui-startup",
       "browser-delayed-startup-finished",
       "sessionstore-windows-restored",
@@ -538,7 +571,7 @@ BrowserGlue.prototype = {
       }
 
       // Don't display the blank window with the --receive-push-messages argument
-      if (cmdLine.findFlag("receive-push-messages", false) != -1) {
+      if (cmdLine.findFlag(RECEIVE_PUSH_MESSAGES_ARGUMENT, false) != -1) {
         return false;
       }
 
@@ -636,24 +669,28 @@ BrowserGlue.prototype = {
       .QueryInterface(Ci.nsIInterfaceRequestor)
       .getInterface(Ci.nsIAppWindow);
 
-    // The sizemode="maximized" attribute needs to be set before first paint.
-    let sizemode = getValue("sizemode");
+    // The persisted size is the outer size, except on GTK where it is the inner
+    // size (see PersistClientBounds()) and the differences below are 0.
+    // The size set here is the inner size.
     let width = getValue("width") || 500;
     let height = getValue("height") || 500;
+    width -= appWin.outerToInnerWidthDifferenceInCSSPixels;
+    height -= appWin.outerToInnerHeightDifferenceInCSSPixels;
+
+    // The sizemode="maximized" attribute needs to be set before first paint.
+    let sizemode = getValue("sizemode");
     if (sizemode == "maximized") {
       docElt.setAttribute("sizemode", sizemode);
 
       // Set the size to use when the user leaves the maximized mode.
-      // The persisted size is the outer size, but the height/width
-      // attributes set the inner size.
-      height -= appWin.outerToInnerHeightDifferenceInCSSPixels;
-      width -= appWin.outerToInnerWidthDifferenceInCSSPixels;
       docElt.setAttribute("height", height);
       docElt.setAttribute("width", width);
     } else {
-      // Setting the size of the window in the features string instead of here
-      // causes the window to grow by the size of the titlebar.
-      win.resizeTo(width, height);
+      let scale = win.devicePixelRatio;
+      appWin.setRootShellSize(
+        Math.round(width * scale),
+        Math.round(height * scale)
+      );
     }
 
     // Set this before showing the window so that graphics code can use it to
@@ -1466,7 +1503,7 @@ BrowserGlue.prototype = {
     // Use an increasing number to keep track of the current state of the user's
     // profile, so we can move data around as needed as the browser evolves.
     // Completely unrelated to the current Firefox release number.
-    const APP_DATA_VERSION = 185;
+    const APP_DATA_VERSION = 187;
     const PREF = "browser.migration.version";
 
     let profileDataVersion = Services.prefs.getIntPref(PREF, -1);
@@ -1662,7 +1699,7 @@ BrowserGlue.prototype = {
   /**
    * Open preferences even if there are no open windows.
    */
-  _openPreferences(...args) {
+  async _openPreferences(...args) {
     let chromeWindow = lazy.BrowserWindowTracker.getTopWindow({
       allowFromInactiveWorkspace: true,
     });
@@ -1673,7 +1710,11 @@ BrowserGlue.prototype = {
 
     if (AppConstants.platform == "macosx") {
       Services.appShell.hiddenDOMWindow.openPreferences(...args);
+      return;
     }
+
+    chromeWindow = await lazy.BrowserWindowTracker.promiseOpenWindow();
+    chromeWindow.openPreferences(...args);
   },
 
   QueryInterface: ChromeUtils.generateQI([

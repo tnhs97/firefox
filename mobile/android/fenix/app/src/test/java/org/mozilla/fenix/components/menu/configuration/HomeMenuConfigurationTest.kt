@@ -18,6 +18,7 @@ import org.mozilla.fenix.components.menu.configuration.BrowserMenuConfiguration.
 import org.mozilla.fenix.components.menu.configuration.BrowserMenuConfiguration.TOOLS_GROUP_ID
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Bookmarks
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.CustomizeHomepage
+import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.CustomizeMenuBanner
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.DefaultBrowserBanner
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Downloads
 import org.mozilla.fenix.components.menu.configuration.FenixMenuItem.Extensions
@@ -42,7 +43,7 @@ class HomeMenuConfigurationTest {
     fun `WHEN building the home menu THEN show only what needs no page, grouped as before`() {
         assertEquals(
             listOf(
-                section(PROMO_BANNER_GROUP_ID, Row, DefaultBrowserBanner),
+                section(PROMO_BANNER_GROUP_ID, Row, DefaultBrowserBanner, CustomizeMenuBanner),
                 section(VPN_GROUP_ID, Row, IPProtection),
                 section(EXTENSIONS_GROUP_ID, Row, Extensions),
                 section(LIBRARY_GROUP_ID, Grid, History, Bookmarks, Downloads, Passwords),
@@ -294,6 +295,35 @@ class HomeMenuConfigurationTest {
             )
 
         assertFalse(result.any { it.id == EXTENSIONS_GROUP_ID })
+    }
+
+    private fun accountsItemsOnHome(vararg ids: String): List<String> =
+        HomeMenuConfiguration.sections(
+                customizedSectionsInfo =
+                    mapOf(
+                        BrowserMenuConfiguration.ACCOUNTS_AND_SETTINGS_GROUP_ID to
+                            CustomizedSectionInfo(
+                                sectionId = BrowserMenuConfiguration.ACCOUNTS_AND_SETTINGS_GROUP_ID,
+                                items = ids.map { CustomizedItemInfo(it) },
+                                hiddenItems = emptyList(),
+                            )
+                    )
+            )
+            .first { it.id == ACCOUNTS_AND_SETTINGS_GROUP_ID }
+            .items
+            .map { it.id }
+
+    @Test
+    fun `GIVEN accounts and settings items customized in the browser menu WHEN building the home menu THEN follow them`() {
+        assertEquals(
+            listOf("mozilla_account", "customize_homepage", "settings"),
+            accountsItemsOnHome("mozilla_account", "settings"),
+        )
+        assertEquals(
+            listOf("customize_homepage", "settings", "mozilla_account"),
+            accountsItemsOnHome("settings", "mozilla_account"),
+        )
+        assertEquals(listOf("customize_homepage", "settings"), accountsItemsOnHome("settings"))
     }
 
     @Test

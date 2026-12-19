@@ -11,7 +11,7 @@ setup(
     name=PACKAGE_NAME,
     version=PACKAGE_VERSION,
     description="Library to generate and view performance data in the Firefox Profiler",
-    long_description="see https://firefox-source-docs.mozilla.org/mozbase/mozgeckoprofiler.html",
+    long_description="see https://source.firefox.dev/docs/mozbase/mozgeckoprofiler.html",
     classifiers=[
         "Programming Language :: Python",
         "Programming Language :: Python :: 3 :: Only",
@@ -25,7 +25,7 @@ setup(
     packages=["mozgeckoprofiler"],
     include_package_data=True,
     zip_safe=False,
-    install_requires=["mozlog >= 6.0"],
+    install_requires=["mozlog >= 6.0", "mozsystemmonitor >= 2.0.0"],
     tests_require=[],
     python_requires=">=3.9",
 )

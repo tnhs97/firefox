@@ -104,7 +104,7 @@ uint32_t wasm::ObservedCPUFeatures() {
 #elif defined(JS_CODEGEN_RISCV64)
   MOZ_ASSERT(jit::GetRISCV64Flags() <= (UINT32_MAX >> ARCH_BITS));
   return RISCV64 | (jit::GetRISCV64Flags() << ARCH_BITS);
-#elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
+#elif defined(JS_CODEGEN_NONE)
   return 0;
 #else
 #  error "unknown architecture"
@@ -1131,27 +1131,6 @@ SharedComponent wasm::CompileComponent(
   }
 
   return c;
-}
-
-SharedModuleOrComponent wasm::CompileBuffer(
-    const CompileArgs& args, const BytecodeBufferOrSource& bytecode,
-    UniqueChars* error, UniqueCharsVector* warnings,
-    JS::OptimizedEncodingListener* listener) {
-  const BytecodeSource& bytecodeSource = bytecode.source();
-  Decoder preambleDecoder(bytecodeSource.envSpan(),
-                          bytecodeSource.envRange().start, error, warnings);
-  if (IsComponent(preambleDecoder)) {
-    // TODO(wasm-cm)
-    preambleDecoder.fail("components are not supported yet");
-    return mozilla::Nothing();
-  }
-
-  SharedModule module =
-      CompileModule(args, bytecode, error, warnings, listener);
-  if (!module) {
-    return mozilla::Nothing();
-  }
-  return SharedModuleOrComponent(std::in_place, module);
 }
 #endif  // ENABLE_WASM_COMPONENTS
 

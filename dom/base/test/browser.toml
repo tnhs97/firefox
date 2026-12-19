@@ -37,6 +37,9 @@ support-files = [
   "file_use_counter_innerhtml_fast_path.html",
   "file_use_counter_outer.html",
   "file_use_counter_outer_display_none.html",
+  "file_use_counter_permissions_policy_allow.html",
+  "file_use_counter_permissions_policy_header.html",
+  "file_use_counter_permissions_policy_header.html^headers^",
   "file_use_counter_style.html",
   "file_use_counter_svg_getElementById.svg",
   "file_use_counter_svg_currentScale.svg",
@@ -174,12 +177,30 @@ support-files = [
   "file_pageload_prefetch_target.sjs",
 ]
 
+["browser_prefetch_limits.js"]
+support-files = [
+  "file_pageload_prefetch_target.sjs",
+  "file_prefetch_limits_source.html",
+]
+
 ["browser_sizeToContent_tab.js"]
 
 ["browser_speculation_rules_hover_delays.js"]
 support-files = [
   "file_pageload_prefetch_target.sjs",
   "file_speculation_rules_hover_source.html",
+]
+
+["browser_speculation_rules_prefetch_next_pref.js"]
+support-files = [
+  "file_pageload_prefetch_source.html",
+  "file_pageload_prefetch_target.sjs",
+]
+
+["browser_speculation_rules_wait_duration.js"]
+support-files = [
+  "file_pageload_prefetch_source.html",
+  "file_pageload_prefetch_target.sjs",
 ]
 
 ["browser_speculation_tags_redirect.js"]
@@ -293,6 +314,12 @@ support-files = [
 ]
 
 ["browser_script_loader_js_cache_module_preload.js"]
+support-files = [
+  "empty.html",
+  "file_js_cache_small.js",
+]
+
+["browser_script_loader_js_cache_preload.js"]
 support-files = [
   "empty.html",
   "file_js_cache_small.js",

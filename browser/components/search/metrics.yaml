@@ -3,7 +3,7 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 # Adding a new metric? We have docs for that!
-# https://firefox-source-docs.mozilla.org/toolkit/components/glean/user/new_definitions_file.html
+# https://source.firefox.dev/docs/toolkit/components/glean/user/new_definitions_file.html
 
 ---
 $schema: moz://mozilla.org/schemas/glean/metrics/2-0-0
@@ -151,11 +151,13 @@ sap:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2008925
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2061005
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2069142
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2092650
     data_reviews:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1938929
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2008925
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2061005
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2069142
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2092650
     data_sensitivity:
       - interaction
     notification_emails:
@@ -174,8 +176,10 @@ sap:
           `newtab_search_widget`,
           `errorpage`,
           `newtab_searchbar`,
+          `private_newtab_searchbar`,
           `searchbar`,
           `smartbar`,
+          `smartwindow_actions`,
           `smartwindow_assistant`,
           `system`,
           `text_selection`,
@@ -271,8 +275,8 @@ sap:
       source:
         description: |
           The search access point from which the user initiated the search.
-          Possible values are `newtab_searchbar`, `searchbar`, `smartbar` and
-          `urlbar`.
+          Possible values are `newtab_searchbar`, `private_newtab_searchbar`,
+          `searchbar`, `smartbar` and `urlbar`.
         type: string
       provider_id:
         description: |
@@ -333,6 +337,7 @@ serp:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2061005
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2069142
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2074916
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2092650
     data_reviews:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1813162
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1824543
@@ -340,6 +345,7 @@ serp:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2008925
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2061005
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2069142
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2092650
     data_sensitivity:
       - interaction
     notification_emails:
@@ -377,7 +383,9 @@ serp:
           `reload`,
           `searchbar`,
           `newtab_searchbar`,
+          `private_newtab_searchbar`,
           `smartbar`,
+          `smartwindow_actions`,
           `smartwindow_assistant`,
           `newtab_search_widget`,
           `system`,
@@ -480,6 +488,8 @@ serp:
         description: |
           The target component used to trigger the action.
           Possible values are:
+          `ad_ai_summary` (added in Firefox 163),
+          `ad_ai_summary_carousel` (added in Firefox 163),
           `ad_brand_zone` (added in Firefox 160),
           `ad_carousel`,
           `ad_image_row`,
@@ -489,6 +499,7 @@ serp:
           `ad_sitelink`,
           `ad_subframe`,
           `ad_uncategorized` (added in Firefox 129),
+          `ai_summary` (added in Firefox 163),
           `cookie_banner`,
           `incontent_searchbox`,
           `non_ads_link`,
@@ -527,6 +538,8 @@ serp:
       component:
         description: |
           Type of components on a SERP. Possible values are:
+          `ad_ai_summary` (added in Firefox 163),
+          `ad_ai_summary_carousel` (added in Firefox 163),
           `ad_brand_zone` (added in Firefox 160),
           `ad_carousel`,
           `ad_image_row`,
@@ -565,6 +578,88 @@ serp:
         description: |
           Number of ads hidden for this component. These are ads that
           are loaded in the DOM but hidden via CSS and/or Javascript.
+        type: quantity
+
+  dcl_impression:
+    type: event
+    description: |
+      Recorded once per SERP impression when the page's components were
+      categorized after DOMContentLoaded rather than after load. Only used
+      to compare against `serp.impression`, which is recorded after load;
+      join the two on `impression_id`. Enabled by default on Nightly only.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2103372
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2103372
+    data_sensitivity:
+      - interaction
+    notification_emails:
+      - fx-search-telemetry@mozilla.com
+    expires: 170
+    extra_keys:
+      impression_id: *impression_id
+      scan:
+        description: |
+          The outcome of the categorization. Possible values are:
+          `complete`, `error`.
+        type: string
+      ready_state:
+        description: |
+          The document's readyState when the categorization finished, i.e.
+          `interactive` if the load event had not fired yet, or `complete`.
+        type: string
+      shopping_tab_displayed:
+        description:
+          Indicates if the shopping tab was displayed.
+        type: boolean
+      has_ai_summary:
+        description:
+          Indicates if the page had an AI summary.
+        type: boolean
+      categorization_ms:
+        description: |
+          How long the categorization took, in milliseconds.
+        type: quantity
+      ms_since_dcl:
+        description: |
+          Milliseconds between DOMContentLoaded and the end of the
+          categorization.
+        type: quantity
+
+  dcl_ad_impression:
+    type: event
+    description: |
+      Recorded for each component found when the SERP was categorized after
+      DOMContentLoaded rather than after load. Only used to compare against
+      `serp.ad_impression`, which is recorded after load; join the two on
+      `impression_id`. Enabled by default on Nightly only.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2103372
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2103372
+    data_sensitivity:
+      - interaction
+    notification_emails:
+      - fx-search-telemetry@mozilla.com
+    expires: 170
+    extra_keys:
+      impression_id: *impression_id
+      component:
+        description: |
+          Type of component on the SERP. Uses the same values as
+          `serp.ad_impression`, except `ad_uncategorized`.
+        type: string
+      ads_loaded:
+        description: |
+          Number of ads loaded for this component.
+        type: quantity
+      ads_visible:
+        description: |
+          Number of ads visible for this component.
+        type: quantity
+      ads_hidden:
+        description: |
+          Number of ads hidden for this component.
         type: quantity
 
   abandonment:
@@ -988,6 +1083,22 @@ browser.engagement.navigation:
       - rev-data@mozilla.com
     expires: never
 
+  smartwindow_actions:
+    type: labeled_counter
+    description: |
+      The count of URI loads triggered from a search in the smart actions
+      toolbar.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2092650
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2092650
+    data_sensitivity:
+      - interaction
+    notification_emails:
+      - fx-search-telemetry@mozilla.com
+      - rev-data@mozilla.com
+    expires: never
+
   smartbar:
     type: labeled_counter
     description: |
@@ -1013,6 +1124,22 @@ browser.engagement.navigation:
       - https://bugzil.la/2062210
     data_reviews:
       - https://bugzil.la/2062210
+    notification_emails:
+      - fx-search-telemetry@mozilla.com
+      - rev-data@mozilla.com
+    expires: never
+
+  private_newtab_searchbar:
+    type: labeled_counter
+    description: |
+      The count of URI loads triggered from the about:privatebrowsing
+      search bar, broken down by the originating action.
+    data_sensitivity:
+      - interaction
+    bugs:
+      - https://bugzil.la/2098584
+    data_reviews:
+      - https://bugzil.la/2098584
     notification_emails:
       - fx-search-telemetry@mozilla.com
       - rev-data@mozilla.com
@@ -1055,7 +1182,7 @@ browser.search.content:
       Records counts for in-content searches where the search was most
       likely started from the urlbar. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.urlbar.
     bugs:
@@ -1100,7 +1227,7 @@ browser.search.content:
       likely started from the urlbar after the search term was shown in
       the urlbar. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.urlbar_persisted.
     bugs:
@@ -1119,7 +1246,7 @@ browser.search.content:
       Records counts for in-content searches where the search was most
       likely started from the urlbar in search mode. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.urlbar_searchmode.
     bugs:
@@ -1146,7 +1273,7 @@ browser.search.content:
       Records counts for in-content searches where the search was most
       likely started from the search bar. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.searchbar.
     bugs:
@@ -1173,7 +1300,7 @@ browser.search.content:
       Records counts for in-content searches where the search was most
       likely started from the about:home. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.about_home.
     bugs:
@@ -1200,7 +1327,7 @@ browser.search.content:
       Records counts for in-content searches where the search was most
       likely started from the about:newtab. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.about_newtab.
     bugs:
@@ -1227,7 +1354,7 @@ browser.search.content:
       Records counts for in-content searches where the search was most
       likely started from the context menu. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.contextmenu.
     bugs:
@@ -1271,7 +1398,7 @@ browser.search.content:
       Records counts for in-content searches where the search was most
       likely started from a webextension. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.webextension.
     bugs:
@@ -1298,7 +1425,7 @@ browser.search.content:
       Records counts for in-content searches where the search was most
       likely started from the system, e.g. command line. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.system.
     bugs:
@@ -1325,7 +1452,7 @@ browser.search.content:
       Records counts for in-content searches where the search was loaded
       from the tab history. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.tabhistory.
     bugs:
@@ -1344,7 +1471,7 @@ browser.search.content:
       Records counts for in-content searches where the search was loaded
       by reloading the page. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.reload.
     bugs:
@@ -1364,7 +1491,7 @@ browser.search.content:
       from a place that could not be determined or not categorized by the
       other scalars. The key format is
       <provider>:[tagged|tagged-follow-on|organic]:[code|other|none]
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.content.unknown.
     bugs:
@@ -1392,7 +1519,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was started from the urlbar. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.urlbar.
     bugs:
@@ -1428,7 +1555,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was started from the urlbar after the search term was shown in the
       urlbar. The key format is ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.urlbar_persisted.
     bugs:
@@ -1447,7 +1574,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was started from the urlbar in search mode. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.urlbar_searchmode.
     bugs:
@@ -1466,7 +1593,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was started from the search bar. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.searchbar.
     bugs:
@@ -1485,7 +1612,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was started from about:home. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.about_home.
     bugs:
@@ -1504,7 +1631,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was started from about:newtab. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.about_newtab.
     bugs:
@@ -1523,7 +1650,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was started from the context menu. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.contextmenu.
     bugs:
@@ -1559,7 +1686,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was started from a webextension. The key format is
       ‘<provider>:<tagged|organic>’. See
-      https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.webextension.
     bugs:
@@ -1578,7 +1705,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was started from the system, e.g. command line. The key format is
       ‘<provider>:<tagged|organic>’.
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.system.
     bugs:
@@ -1597,7 +1724,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was loaded from the tab history. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.tabhistory.
     bugs:
@@ -1616,7 +1743,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was loaded by reloading the page. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.reload.
     bugs:
@@ -1635,7 +1762,7 @@ browser.search.withads:
       Records counts of SERP pages with adverts displayed where the search
       was started from a place not categorized by the other scalars. The
       key format is ‘<provider>:<tagged|organic>’. See
-      https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.withads.unknown.
     bugs:
@@ -1654,7 +1781,7 @@ browser.search.adclicks:
     description: |
       Records clicks of adverts on SERP pages where the search was started
       from the urlbar. The key format is ‘<provider>:<tagged|organic>’. See
-      https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.urlbar.
     bugs:
@@ -1690,7 +1817,7 @@ browser.search.adclicks:
       Records clicks of adverts on SERP pages where the search was started
       from the urlbar after the search term was shown in the urlbar. The
       key format is ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.urlbar_persisted.
     bugs:
@@ -1709,7 +1836,7 @@ browser.search.adclicks:
       Records clicks of adverts on SERP pages where the search was started
       from the urlbar in search mode. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.urlbar_searchmode.
     bugs:
@@ -1727,7 +1854,7 @@ browser.search.adclicks:
     description: |
       Records clicks of adverts on SERP pages where the search was started
       from the search bar. The key format is ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.searchbar.
     bugs:
@@ -1745,7 +1872,7 @@ browser.search.adclicks:
     description: |
       Records clicks of adverts on SERP pages where the search was started
       from about:home. The key format is ‘<provider>:<tagged|organic>’. See
-      https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.about_home.
     bugs:
@@ -1763,7 +1890,7 @@ browser.search.adclicks:
     description: |
       Records clicks of adverts on SERP pages where the search was started
       from about:newtab. The key format is ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.about_newtab.
     bugs:
@@ -1782,7 +1909,7 @@ browser.search.adclicks:
       Records clicks of adverts on SERP pages where the search was started
       from the context menu. The key format is
       ‘<provider>:<tagged|organic>’. See
-      https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.contextmenu.
     bugs:
@@ -1817,7 +1944,7 @@ browser.search.adclicks:
     description: |
       Records clicks of adverts on SERP pages where the search was started
       from a webextension. The key format is ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.webextension.
     bugs:
@@ -1836,7 +1963,7 @@ browser.search.adclicks:
       Records clicks of adverts on SERP pages where the search was started
       from the system, e.g. command line. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.system.
     bugs:
@@ -1855,7 +1982,7 @@ browser.search.adclicks:
       Records clicks of adverts on SERP pages where the search was loaded
       from the tab history. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.tabhistory.
     bugs:
@@ -1874,7 +2001,7 @@ browser.search.adclicks:
       Records clicks of adverts on SERP pages where the search was loaded
       by reloading the page. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.reload.
     bugs:
@@ -1893,7 +2020,7 @@ browser.search.adclicks:
       Records clicks of adverts on SERP pages where the search was started
       from a place not categorized by the other scalars. The key format is
       ‘<provider>:<tagged|organic>’
-      See https://firefox-source-docs.mozilla.org/browser/search/telemetry.html#browser-search-content
+      See https://source.firefox.dev/docs/browser/search/telemetry.html#browser-search-content
       This metric was generated to correspond to the Legacy Telemetry
       scalar browser.search.adclicks.unknown.
     bugs:

@@ -17,6 +17,7 @@
 #include "jit/JitFrames.h"
 #include "jit/JitRuntime.h"
 #include "jit/JSJitFrameIter.h"
+#include "util/PointerAuthentication.h"
 #include "vm/JitActivation.h"
 #include "vm/JSContext.h"
 
@@ -459,7 +460,14 @@ static void PatchBaselineFramesForDebugMode(
             gc::PreWriteBarrier(
                 script->zone(), code,
                 [](JSTracer* trc, JitCode* code) { code->traceChildren(trc); });
-            code->setInvalidated();
+          }
+
+          {
+            // Once this is set concurrent marking will not read the code's
+            // relocations, so we can patch the code below without holding the
+            // lock.
+            gc::AutoMarkingLock lock(script->zone(), code->markingLock());
+            code->setInvalidated(lock);
           }
 
           AutoWritableJitCode awjc(code);
@@ -753,7 +761,8 @@ uint8_t* js::jit::BaselineDebugModeOSRResumeAddr(BaselineFrame* frame,
   AutoUnsafeCallWithABI unsafe;
   auto* jitRuntime = TlsContext.get()->runtime()->jitRuntime();
   MOZ_ASSERT(frame->hasPendingDebugModeOSRReturn());
-  auto* site = jitRuntime->lookupDebugModeOSRReturnSite(returnAddress);
+  auto* site = jitRuntime->lookupDebugModeOSRReturnSite(
+      StripInstructionPAC(returnAddress));
   MOZ_RELEASE_ASSERT(site);
   uint8_t* resumeAddr = site->resumeAddr();
   frame->clearPendingDebugModeOSRReturn();

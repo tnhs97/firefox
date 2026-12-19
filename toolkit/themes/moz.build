@@ -25,6 +25,8 @@ elif app == "mobile/android":
 else:
     DIRS += ["windows"]
 
+PYTHON_UNITTEST_MANIFESTS += ["tools/test/python.toml"]
+
 CONTENT_ACCESSIBLE_FILES.media += [
     "shared/media/audio-muted.svg",
     "shared/media/audio.svg",
@@ -50,12 +52,28 @@ CONTENT_ACCESSIBLE_FILES += [
     "shared/pictureinpicture/texttracks.css",
 ]
 
+CONTENT_ACCESSIBLE_FILES.dirListing += [
+    "shared/dirListing/dirListing.css",
+]
+
+if toolkit == "cocoa":
+    CONTENT_ACCESSIBLE_FILES.dirListing += [
+        "osx/global/dirListing/folder.png",
+        "osx/global/dirListing/up.png",
+    ]
+else:
+    CONTENT_ACCESSIBLE_FILES.dirListing += [
+        "shared/dirListing/folder.png",
+        "shared/dirListing/up.png",
+    ]
+
 if app == "mobile/android":
     CONTENT_ACCESSIBLE_FILES.media += [
         "shared/media/picture-in-picture-open-android.svg",
     ]
 else:
     CONTENT_ACCESSIBLE_FILES.illustrations += [
+        "shared/illustrations/kit-unplug-error.svg",
         "shared/illustrations/no-connection.svg",
         "shared/illustrations/security-error.svg",
     ]
@@ -63,7 +81,5 @@ else:
 
 with Files("**"):
     BUG_COMPONENT = ("Toolkit", "Themes")
-
-PYTHON_UNITTEST_MANIFESTS += ["tools/test/python.toml"]
 
 SPHINX_TREES["shared/design-system/docs"] = "shared/design-system/docs"

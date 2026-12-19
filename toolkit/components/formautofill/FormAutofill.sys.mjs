@@ -5,11 +5,12 @@
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 import { Region } from "resource://gre/modules/Region.sys.mjs";
-import { AddressMetaDataLoader } from "resource://gre/modules/shared/AddressMetaDataLoader.sys.mjs";
+import { AddressMetaDataLoader } from "moz-src:///toolkit/components/formautofill/shared/AddressMetaDataLoader.sys.mjs";
 
 const lazy = {};
 ChromeUtils.defineESModuleGetters(lazy, {
-  AutofillDataTypes: "resource://gre/modules/shared/AutofillDataTypes.sys.mjs",
+  AutofillDataTypes:
+    "moz-src:///toolkit/components/formautofill/shared/AutofillDataTypes.sys.mjs",
 });
 
 const BROWSER_SEARCH_REGION_PREF = "browser.search.region";
@@ -32,6 +33,8 @@ const SUPPORTED_AUTOFILL_CREDITCARDS_CVV_PREF =
   "extensions.formautofill.creditCards.cvv.supported";
 const ENABLED_AUTOFILL_CREDITCARDS_CVV_PREF =
   "extensions.formautofill.creditCards.cvv.enabled";
+const ENABLED_CREDITCARDS_LABEL_PREF =
+  "extensions.formautofill.creditCards.label.enabled";
 const CREDITCARDS_RUST_STORAGE_ACTIVE_PREF =
   "extensions.formautofill.creditCards.storage.rust.active";
 const AUTOFILL_ADDRESSES_AUTOCOMPLETE_OFF_PREF =
@@ -64,6 +67,7 @@ export const FormAutofill = {
   ENABLED_AUTOFILL_CREDITCARDS_PREF,
   SUPPORTED_AUTOFILL_CREDITCARDS_CVV_PREF,
   ENABLED_AUTOFILL_CREDITCARDS_CVV_PREF,
+  ENABLED_CREDITCARDS_LABEL_PREF,
   CREDITCARDS_RUST_STORAGE_ACTIVE_PREF,
   ENABLED_AUTOFILL_DETECT_DYNAMIC_FORM_CHANGES_PREF,
   AUTOFILL_CREDITCARDS_OS_AUTH_LOCKED_PREF,
@@ -238,6 +242,19 @@ export const FormAutofill = {
   },
 
   /**
+   * Whether credit cards can be given a label: the feature has been rolled
+   * out and the store serving credit cards has a column for it. The JSON store
+   * has none.
+   *
+   * @returns {boolean}
+   */
+  get isCreditCardLabelAvailable() {
+    return (
+      this.isCreditCardLabelSupported && this._isCreditCardRustStorageActive
+    );
+  },
+
+  /**
    * Whether any autofill data type is available to use in this browser.
    *
    * @returns {boolean}
@@ -329,6 +346,19 @@ XPCOMUtils.defineLazyPreferenceGetter(
   FormAutofill,
   "_isAutofillCreditCardCVVUserEnabled",
   ENABLED_AUTOFILL_CREDITCARDS_CVV_PREF,
+  false
+);
+/**
+ * Whether credit card labels have been rolled out to this user, through the
+ * creditcards-label Nimbus feature. Front-end code should check
+ * `isCreditCardLabelAvailable` before offering labels.
+ *
+ * @type {boolean}
+ */
+XPCOMUtils.defineLazyPreferenceGetter(
+  FormAutofill,
+  "isCreditCardLabelSupported",
+  ENABLED_CREDITCARDS_LABEL_PREF,
   false
 );
 XPCOMUtils.defineLazyPreferenceGetter(

@@ -10,6 +10,7 @@
 #include <memory>
 #include <utility>
 
+#include "GPUVideoImage.h"
 #include "ImageContainer.h"
 #include "ImageConversion.h"
 #include "MediaResult.h"
@@ -735,11 +736,16 @@ struct ComputedPlaneLayout {
 struct CombinedBufferLayout {
   CombinedBufferLayout() : mAllocationSize(0) {}
   CombinedBufferLayout(uint32_t aAllocationSize,
-                       nsTArray<ComputedPlaneLayout>&& aLayout)
+                       nsTArray<ComputedPlaneLayout>&& aLayout,
+                       const gfx::IntRect& aSourceRect)
       : mAllocationSize(aAllocationSize),
-        mComputedLayouts(std::move(aLayout)) {}
+        mComputedLayouts(std::move(aLayout)),
+        mSourceRect(aSourceRect) {}
   uint32_t mAllocationSize = 0;
   nsTArray<ComputedPlaneLayout> mComputedLayouts;
+  // Non-spec member: the parsed rect, a region in coded coordinates, that the
+  // members above are computed from.
+  gfx::IntRect mSourceRect;
 };
 
 // https://w3c.github.io/webcodecs/#videoframe-compute-layout-and-allocation-size
@@ -849,7 +855,7 @@ static Result<CombinedBufferLayout, MediaResult> ComputeLayoutAndAllocationSize(
     layouts.AppendElement(layout);
   }
 
-  return CombinedBufferLayout(minAllocationSize, std::move(layouts));
+  return CombinedBufferLayout(minAllocationSize, std::move(layouts), aRect);
 }
 
 // https://w3c.github.io/webcodecs/#videoframe-parse-videoframecopytooptions
@@ -1024,13 +1030,6 @@ static Result<RefPtr<VideoFrame>, MediaResult> CreateVideoFrameFromBuffer(
   Maybe<gfx::IntSize> displaySize = std::get<2>(init);
 
   VideoFrame::Format format(aInit.mFormat);
-  // TODO: Spec doesn't ask for this in ctor but Pixel Format does. See
-  // https://github.com/w3c/webcodecs/issues/512
-  // This comment should be removed once the issue is resolved.
-  if (!format.IsValidSize(codedSize)) {
-    return Err(MediaResult(NS_ERROR_INVALID_ARG,
-                           "coded width and/or height is invalid"_ns));
-  }
 
   gfx::IntRect parsedRect = MOZ_TRY(ParseVisibleRect(
       gfx::IntRect({0, 0}, codedSize), visibleRect, codedSize, format));
@@ -1205,11 +1204,11 @@ static void CloneConfiguration(RootedDictionary<VideoFrameCopyToOptions>& aDest,
   }
 }
 
-// Convert the aImage to an image with aColorSpace color space in aFormat
-// format.
+// Convert the aRect region of aImage to an image with aColorSpace color space
+// in aFormat format.
 static Result<RefPtr<layers::Image>, MediaResult> ConvertToRGBAImage(
-    const RefPtr<layers::Image>& aImage, const VideoPixelFormat& aFormat,
-    const PredefinedColorSpace& aColorSpace) {
+    const RefPtr<layers::Image>& aImage, const gfx::IntRect& aRect,
+    const VideoPixelFormat& aFormat, const PredefinedColorSpace& aColorSpace) {
   MOZ_ASSERT(aImage);
 
   if (aFormat != VideoPixelFormat::RGBA && aFormat != VideoPixelFormat::RGBX &&
@@ -1220,7 +1219,7 @@ static Result<RefPtr<layers::Image>, MediaResult> ConvertToRGBAImage(
                         dom::GetEnumString(aFormat).get())));
   }
 
-  CheckedInt32 stride(aImage->GetSize().Width());
+  CheckedInt32 stride(aRect.Width());
   stride *= 4;
   if (!stride.isValid()) {
     return Err(
@@ -1228,7 +1227,7 @@ static Result<RefPtr<layers::Image>, MediaResult> ConvertToRGBAImage(
   }
 
   CheckedInt<size_t> size(stride.value());
-  size *= aImage->GetSize().Height();
+  size *= aRect.Height();
   if (!size.isValid()) {
     return Err(
         MediaResult(NS_ERROR_INVALID_ARG, "The image size is too big"_ns));
@@ -1245,8 +1244,8 @@ static Result<RefPtr<layers::Image>, MediaResult> ConvertToRGBAImage(
   VideoFrame::Format format(aFormat);
   gfx::SurfaceFormat surfaceFormat = format.ToSurfaceFormat();
 
-  nsresult r =
-      ConvertToRGBA(aImage.get(), surfaceFormat, buffer.get(), stride.value());
+  nsresult r = ConvertToRGBA(aImage.get(), aRect, surfaceFormat, buffer.get(),
+                             stride.value());
   if (NS_FAILED(r)) {
     return Err(
         MediaResult(r, nsPrintfCString("Failed to convert into %s image",
@@ -1255,8 +1254,7 @@ static Result<RefPtr<layers::Image>, MediaResult> ConvertToRGBAImage(
 
   if (aColorSpace == PredefinedColorSpace::Display_p3) {
     r = ConvertSRGBBufferToDisplayP3(buffer.get(), surfaceFormat, buffer.get(),
-                                     aImage->GetSize().Width(),
-                                     aImage->GetSize().Height());
+                                     aRect.Width(), aRect.Height());
     if (NS_FAILED(r)) {
       return Err(MediaResult(
           r, nsPrintfCString("Failed to convert image from srgb into %s color",
@@ -1265,8 +1263,8 @@ static Result<RefPtr<layers::Image>, MediaResult> ConvertToRGBAImage(
   }
 
   Span<uint8_t> data(buffer.get(), size.value());
-  return CreateImageFromRawData(aImage->GetSize(), stride.value(),
-                                surfaceFormat, data);
+  return CreateImageFromRawData(aRect.Size(), stride.value(), surfaceFormat,
+                                data);
 }
 
 static VideoColorSpaceInternal ConvertToColorSpace(
@@ -1983,9 +1981,10 @@ already_AddRefed<Promise> VideoFrame::CopyTo(
       RootedDictionary<VideoFrameCopyToOptions> options(jsapi.cx());
       CloneConfiguration(options, aOptions);
       options.mFormat.Reset();
+      options.mRect.Reset();
 
-      RefPtr<VideoFrame> rgbFrame =
-          ConvertToRGBFrame(aOptions.mFormat.Value(), colorSpace);
+      RefPtr<VideoFrame> rgbFrame = ConvertToRGBFrame(
+          aOptions.mFormat.Value(), colorSpace, layout.mSourceRect);
       if (!rgbFrame) {
         p->MaybeRejectWithTypeError(
             "Failed to convert videoframe in the defined format");
@@ -2193,13 +2192,14 @@ VideoFrameData VideoFrame::GetVideoFrameData() const {
 }
 
 already_AddRefed<VideoFrame> VideoFrame::ConvertToRGBFrame(
-    const VideoPixelFormat& aFormat, const PredefinedColorSpace& aColorSpace) {
+    const VideoPixelFormat& aFormat, const PredefinedColorSpace& aColorSpace,
+    const gfx::IntRect& aRect) {
   MOZ_ASSERT(
       aFormat == VideoPixelFormat::RGBA || aFormat == VideoPixelFormat::RGBX ||
       aFormat == VideoPixelFormat::BGRA || aFormat == VideoPixelFormat::BGRX);
   MOZ_ASSERT(mResource);
 
-  auto r = ConvertToRGBAImage(mResource->mImage, aFormat, aColorSpace);
+  auto r = ConvertToRGBAImage(mResource->mImage, aRect, aFormat, aColorSpace);
   if (r.isErr()) {
     MediaResult err = r.unwrapErr();
     LOGE("VideoFrame {}, failed to convert image into {} format: {}",
@@ -2214,9 +2214,8 @@ already_AddRefed<VideoFrame> VideoFrame::ConvertToRGBFrame(
   // now.
 
   auto frame = VideoFrame::CreateFromImage(
-      mParent.get(), img, Some(aFormat),
-      gfx::IntRect{{0, 0}, mVisibleRect.Size()}, mDisplaySize, mDuration,
-      mTimestamp, ConvertToColorSpace(aColorSpace));
+      mParent.get(), img, Some(aFormat), gfx::IntRect{{0, 0}, aRect.Size()},
+      mDisplaySize, mDuration, mTimestamp, ConvertToColorSpace(aColorSpace));
   if (frame.isErr()) {
     LOGE("VideoFrame {}, failed to validate converted image: {}",
          fmt::ptr(this), frame.inspectErr().Description().get());
@@ -2268,6 +2267,9 @@ void VideoFrame::CloseIfNeeded() {
  * utilities for the VideoFrame's functions. Each sample in the format is 8
  * bits. The pixel layouts for a 4 x 2 image in the spec are illustrated below:
  * [1] https://w3c.github.io/webcodecs/#pixel-format
+ *
+ * A sub-sampled plane's width and height round up: a 5 x 3 I420 image has 3 x 2
+ * U and V planes.
  *
  * I420 - 3 planes: Y, U, V (YUV 4:2:0)
  * ------
@@ -2681,66 +2683,6 @@ gfx::IntSize VideoFrame::Format::SampleSize(const Plane& aPlane) const {
   return {0, 0};
 }
 
-bool VideoFrame::Format::IsValidSize(const gfx::IntSize& aSize) const {
-  switch (mFormat) {
-    case VideoPixelFormat::I420:
-    case VideoPixelFormat::I420P10:
-    case VideoPixelFormat::I420P12:
-    case VideoPixelFormat::I420A:
-    case VideoPixelFormat::I420AP10:
-    case VideoPixelFormat::I420AP12:
-    case VideoPixelFormat::NV12:
-      return (aSize.Width() % 2 == 0) && (aSize.Height() % 2 == 0);
-    case VideoPixelFormat::I422:
-    case VideoPixelFormat::I422P10:
-    case VideoPixelFormat::I422P12:
-    case VideoPixelFormat::I422A:
-    case VideoPixelFormat::I422AP10:
-    case VideoPixelFormat::I422AP12:
-      return aSize.Height() % 2 == 0;
-    case VideoPixelFormat::I444:
-    case VideoPixelFormat::I444P10:
-    case VideoPixelFormat::I444P12:
-    case VideoPixelFormat::I444A:
-    case VideoPixelFormat::I444AP10:
-    case VideoPixelFormat::I444AP12:
-    case VideoPixelFormat::RGBA:
-    case VideoPixelFormat::RGBX:
-    case VideoPixelFormat::BGRA:
-    case VideoPixelFormat::BGRX:
-      return true;
-  }
-  MOZ_ASSERT_UNREACHABLE("unsupported format");
-  return false;
-}
-
-Result<size_t, MediaResult> VideoFrame::Format::ByteCount(
-    const gfx::IntSize& aSize) const {
-  MOZ_ASSERT(IsValidSize(aSize));
-
-  CheckedInt<size_t> bytes;
-
-  for (const Format::Plane& p : Planes()) {
-    const gfx::IntSize factor = SampleSize(p);
-
-    gfx::IntSize planeSize{aSize.Width() / factor.Width(),
-                           aSize.Height() / factor.Height()};
-
-    CheckedInt<size_t> planeBytes(planeSize.Width());
-    planeBytes *= planeSize.Height();
-    planeBytes *= SampleBytes(p);
-
-    bytes += planeBytes;
-  }
-
-  if (!bytes.isValid()) {
-    return Err(MediaResult(NS_ERROR_DOM_MEDIA_OVERFLOW_ERR,
-                           "VideoFrame buffer size overflow"_ns));
-  }
-
-  return bytes.value();
-}
-
 bool VideoFrame::Format::IsYUV() const { return IsYUVFormat(mFormat); }
 
 /*
@@ -2757,6 +2699,10 @@ VideoFrame::Resource::Resource(const RefPtr<layers::Image>& aImage,
   MOZ_ASSERT(mImage);
   MOZ_ASSERT(!mCodedSize.IsEmpty());
 }
+
+VideoFrame::Resource::Resource(const Resource& aOther) = default;
+
+VideoFrame::Resource::~Resource() = default;
 
 VideoFrame::Resource VideoFrame::Resource::CreateOpaque() const {
   // Keep the alpha data in image for now until it's being rendered.
@@ -2850,6 +2796,22 @@ static size_t PlaneByteLengthOrZero(int32_t aStride, int32_t aHeight) {
   return length.isValid() ? length.value() : 0;
 }
 
+layers::Image* VideoFrame::Resource::SourceImage() const {
+  if (mImage->GetFormat() != ImageFormat::GPU_VIDEO || !mFormat ||
+      !mFormat->IsYUV()) {
+    return mImage.get();
+  }
+  // A failed readback is not retried; it is a sync IPC round trip.
+  if (!mReadbackAttempted) {
+    mReadbackAttempted = true;
+    mReadbackPlanes = mImage->AsGPUVideoImage()->ReadbackYCbCr();
+    if (NS_WARN_IF(!mReadbackPlanes)) {
+      LOGE("Failed to read back the YCbCr planes of a remote image");
+    }
+  }
+  return mReadbackPlanes ? mReadbackPlanes->mImage.get() : nullptr;
+}
+
 bool VideoFrame::Resource::CopyPlaneInto(const Format::Plane& aPlane,
                                          const gfx::IntRect& aRect,
                                          Span<uint8_t> aPlaneDest,
@@ -2858,8 +2820,13 @@ bool VideoFrame::Resource::CopyPlaneInto(const Format::Plane& aPlane,
     return false;
   }
 
-  if (mImage->GetFormat() == ImageFormat::PLANAR_YCBCR) {
-    const auto* data = mImage->AsPlanarYCbCrImage()->GetData();
+  layers::Image* image = SourceImage();
+  if (!image) {
+    return false;
+  }
+
+  if (image->GetFormat() == ImageFormat::PLANAR_YCBCR) {
+    const auto* data = image->AsPlanarYCbCrImage()->GetData();
     const auto sizes = data->GetPlaneSizes();
     if (!sizes) {
       LOGE("Failed to get plane sizes from PlanarYCbCrImage data");
@@ -2867,6 +2834,13 @@ bool VideoFrame::Resource::CopyPlaneInto(const Format::Plane& aPlane,
     }
     const auto& ySize = sizes->mY;
     const auto& cbcrSize = sizes->mCbCr;
+    // aRect is relative to mImage, whose picture a readback moves to its own
+    // origin.
+    const gfx::IntPoint origin = image->GetOrigin() - mPictureRect.TopLeft();
+    const gfx::IntSize sampleSize = mFormat->SampleSize(aPlane);
+    const gfx::IntRect rect =
+        aRect + gfx::IntPoint(origin.x / sampleSize.width,
+                              origin.y / sampleSize.height);
     switch (aPlane) {
       case Format::Plane::Y:
         return CopyPlaneRegion(
@@ -2874,21 +2848,21 @@ bool VideoFrame::Resource::CopyPlaneInto(const Format::Plane& aPlane,
             Span<const uint8_t>(
                 data->mYChannel,
                 PlaneByteLengthOrZero(data->mYStride, ySize.height)),
-            data->mYStride, aRect, aPlaneDest, aDestinationStride);
+            data->mYStride, rect, aPlaneDest, aDestinationStride);
       case Format::Plane::U:
         return CopyPlaneRegion(
             mFormat->SampleBytes(aPlane),
             Span<const uint8_t>(
                 data->mCbChannel,
                 PlaneByteLengthOrZero(data->mCbCrStride, cbcrSize.height)),
-            data->mCbCrStride, aRect, aPlaneDest, aDestinationStride);
+            data->mCbCrStride, rect, aPlaneDest, aDestinationStride);
       case Format::Plane::V:
         return CopyPlaneRegion(
             mFormat->SampleBytes(aPlane),
             Span<const uint8_t>(
                 data->mCrChannel,
                 PlaneByteLengthOrZero(data->mCbCrStride, cbcrSize.height)),
-            data->mCbCrStride, aRect, aPlaneDest, aDestinationStride);
+            data->mCbCrStride, rect, aPlaneDest, aDestinationStride);
       case Format::Plane::A:
         MOZ_ASSERT(mFormat->PixelFormat() == VideoPixelFormat::I420A);
         MOZ_ASSERT(data->mAlpha);
@@ -2897,13 +2871,13 @@ bool VideoFrame::Resource::CopyPlaneInto(const Format::Plane& aPlane,
             Span<const uint8_t>(
                 data->mAlpha->mChannel,
                 PlaneByteLengthOrZero(data->mYStride, ySize.height)),
-            data->mYStride, aRect, aPlaneDest, aDestinationStride);
+            data->mYStride, rect, aPlaneDest, aDestinationStride);
     }
     MOZ_ASSERT_UNREACHABLE("invalid plane");
   }
 
-  if (mImage->GetFormat() == ImageFormat::NV_IMAGE) {
-    const auto* data = mImage->AsNVImage()->GetData();
+  if (image->GetFormat() == ImageFormat::NV_IMAGE) {
+    const auto* data = image->AsNVImage()->GetData();
     const auto sizes = data->GetPlaneSizes();
     if (!sizes) {
       LOGE("Failed to get plane sizes from NVImage data");
@@ -2936,7 +2910,7 @@ bool VideoFrame::Resource::CopyPlaneInto(const Format::Plane& aPlane,
   // Attempt to copy data from the underlying SourceSurface. Only copying from
   // RGB format to RGB format is supported.
 
-  RefPtr<gfx::SourceSurface> surface = GetSourceSurface(mImage.get());
+  RefPtr<gfx::SourceSurface> surface = GetSourceSurface(image);
   if (NS_WARN_IF(!surface)) {
     LOGE("Failed to get SourceSurface from the image");
     return false;

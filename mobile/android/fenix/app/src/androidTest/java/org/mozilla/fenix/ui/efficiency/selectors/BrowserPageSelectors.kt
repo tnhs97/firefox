@@ -31,6 +31,7 @@ object BrowserPageSelectors : SelectorContainer {
         SIGN_IN_TO_SUMMARIZE_BOTTOM_SHEET,
         TRANSLATION_BANNER,
         OPEN_IN_APP_CFR,
+        ERROR_PAGE,
     }
 
     val ENGINE_VIEW =
@@ -66,6 +67,18 @@ object BrowserPageSelectors : SelectorContainer {
             strategy = SelectorStrategy.UIAUTOMATOR_WITH_RAW_RES_ID,
             value = "errorTryAgain",
             description = "Error page 'Try Again' button",
+            groups = setOf(Group.ERROR_PAGE),
+        )
+
+    // Reloading an already-loaded page while offline yields either this page or the "no internet" one. If Gecko
+    // still has the host cached, the connect fails with NS_ERROR_CONNECTION_REFUSED and this page shows; if it
+    // has flushed it, the lookup fails with NS_ERROR_UNKNOWN_HOST, which AppRequestInterceptor.improveErrorType()
+    // rewrites to the "no internet" page.
+    val CONNECTION_FAILURE_ERROR_TITLE =
+        Selector(
+            strategy = SelectorStrategy.UIAUTOMATOR_WITH_TEXT_CONTAINS,
+            value = getStringResource(errorpagesR.string.mozac_browser_errorpages_connection_failure_title),
+            description = "Connection failure error page title",
         )
 
     // The Play control on the media test pages (video's custom <button>Play</button> and audio's native
@@ -178,14 +191,26 @@ object BrowserPageSelectors : SelectorContainer {
             description = "Page content '$text' long-press target",
         )
 
+    // PAGE_CONTENT for a tap. A GeckoView tap can report UiObject.click() == false while the page's handlers are still
+    // being wired (the "Failed to click UiObject" flake), even though the tap lands. UiObject2.click() just injects the
+    // gesture. Same reasoning as PAGE_CONTENT_LONG_PRESS_TARGET.
+    @Suppress("FunctionName")
+    fun PAGE_CONTENT_TAP_TARGET(text: String = "") =
+        Selector(
+            strategy = SelectorStrategy.UIAUTOMATOR2_BY_TEXT_CONTAINS,
+            value = text,
+            description = "Page content '$text' tap target",
+        )
+
     // Exact-text long-press target. A CONTAINS match on a bare word can also resolve to a linked image whose
     // accessible name contains that word -- in pdfForm.pdf the painting is a Wikipedia hyperlink -- and long-pressing
     // the image raises the link context menu instead of the text-selection bar. Matching the full text run exactly
-    // selects only the selectable caption node, not the image.
+    // selects only the selectable caption node, not the image. Surrounding whitespace is ignored since the PDF.js text
+    // layer ends the last run of each line with a newline.
     @Suppress("FunctionName")
     fun PAGE_CONTENT_EXACT_LONG_PRESS_TARGET(text: String = "") =
         Selector(
-            strategy = SelectorStrategy.UIAUTOMATOR2_BY_TEXT,
+            strategy = SelectorStrategy.UIAUTOMATOR2_BY_TRIMMED_TEXT,
             value = text,
             description = "Page content '$text' exact long-press target",
         )

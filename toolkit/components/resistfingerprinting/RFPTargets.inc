@@ -106,7 +106,6 @@ ITEM_VALUE(WebCodecs,                   71)
 ITEM_VALUE(MaxTouchPoints,              72)
 ITEM_VALUE(MaxTouchPointsCollapse,      73)
 ITEM_VALUE(NavigatorHWConcurrencyTiered,74)
-ITEM_VALUE(WebGLRandomization,          75)
 ITEM_VALUE(EfficientCanvasRandomization, 76)
 ITEM_VALUE(WebGLVendorSanitize,         77)
 ITEM_VALUE(WebGLVendorConstant,         78)
@@ -114,6 +113,9 @@ ITEM_VALUE(WebGLVendorRandomize,        79)
 ITEM_VALUE(WebGLRendererConstant,       80)
 // How IME software in use chooses to style composition (exposed via EditContext)
 ITEM_VALUE(IMEStyle,                    81)
+// PublicKeyCredential.getClientCapabilities(), isConditionalMediationAvailable()
+// and isUserVerifyingPlatformAuthenticatorAvailable()
+ITEM_VALUE(WebAuthnClientCapabilities,  82)
 
 /*
  * In certain cases, we precompute the value of ShouldRFP for e.g. a Document.

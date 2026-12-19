@@ -4,7 +4,11 @@
 
 "use strict";
 
-const { JourneyManager, MAX_NUM_URLS_PER_MEMORY } = ChromeUtils.importESModule(
+const {
+  JourneyManager,
+  MAX_NUM_URLS_PER_MEMORY,
+  MAX_NUM_FOLLOWUPS_PER_JOURNEY,
+} = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/memories/journeys/JourneyManager.sys.mjs"
 );
 const { JourneyStore } = ChromeUtils.importESModule(
@@ -17,7 +21,7 @@ const { Conversation } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/Conversation.sys.mjs"
 );
 const { MemoryStore } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/services/MemoryStore.sys.mjs"
+  "moz-src:///browser/components/aiwindow/models/memories/MemoryStore.sys.mjs"
 );
 const {
   HISTORY,
@@ -420,6 +424,7 @@ add_task(async function test_generateAndPersistJourneys() {
         memoryId: memories[index].id,
         headline: `Headline ${"AB"[index]}`,
         status: `Status ${"AB"[index]}`,
+        followups: [],
       }));
       Assert.deepEqual(
         await journeyMetadataPromise,
@@ -440,12 +445,13 @@ add_task(async function test_generateAndPersistJourneys() {
             status,
             dismissed: false,
             dismissed_until: null,
+            followups: [],
           },
           `Stored metadata matches the generated journey for ${headline}`
         );
       }
     } finally {
-      mockEngineManager.cleanupMocks();
+      await mockEngineManager.cleanupMocks();
     }
   } finally {
     await JourneyStore.clear();
@@ -500,7 +506,7 @@ add_task(async function test_generateAndPersistJourneys_securityProperties() {
     );
   } finally {
     runSpy.restore();
-    mockEngineManager.cleanupMocks();
+    await mockEngineManager.cleanupMocks();
     await JourneyStore.clear();
     await cleanupJourneyTestMemories(memories);
   }
@@ -576,11 +582,12 @@ add_task(async function test_generateAndPersistJourneys_longInputs() {
           status: "Status A",
           dismissed: false,
           dismissed_until: null,
+          followups: [],
         },
         "The journey generated from truncated inputs should be stored"
       );
     } finally {
-      mockEngineManager.cleanupMocks();
+      await mockEngineManager.cleanupMocks();
     }
   } finally {
     await JourneyStore.clear();
@@ -625,6 +632,7 @@ add_task(
               memoryId: successful.id,
               headline: "Successful",
               status: "Started",
+              followups: [],
             },
           ],
           "A non-retryable inference failure should skip only its batch"
@@ -635,7 +643,7 @@ add_task(
           "Only the journey from the successful batch should be stored"
         );
       } finally {
-        mockEngineManager.cleanupMocks();
+        await mockEngineManager.cleanupMocks();
       }
     } finally {
       await JourneyStore.clear();
@@ -680,7 +688,7 @@ add_task(async function test_generateAndPersistJourneys_unsupportedLocale() {
   } finally {
     Services.locale.requestedLocales = originalRequested;
     Services.locale.availableLocales = originalAvailable;
-    mockEngineManager?.cleanupMocks();
+    await mockEngineManager?.cleanupMocks();
     await cleanupJourneyTestMemories(memories);
   }
 });
@@ -1034,15 +1042,23 @@ async function waitForEmbeddings(urlHashes) {
     return `:urlHash${index}`;
   });
   const conn = await semanticManager.getConnection();
-  await TestUtils.waitForCondition(async () => {
-    const [row] = await conn.execute(
-      `SELECT COUNT(DISTINCT url_hash) AS indexed
-       FROM vec_history_mapping
-       WHERE url_hash IN (${placeholders.join(", ")})`,
-      bindings
-    );
-    return row.getResultByName("indexed") === wanted.length;
-  }, "Waiting for the seeded pages to be embedded");
+  // A single visit notifies its ranking change before it commits, so the run
+  // that event arms can miss the page. testFlag keeps the task rescanning.
+  semanticManager.testFlag = true;
+  try {
+    semanticManager.onPagesRankChanged();
+    await TestUtils.waitForCondition(async () => {
+      const [row] = await conn.execute(
+        `SELECT COUNT(DISTINCT url_hash) AS indexed
+         FROM vec_history_mapping
+         WHERE url_hash IN (${placeholders.join(", ")})`,
+        bindings
+      );
+      return row.getResultByName("indexed") === wanted.length;
+    }, "Waiting for the seeded pages to be embedded");
+  } finally {
+    semanticManager.testFlag = false;
+  }
 }
 
 /**
@@ -1233,6 +1249,7 @@ add_task(async function test_suggestJourneysToResume() {
               { length: MAX_NUM_URLS_PER_MEMORY },
               (_, i) => makePage(`Newer page ${i + 1}`)
             ),
+            followups: [],
           },
         },
         {
@@ -1241,6 +1258,7 @@ add_task(async function test_suggestJourneysToResume() {
             headline: "Older journey headline",
             status: "Older journey status",
             previewTabs: [makePage("Older journey")],
+            followups: [],
           },
         },
       ],
@@ -1294,7 +1312,7 @@ add_task(async function test_suggestJourneysToResume() {
       "Suggesting journeys should not run inference"
     );
   } finally {
-    mockEngineManager.cleanupMocks();
+    await mockEngineManager.cleanupMocks();
     await JourneyStore.clear();
     await cleanupJourneyTestMemories(memories);
   }
@@ -1450,7 +1468,7 @@ add_task(async function test_constructConversationToResumeJourney() {
         "Should generate a new id when no originating id is passed"
       );
     } finally {
-      mockEngineManager.cleanupMocks();
+      await mockEngineManager.cleanupMocks();
     }
   } finally {
     await cleanupJourneyTestMemories(addedMemories);
@@ -1783,10 +1801,7 @@ add_task(async function test_history_disabled_resolves_nothing() {
 });
 
 add_setup(async function setupJourneyStore() {
-  registerCleanupFunction(async () => {
-    await JourneyStore.clear();
-    await JourneyStore.testOnlyFlushAndResetCache();
-  });
+  registerCleanupFunction(() => JourneyStore.clear());
   await JourneyStore.clear();
 });
 
@@ -1849,7 +1864,7 @@ add_task(async function has_eligible_journeys() {
     Services.locale.availableLocales = ["en-US", "de"];
     Services.locale.requestedLocales = ["de"];
     Assert.equal(
-      Services.locale.appLocaleAsBCP47,
+      Services.locale.appLocale,
       "de",
       "The app locale should be German for this check"
     );
@@ -1912,7 +1927,7 @@ add_task(async function count_eligible_journeys() {
     Services.locale.availableLocales = ["en-US", "de"];
     Services.locale.requestedLocales = ["de"];
     Assert.equal(
-      Services.locale.appLocaleAsBCP47,
+      Services.locale.appLocale,
       "de",
       "The app locale should be German for this check"
     );
@@ -2030,7 +2045,6 @@ add_task(async function test_dismissed_journeys_are_not_suggested() {
           "Permanently dismissing the suggested journey succeeds"
         );
       }
-      await JourneyStore.testOnlyFlushAndResetCache();
 
       const suggestionsAfterDismissal =
         await JourneyManager.suggestJourneysToResume();
@@ -2078,14 +2092,13 @@ add_task(async function dismiss_and_dismiss_until() {
       /memoryId must be a nonblank string/,
       "DismissUntil rejects a suggestion without a memory id"
     );
-    await JourneyStore.testOnlyFlushAndResetCache();
 
     const forever = await JourneyStore.get("forever");
-    Assert.strictEqual(forever.dismissed, true, "Dismiss persists");
+    Assert.strictEqual(forever.dismissed, true, "Dismiss is stored");
 
     const timed = await JourneyStore.get("timed");
     Assert.strictEqual(timed.dismissed, false, "DismissUntil is not permanent");
-    Assert.strictEqual(timed.dismissed_until, 5000, "DismissUntil persists");
+    Assert.strictEqual(timed.dismissed_until, 5000, "DismissUntil is stored");
     Assert.equal(
       timed.headline,
       "Compare hotels",
@@ -2093,5 +2106,198 @@ add_task(async function dismiss_and_dismiss_until() {
     );
   } finally {
     await JourneyStore.clear();
+  }
+});
+
+add_task(async function test_generateAndPersistJourneys_followups() {
+  let memories = [];
+  try {
+    memories = await addJourneyTestMemories([makeMemory("Followups memory")]);
+    const mockEngineManager = new MockEngineManager();
+    try {
+      const journeyMetadataPromise =
+        JourneyManager.generateAndPersistJourneys(memories);
+      const { respond } = await mockEngineManager.captureRequest({
+        purpose: PURPOSES.CHAT,
+      });
+      respond(
+        JSON.stringify([
+          {
+            id: 0,
+            headline: "Headline",
+            status: "Status",
+            followups: [
+              "  Best puffin tours?  ",
+              "Compare hotels.",
+              "Compare hotels",
+              "",
+              42,
+              "Pack list;",
+              "Fourth valid follow-up",
+              "Fifth valid follow-up",
+              "Sixth valid follow-up!",
+              "Seventh valid follow-up",
+              "Eighth valid follow-up",
+              "Ninth valid follow-up",
+              "Tenth valid follow-up",
+              "Eleventh valid follow-up",
+              "Twelfth valid follow-up",
+              "Thirteenth valid follow-up",
+            ],
+          },
+        ])
+      );
+
+      const expectedFollowups = [
+        "Best puffin tours?",
+        "Compare hotels",
+        "Pack list",
+        "Fourth valid follow-up",
+        "Fifth valid follow-up",
+        "Sixth valid follow-up",
+        "Seventh valid follow-up",
+        "Eighth valid follow-up",
+        "Ninth valid follow-up",
+        "Tenth valid follow-up",
+        "Eleventh valid follow-up",
+        "Twelfth valid follow-up",
+      ];
+      Assert.equal(
+        expectedFollowups.length,
+        MAX_NUM_FOLLOWUPS_PER_JOURNEY,
+        "The fixture has more valid follow-ups than the cap"
+      );
+      Assert.deepEqual(
+        await journeyMetadataPromise,
+        [
+          {
+            memoryId: memories[0].id,
+            headline: "Headline",
+            status: "Status",
+            followups: expectedFollowups,
+          },
+        ],
+        "Follow-ups are trimmed, stripped of trailing punctuation except ?, deduplicated, filtered to nonblank strings, and capped"
+      );
+      Assert.deepEqual(
+        (await JourneyStore.get(memories[0].id)).followups,
+        expectedFollowups,
+        "Cleaned follow-ups are stored with the journey"
+      );
+    } finally {
+      await mockEngineManager.cleanupMocks();
+    }
+  } finally {
+    await JourneyStore.clear();
+    await cleanupJourneyTestMemories(memories);
+  }
+});
+
+add_task(async function test_generateAndPersistJourneys_malformedFollowups() {
+  const malformedFollowups = [
+    undefined,
+    null,
+    "Compare hotels",
+    { 0: "Compare hotels" },
+    ["", "   ", 42],
+  ];
+  let memories = [];
+  try {
+    memories = await addJourneyTestMemories(
+      malformedFollowups.map((_, index) =>
+        makeMemory(`Malformed followups memory ${index}`, {
+          created_at: JOURNEY_TEST_TIME - index * 60_000,
+        })
+      )
+    );
+    const mockEngineManager = new MockEngineManager();
+    try {
+      const journeyMetadataPromise =
+        JourneyManager.generateAndPersistJourneys(memories);
+      const { respond } = await mockEngineManager.captureRequest({
+        purpose: PURPOSES.CHAT,
+      });
+      respond(
+        JSON.stringify(
+          malformedFollowups.map((followups, id) => ({
+            id,
+            headline: `Headline ${id}`,
+            status: `Status ${id}`,
+            ...(followups === undefined ? {} : { followups }),
+          }))
+        )
+      );
+
+      const persisted = await journeyMetadataPromise;
+      Assert.deepEqual(
+        persisted.map(({ headline, status, followups }) => ({
+          headline,
+          status,
+          followups,
+        })),
+        malformedFollowups.map((_, id) => ({
+          headline: `Headline ${id}`,
+          status: `Status ${id}`,
+          followups: [],
+        })),
+        "Missing or malformed follow-ups keep the journey with empty follow-ups"
+      );
+      for (const { memoryId } of persisted) {
+        Assert.deepEqual(
+          (await JourneyStore.get(memoryId)).followups,
+          [],
+          "The stored journey has empty follow-ups"
+        );
+      }
+    } finally {
+      await mockEngineManager.cleanupMocks();
+    }
+  } finally {
+    await JourneyStore.clear();
+    await cleanupJourneyTestMemories(memories);
+  }
+});
+
+add_task(async function test_suggestJourneysToResume_followups() {
+  let memories = [];
+  try {
+    memories = await addJourneyTestMemories([
+      makeMemory("Journey with followups", { created_at: JOURNEY_TEST_TIME }),
+      makeMemory("Journey saved before followups", {
+        created_at: JOURNEY_TEST_TIME - 60_000,
+      }),
+    ]);
+    const [withFollowups, legacy] = memories;
+    await JourneyStore.addOrUpdateJourney({
+      memoryId: withFollowups.id,
+      headline: "With followups headline",
+      status: "With followups status",
+      followups: ["Best puffin tours?", "Compare hotels"],
+    });
+    await JourneyStore.addOrUpdateJourney({
+      memoryId: legacy.id,
+      headline: "Legacy headline",
+      status: "Legacy status",
+    });
+
+    Assert.deepEqual(
+      (await JourneyManager.suggestJourneysToResume()).map(
+        ({ memory, content }) => ({
+          memoryId: memory.id,
+          followups: content.followups,
+        })
+      ),
+      [
+        {
+          memoryId: withFollowups.id,
+          followups: ["Best puffin tours?", "Compare hotels"],
+        },
+        { memoryId: legacy.id, followups: [] },
+      ],
+      "Suggestions include stored follow-ups, and empty follow-ups for journeys saved without them"
+    );
+  } finally {
+    await JourneyStore.clear();
+    await cleanupJourneyTestMemories(memories);
   }
 });

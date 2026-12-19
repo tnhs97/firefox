@@ -47,6 +47,15 @@ skip-if = [
   "tsan", # Bug 2088258 - front-end coverage only
 ]
 
+["test_receive_push_messages_session.py"]
+run-if = [
+  "os == 'win'",
+]
+skip-if = [
+  "asan", # Bug 2088258 - front-end coverage only
+  "tsan", # Bug 2088258 - front-end coverage only
+]
+
 ["test_restore_aiwindow.py"]
 skip-if = [
   "asan", # Bug 2088258 - front-end coverage only
@@ -108,6 +117,11 @@ skip-if = [
 
 ["test_restore_windows_after_restart_and_quit.py"]
 
+["test_restore_windows_closed_in_series.py"]
+skip-if = [
+  "os == 'mac'", # Closing the last window doesn't quit on macOS
+]
+
 ["test_restore_windows_after_session_manager_logout.py"]
 run-if = [
   "os == 'linux'",
@@ -123,6 +137,8 @@ skip-if = [
   "os == 'win' && os_version == '11.26200' && arch == 'x86'", # Bug 1727691
   "os == 'win' && os_version == '11.26200' && arch == 'x86_64'", # Bug 1727691
 ]
+
+["test_saved_groups_survive_unusable_session.py"]
 
 ["test_session_availability.py"]
 

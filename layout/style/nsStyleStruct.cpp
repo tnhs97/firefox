@@ -2357,6 +2357,7 @@ nsStyleDisplay::nsStyleDisplay(const nsStyleDisplay& aSource)
       mBaselineSource(aSource.mBaselineSource),
       mWebkitLineClamp(aSource.mWebkitLineClamp),
       mShapeImageThreshold(aSource.mShapeImageThreshold),
+      mZoom(aSource.mZoom),
       mShapeMargin(aSource.mShapeMargin),
       mFitTolerance(aSource.mFitTolerance),
       mShapeOutside(aSource.mShapeOutside),
@@ -2636,6 +2637,7 @@ nsChangeHint nsStyleDisplay::CalcDifference(
   if (mClear != aNewData.mClear || mBreakInside != aNewData.mBreakInside ||
       mBreakBefore != aNewData.mBreakBefore ||
       mBreakAfter != aNewData.mBreakAfter ||
+      mContentVisibility != aNewData.mContentVisibility ||
       mAppearance != aNewData.mAppearance ||
       mDefaultAppearance != aNewData.mDefaultAppearance ||
       mOrient != aNewData.mOrient) {
@@ -2771,14 +2773,14 @@ nsChangeHint nsStyleDisplay::CalcDifference(
   // ScrollContainerFrame::DidSetComputedStyle.
   if (!hint && (mWillChange != aNewData.mWillChange ||
                 mOverflowAnchor != aNewData.mOverflowAnchor ||
-                mContentVisibility != aNewData.mContentVisibility ||
                 mContainerType != aNewData.mContainerType ||
                 mContain != aNewData.mContain ||
                 mContainerName != aNewData.mContainerName ||
                 mAnchorName != aNewData.mAnchorName ||
                 mAnchorScope != aNewData.mAnchorScope ||
                 mScrollbarInsetBlock != aNewData.mScrollbarInsetBlock ||
-                mScrollbarInsetInline != aNewData.mScrollbarInsetInline)) {
+                mScrollbarInsetInline != aNewData.mScrollbarInsetInline ||
+                mZoom != aNewData.mZoom)) {
     hint |= nsChangeHint_NeutralChange;
   }
 

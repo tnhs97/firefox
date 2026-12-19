@@ -1330,6 +1330,18 @@ static MDefinition* FoldTrivialWasmCasts(MDefinition* ref,
   return nullptr;
 }
 
+#ifdef DEBUG
+void MWasmRefTestAbstract::assertValid() const {
+  MOZ_ASSERT(!destType().isTypeRef());
+}
+#endif
+
+HashNumber MWasmRefTestAbstract::valueHash() const {
+  HashNumber hn = MUnaryInstruction::valueHash();
+  hn = addU64ToHash(hn, destType().packed().bits());
+  return hn;
+}
+
 MDefinition* MWasmRefTestAbstract::foldsTo(TempAllocator& alloc) {
   if (ref()->wasmRefType().isNothing()) {
     return this;
@@ -1341,6 +1353,18 @@ MDefinition* MWasmRefTestAbstract::foldsTo(TempAllocator& alloc) {
     return folded;
   }
   return this;
+}
+
+#ifdef DEBUG
+void MWasmRefTestConcrete::assertValid() const {
+  MOZ_ASSERT(destType().isTypeRef());
+}
+#endif
+
+HashNumber MWasmRefTestConcrete::valueHash() const {
+  HashNumber hn = MBinaryInstruction::valueHash();
+  hn = addU64ToHash(hn, destType().packed().bits());
+  return hn;
 }
 
 MDefinition* MWasmRefTestConcrete::foldsTo(TempAllocator& alloc) {
@@ -1485,3 +1509,61 @@ MDefinition* MWasmAddSubI128HI64::foldsTo(TempAllocator& alloc) {
 
   return this;
 }
+
+#ifdef DEBUG
+void MWasmLoadInstanceScratch2xI32::assertValid() const {
+  MOZ_ASSERT(byteOffset() + 8 <= wasm::Instance::sizeofBaselineScratchWords());
+}
+
+void MWasmStoreInstanceScratch2xI32::assertValid() const {
+  MOZ_ASSERT(byteOffset() + 8 <= wasm::Instance::sizeofBaselineScratchWords());
+}
+
+void MWasmRefConvertAnyExtern::assertValid() const {
+  MOZ_ASSERT(destTypeKind() == wasm::RefType::Kind::Any ||
+             destTypeKind() == wasm::RefType::Kind::Extern);
+}
+#endif
+
+wasm::MaybeRefType MWasmRefConvertAnyExtern::computeWasmRefType() const {
+  bool nullable = true;
+  if (ref()->wasmRefType().isSome()) {
+    nullable = ref()->wasmRefType().value().isNullable();
+  }
+  return wasm::MaybeRefType(wasm::RefType::fromKind(destTypeKind(), nullable));
+}
+
+HashNumber MWasmRefConvertAnyExtern::valueHash() const {
+  HashNumber hn = MUnaryInstruction::valueHash();
+  hn = addU32ToHash(hn, destTypeKind());
+  return hn;
+}
+
+#ifdef JS_JITSPEW
+static void AddScratchByteOffsetExtras(ExtrasCollector* extras,
+                                       uint32_t byteOffset) {
+  char buf[96];
+  SprintfLiteral(buf, "(byteOffset=%u)", byteOffset);
+  extras->add(buf);
+}
+
+void MWasmLoadInstanceScratch2xI32::getExtras(ExtrasCollector* extras) const {
+  AddScratchByteOffsetExtras(extras, byteOffset());
+}
+
+void MWasmStoreInstanceScratch2xI32::getExtras(ExtrasCollector* extras) const {
+  AddScratchByteOffsetExtras(extras, byteOffset());
+}
+
+void MWasmAddSubI128HI64::getExtras(ExtrasCollector* extras) const {
+  char buf[96];
+  SprintfLiteral(buf, "(operation=%s)", isAdd() ? "ADD" : "SUB");
+  extras->add(buf);
+}
+
+void MWasmMulI64WideHI64::getExtras(ExtrasCollector* extras) const {
+  char buf[96];
+  SprintfLiteral(buf, "(mode=%s)", isSigned() ? "SIGNED" : "UNSIGNED");
+  extras->add(buf);
+}
+#endif

@@ -143,7 +143,6 @@
 
         <!-- Shared widget colors -->
         <item name="mozac_primary_text_color">@color/fx_mobile_on_surface</item>
-        <item name="mozac_caption_text_color">@color/fx_mobile_on_surface_variant</item>
         <item name="mozac_widget_favicon_background_color">@color/fx_mobile_layer_color_2</item>
         <item name="mozac_widget_favicon_border_color">@color/fx_mobile_outline_variant</item>
 
@@ -159,6 +158,8 @@
         <item name="mozac_ic_extensions_warning_fill_critical">?attr/colorError</item>
         <item name="mozac_ic_avatar_warning_bg_fill_critical">?attr/colorOnSurfaceVariant</item>
         <item name="mozac_ic_avatar_warning_fill_critical">?attr/colorError</item>
+        <item name="mozac_ic_avatar_warning_fill_warning">?attr/colorWarning</item>
+        <item name="mozac_ic_avatar_sync_fill_success">?attr/colorSuccess</item>
         <item name="mozac_ic_lock_slash_bg_fill_critical">?attr/colorOnSurfaceVariant</item>
         <item name="mozac_ic_lock_slash_fill_critical">?attr/colorError</item>
 
@@ -237,7 +238,6 @@
         <item name="android:colorControlNormal">@color/fx_mobile_oled_on_surface</item>
 
         <item name="mozac_primary_text_color">@color/fx_mobile_oled_on_surface</item>
-        <item name="mozac_caption_text_color">@color/fx_mobile_oled_on_surface_variant</item>
         <item name="mozac_widget_favicon_border_color">@color/fx_mobile_oled_outline_variant</item>
         <item name="mozac_ic_private_mode_circle_fill_icon_color">@color/fx_mobile_oled_on_surface</item>
 
@@ -367,6 +367,8 @@
         <item name="android:textColorPrimary">@color/state_list_text_color</item>
         <item name="android:textColorSecondary">@color/secondary_state_list_text_color</item>
         <item name="materialAlertDialogTheme">@style/BaseDialogStyle.Private</item>
+        <!-- Background of plain AppCompat AlertDialogs, e.g. androidx.biometric's fingerprint dialog. -->
+        <item name="colorBackgroundFloating">?attr/colorSurfaceContainerHigh</item>
         <item name="android:windowEnableSplitTouch">false</item>
         <item name="android:splitMotionEvents">false</item>
         <item name="bottomSheetDialogTheme">@style/BottomSheetPrivate</item>
@@ -473,7 +475,6 @@
 
         <!-- Shared widget colors -->
         <item name="mozac_primary_text_color">@color/fx_mobile_private_on_surface</item>
-        <item name="mozac_caption_text_color">@color/fx_mobile_private_on_surface_variant</item>
         <item name="mozac_widget_favicon_background_color">@color/photonInk50</item>
         <item name="mozac_widget_favicon_border_color">@color/photonInk50</item>
 
@@ -489,6 +490,8 @@
         <item name="mozac_ic_extensions_warning_fill_critical">?attr/colorError</item>
         <item name="mozac_ic_avatar_warning_bg_fill_critical">?attr/colorOnSurfaceVariant</item>
         <item name="mozac_ic_avatar_warning_fill_critical">?attr/colorError</item>
+        <item name="mozac_ic_avatar_warning_fill_warning">?attr/colorWarning</item>
+        <item name="mozac_ic_avatar_sync_fill_success">?attr/colorSuccess</item>
         <item name="mozac_ic_lock_slash_bg_fill_critical">?attr/colorOnSurfaceVariant</item>
         <item name="mozac_ic_lock_slash_fill_critical">?attr/colorError</item>
 

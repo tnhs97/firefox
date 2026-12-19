@@ -17,6 +17,7 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.distinctUntilChangedBy
+import kotlinx.coroutines.flow.filter
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -92,12 +93,13 @@ import mozilla.components.support.ktx.kotlin.applyRegistrableDomainSpan
 import mozilla.components.support.ktx.kotlin.getOrigin
 import mozilla.components.support.ktx.kotlin.isContentUrl
 import mozilla.components.support.ktx.kotlin.isUrl
-import mozilla.components.support.ktx.util.URLStringUtils
+import mozilla.components.support.ktx.util.UrlStringUtils
 import mozilla.components.support.utils.ClipboardHandler
 import mozilla.components.ui.icons.R as iconsR
 import mozilla.components.ui.tabcounter.R as tabcounterR
 import mozilla.telemetry.glean.private.NoExtras
 import org.mozilla.fenix.GleanMetrics.Events
+import org.mozilla.fenix.GleanMetrics.Pip
 import org.mozilla.fenix.GleanMetrics.ReaderMode
 import org.mozilla.fenix.GleanMetrics.Translations
 import org.mozilla.fenix.NavGraphDirections
@@ -118,7 +120,7 @@ import org.mozilla.fenix.components.appstate.AppAction.CurrentTabClosed
 import org.mozilla.fenix.components.appstate.AppAction.SearchAction.SearchEnded
 import org.mozilla.fenix.components.appstate.AppAction.SearchAction.SearchStarted
 import org.mozilla.fenix.components.appstate.AppAction.SnackbarAction.SnackbarDismissed
-import org.mozilla.fenix.components.appstate.AppAction.URLCopiedToClipboard
+import org.mozilla.fenix.components.appstate.AppAction.UrlCopiedToClipboard
 import org.mozilla.fenix.components.appstate.snackbar.SnackbarState
 import org.mozilla.fenix.components.menu.MenuAccessPoint
 import org.mozilla.fenix.components.menu.MenuCustomizationRepository
@@ -343,7 +345,8 @@ class BrowserToolbarMiddleware(
                 observePageOriginUpdates(store)
                 observeSelectedTabBookmarkedUpdates(store)
                 observeReaderModeUpdates(store)
-                observeMediaSessionUpdates(store)
+                observePictureInPictureIconDisplayed()
+                observePictureInPictureAvailabilityUpdates(store)
                 observePageTranslationsUpdates(store)
                 observeTranslationsFeatureAvailabilityUpdates(store)
                 observePageRefreshUpdates(store)
@@ -474,7 +477,7 @@ class BrowserToolbarMiddleware(
                 // See
                 // https://developer.android.com/develop/ui/views/touch-and-input/copy-paste#duplicate-notifications).
                 if (Build.VERSION.SDK_INT <= Build.VERSION_CODES.S_V2) {
-                    appStore.dispatch(URLCopiedToClipboard)
+                    appStore.dispatch(UrlCopiedToClipboard)
                 }
             }
             is PasteFromClipboardClicked -> {
@@ -586,6 +589,7 @@ class BrowserToolbarMiddleware(
                 if (action.isActive) {
                     pictureInPictureUseCases.closeWindow()
                 } else {
+                    Pip.iconTapped.record(NoExtras())
                     pictureInPictureUseCases.request()
                 }
                 next(action)
@@ -839,9 +843,7 @@ class BrowserToolbarMiddleware(
                     browserScreenStore.state.readerModeStatus.isAvailable
                 },
                 ToolbarActionConfig(ToolbarAction.PictureInPicture) {
-                    settings.isPictureInPictureWindowAvailable &&
-                        !browserScreenStore.state.readerModeStatus.isAvailable &&
-                        browserStore.state.selectedTab?.mediaSessionState != null
+                    browserStore.state.shouldShowPictureInPictureButton()
                 },
                 ToolbarActionConfig(ToolbarAction.Translate) {
                     browserScreenStore.state.pageTranslationStatus.isTranslationPossible &&
@@ -1018,7 +1020,7 @@ class BrowserToolbarMiddleware(
         val customizationFlow =
             menuCustomizationRepository.customizedMenuInfoFlow(settings.isMenuCustomizationScreenEnabled)
         val sectionsCustomizationFlow =
-            menuCustomizationRepository.customizedSectionsInfoFlow(settings.isToolsMenuCustomizationEnabled)
+            menuCustomizationRepository.customizedSectionsInfoFlow(settings.isMenuCustomizationScreenEnabled)
         scope.launch {
             combine(
                     appStore.flow().map { it.supportedMenuNotifications }.distinctUntilChanged(),
@@ -1090,7 +1092,7 @@ class BrowserToolbarMiddleware(
             } else if (searchTerms.isNotBlank()) {
                 searchTerms
             } else {
-                URLStringUtils.toDisplayUrl(originalUrl)
+                UrlStringUtils.toDisplayUrl(originalUrl)
             }
         }
         val displayUrl =
@@ -1157,16 +1159,37 @@ class BrowserToolbarMiddleware(
         }
     }
 
-    private fun observeMediaSessionUpdates(store: Store<BrowserToolbarState, BrowserToolbarAction>) {
+    private fun observePictureInPictureAvailabilityUpdates(store: Store<BrowserToolbarState, BrowserToolbarAction>) {
         browserStore.observeWhileActive {
             distinctUntilChangedBy {
-                (it.selectedTab?.mediaSessionState != null) to it.isSelectedTabInPictureInPicture()
+                it.shouldShowPictureInPictureButton() to it.isSelectedTabInPictureInPicture()
             }
                 .collect {
                     updateEndPageActions(store)
                 }
         }
     }
+
+    private fun observePictureInPictureIconDisplayed() {
+        val isPictureInPictureWindowAvailable = settings.isPictureInPictureWindowAvailable
+        browserStore.observeWhileActive {
+            map {
+                it.shouldShowPictureInPictureButton(isPictureInPictureWindowAvailable) to
+                    it.isSelectedTabInPictureInPicture()
+            }
+                .distinctUntilChangedBy { it.first }
+                .filter { (shouldShow, isInPictureInPicture) -> shouldShow && !isInPictureInPicture }
+                .collect { Pip.iconDisplayed.record(NoExtras()) }
+        }
+    }
+
+    private fun BrowserState.shouldShowPictureInPictureButton(
+        isPictureInPictureWindowAvailable: Boolean = settings.isPictureInPictureWindowAvailable
+    ) =
+        (isSelectedTabInPictureInPicture() ||
+            selectedTab?.let { it.mediaSessionState != null && it.content.pictureInPictureAvailable } == true) &&
+            !browserScreenStore.state.readerModeStatus.isAvailable &&
+            isPictureInPictureWindowAvailable
 
     private fun BrowserState.isSelectedTabInPictureInPicture() =
         selectedTabId != null && pictureInPictureWindow.session?.tabId == selectedTabId
@@ -1318,9 +1341,9 @@ class BrowserToolbarMiddleware(
                     contentDescription = R.string.browser_menu_back,
                     state =
                         if (browserStore.state.canGoBackInHistoryOrToStories()) {
-                            ActionButton.State.DEFAULT
+                            DEFAULT
                         } else {
-                            ActionButton.State.DISABLED
+                            DISABLED
                         },
                     onClick = NavigateBackClicked(source),
                     onLongClick = NavigateBackLongClicked(source),
@@ -1332,9 +1355,9 @@ class BrowserToolbarMiddleware(
                     contentDescription = R.string.browser_menu_forward,
                     state =
                         if (browserStore.state.selectedTab?.content?.canGoForward == true) {
-                            ActionButton.State.DEFAULT
+                            DEFAULT
                         } else {
-                            ActionButton.State.DISABLED
+                            DISABLED
                         },
                     onClick = NavigateForwardClicked,
                     onLongClick = NavigateForwardLongClicked,
@@ -1363,14 +1386,13 @@ class BrowserToolbarMiddleware(
                     contentDescription = R.string.content_description_menu,
                     highlighted =
                         menuCustomizationRepository.isMenuHighlightCustomizationRead(
-                            settings.isMenuCustomizationScreenEnabled,
-                            settings.isToolsMenuCustomizationEnabled,
+                            settings.isMenuCustomizationScreenEnabled
                         ) &&
                             BrowserMenuConfiguration.hasNotificationToShow(
                                 appStore.state.supportedMenuNotifications,
                                 menuCustomizationRepository?.customizedMenuInfo?.value,
                                 menuCustomizationRepository.customizedSectionsInfoIfEnabled(
-                                    settings.isToolsMenuCustomizationEnabled
+                                    settings.isMenuCustomizationScreenEnabled
                                 ),
                             ),
                     onClick = MenuClicked(source),
@@ -1406,7 +1428,7 @@ class BrowserToolbarMiddleware(
                         if (browserScreenStore.state.readerModeStatus.isActive) {
                             ActionButton.State.ACTIVE
                         } else {
-                            ActionButton.State.DEFAULT
+                            DEFAULT
                         },
                     onClick = ReaderModeClicked(browserScreenStore.state.readerModeStatus.isActive),
                 )
@@ -1438,7 +1460,7 @@ class BrowserToolbarMiddleware(
                         if (browserScreenStore.state.pageTranslationStatus.isTranslated) {
                             ActionButton.State.ACTIVE
                         } else {
-                            ActionButton.State.DEFAULT
+                            DEFAULT
                         },
                     onClick = TranslateClicked(source),
                 )

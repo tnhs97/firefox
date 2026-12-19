@@ -46,6 +46,7 @@ namespace js {
 
 class AutoLockGC;
 class DebugScriptMap;
+class NativeObject;
 class RegExpZone;
 class WeakRefObject;
 
@@ -612,6 +613,14 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
   using ObjectVector = js::GCVector<JSObject*, 0, js::SystemAllocPolicy>;
   js::MainThreadOrGCTaskData<ObjectVector> objectsWithWeakPointers;
 
+#ifdef JS_GC_CONCURRENT_MARKING
+  // Objects whose dynamic slots were not shrunk because the zone was being
+  // marked concurrently. Their slots are shrunk at the start of sweeping.
+  using NativeObjectVector =
+      js::Vector<js::NativeObject*, 0, js::SystemAllocPolicy>;
+  js::MainThreadData<NativeObjectVector> objectsToShrinkSlots_;
+#endif
+
 #ifdef DEBUG
   js::MainThreadData<unsigned> gcSweepGroupIndex;
 
@@ -709,7 +718,7 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
   }
 
   inline bool isCollectingFromAnyThread() const {
-    return needsMarkingBarrier() || wasGCStarted();
+    return needsIncrementalBarrier() || wasGCStarted();
   }
 
   GCState initialMarkingState() const;
@@ -730,6 +739,10 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
   bool wasCollected() const { return wasCollected_; }
   void setWasCollected(bool v) { wasCollected_ = v; }
 
+  // Set the barrier flags for the zone based on the zone's GC state and runtime
+  // state.
+  void updateNeedsMarkingBarrier(js::gc::GCRuntime* gc);
+
   void setNeedsMarkingBarrier(js::gc::GCRuntime* gc, bool needs);
   const BarrierState* addressOfNeedsMarkingBarrier() const {
     return &needsMarkingBarrier_;
@@ -747,27 +760,16 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
 
   bool ensureJitZoneExists(JSContext* cx) { return getOrCreateJitZone(cx); }
 
-  bool preserveWrapper(JSObject* obj) {
+  void preserveWrapper(JSObject* obj) {
+    MOZ_ASSERT(obj->zone() == this);
+    MOZ_ASSERT(obj->getClass()->preservesWrapper());
     MOZ_ASSERT(preservedWrappersCount_ <= preservedWrappersCapacity_);
-    if (preservedWrappersCount_ >= preservedWrappersCapacity_) {
-      const size_t initialCapacity = 8;
-      const size_t maxCapacity = 8192;
-      size_t newCapacity =
-          std::max(size_t(initialCapacity), preservedWrappersCapacity_ * 2);
-      if (newCapacity > maxCapacity) {
-        return false;
-      }
-      JSObject** oldPtr = preservedWrappers_.ref();
-      JSObject** newPtr = js_pod_arena_realloc<JSObject*>(
-          js::MallocArena, oldPtr, preservedWrappersCapacity_, newCapacity);
-      if (!newPtr) {
-        return false;
-      }
-      preservedWrappersCapacity_ = newCapacity;
-      preservedWrappers_ = newPtr;
+
+    if (MOZ_LIKELY(preservedWrappersCount_ < preservedWrappersCapacity_)) {
+      preservedWrappers_[preservedWrappersCount_++] = obj;
+      return;
     }
-    preservedWrappers_[preservedWrappersCount_++] = obj;
-    return true;
+    preserveWrapperSlow(obj);
   }
 
   bool hasPendingWrapperPreservations() const {
@@ -947,7 +949,7 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
   }
 
   void beforeClearDelegate(JSObject* wrapper, JSObject* delegate) {
-    if (needsMarkingBarrier()) {
+    if (needsIncrementalBarrier()) {
       beforeClearDelegateInternal(wrapper, delegate);
     }
   }
@@ -1058,6 +1060,10 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
   auto& cellsToAssertNotGray() { return cellsToAssertNotGray_.ref(); }
 #endif
 
+#ifdef JS_GC_CONCURRENT_MARKING
+  auto& objectsToShrinkSlots() { return objectsToShrinkSlots_.ref(); }
+#endif
+
   // Support for invalidating fuses
   js::DependentIonScriptGroup fuseDependencies;
 
@@ -1068,6 +1074,8 @@ class Zone : public js::ZoneAllocator, public js::gc::GraphNodeBase<JS::Zone> {
   js::jit::JitZone* createJitZone(JSContext* cx);
 
   bool isQueuedForBackgroundSweep() { return isOnList(); }
+
+  void preserveWrapperSlow(JSObject* obj);
 
   js::gc::FinalizationObservers* finalizationObservers() {
     return finalizationObservers_.ref().get();

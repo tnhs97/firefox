@@ -5,15 +5,11 @@
 import { actionTypes as at } from "resource://newtab/common/Actions.mjs";
 import { Dedupe } from "resource:///modules/Dedupe.sys.mjs";
 
-/**
- * @backward-compat { version 162 }
- *
- * Switch back to re-exporting these from
- * moz-src:///browser/components/topsites/constants.mjs once 162 hits release.
- */
-export const TOP_SITES_DEFAULT_ROWS = 1;
-export const TOP_SITES_MAX_SITES_PER_ROW = 8;
-export const TOP_SITES_MAX_ROWS = 4;
+export {
+  TOP_SITES_DEFAULT_ROWS,
+  TOP_SITES_MAX_ROWS,
+  TOP_SITES_MAX_SITES_PER_ROW,
+} from "moz-src:///browser/components/topsites/constants.mjs";
 
 const dedupe = new Dedupe(site => site && site.url);
 
@@ -59,7 +55,7 @@ export const INITIAL_STATE = {
       ready: false,
       positions: [
         // {position: 0, assignedPartner: "amp"},
-        // {position: 1, assignedPartner: "moz-sales"},
+        // {position: 1, assignedPartner: "frec-boost"},
       ],
     },
   },
@@ -253,6 +249,7 @@ export const INITIAL_STATE = {
     components: [],
   },
   ExtensionWidgets: {},
+  ExtensionWidgetAbout: null,
   PrivacyWidget: {
     initialized: false,
     // Count of trackers blocked today, fetched by PrivacyFeed.
@@ -277,6 +274,8 @@ export const INITIAL_STATE = {
     countArg: null,
     // SpecialMessageAction for the message's CTA button (null → no button).
     cta: null,
+    // Fluent id for that button's label.
+    ctaL10nId: null,
     // When set, the count readout shows "{countCeiling}+" (the daily-cap render).
     countCeiling: null,
     // Pending count-up celebration awarded by PrivacyFeed, or null. Shaped
@@ -1467,6 +1466,18 @@ function ExtensionWidgets(prevState = INITIAL_STATE.ExtensionWidgets, action) {
   }
 }
 
+function ExtensionWidgetAbout(
+  prevState = INITIAL_STATE.ExtensionWidgetAbout,
+  action
+) {
+  switch (action.type) {
+    case at.WIDGETS_EXTENSIONS_ABOUT_RESPONSE:
+      return action.data;
+    default:
+      return prevState;
+  }
+}
+
 export const reducers = {
   TopSites,
   App,
@@ -1488,6 +1499,7 @@ export const reducers = {
   Weather,
   ExternalComponents,
   ExtensionWidgets,
+  ExtensionWidgetAbout,
   PrivacyWidget,
   PictureOfTheDay,
   RecentSearches,

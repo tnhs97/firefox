@@ -42,7 +42,7 @@ ChromeUtils.defineESModuleGetters(lazy, {
   AboutNewTabParent: "resource:///actors/AboutNewTabParent.sys.mjs",
   AdsClient: "resource://newtab/lib/AdsClient.sys.mjs",
   ClientEnvironmentBase:
-    "resource://gre/modules/components-utils/ClientEnvironment.sys.mjs",
+    "moz-src:///toolkit/components/utils/ClientEnvironment.sys.mjs",
   ClientID: "resource://gre/modules/ClientID.sys.mjs",
   ContextId: "moz-src:///browser/modules/ContextId.sys.mjs",
   ExtensionSettingsStore:
@@ -62,8 +62,6 @@ ChromeUtils.defineESModuleGetters(lazy, {
 
 export const PREF_IMPRESSION_ID = "impressionId";
 export const TELEMETRY_PREF = "telemetry";
-export const PREF_UNIFIED_ADS_SPOCS_ENABLED = "unifiedAds.spocs.enabled";
-export const PREF_UNIFIED_ADS_TILES_ENABLED = "unifiedAds.tiles.enabled";
 const PREF_ENDPOINTS = "discoverystream.endpoints";
 const PREF_SHOW_SPONSORED_STORIES = "showSponsored";
 const PREF_SHOW_SPONSORED_TOPSITES = "showSponsoredTopSites";
@@ -452,6 +450,16 @@ export class TelemetryFeed {
       ?.inferredTelemetrySettingsOverrides;
   }
 
+  get allowedEndpoints() {
+    return (
+      this._prefs
+        .get(PREF_ENDPOINTS)
+        .split(",")
+        .map(item => item.trim())
+        .filter(item => item) || []
+    );
+  }
+
   /**
    * Checks if the Coarse Interest Vector (CIV) has recorded any clicks.
    * Used for the optimizeInferred feature to determine if private ping
@@ -641,22 +649,6 @@ export class TelemetryFeed {
     return lazy.ClientEnvironmentBase;
   }
 
-  get canSendUnifiedAdsSpocCallbacks() {
-    const unifiedAdsSpocsEnabled = this._prefs.get(
-      PREF_UNIFIED_ADS_SPOCS_ENABLED
-    );
-
-    return unifiedAdsSpocsEnabled && this.SHOW_SPONSORED_STORIES_ENABLED;
-  }
-
-  get canSendUnifiedAdsTilesCallbacks() {
-    const unifiedAdsTilesEnabled = this._prefs.get(
-      PREF_UNIFIED_ADS_TILES_ENABLED
-    );
-
-    return unifiedAdsTilesEnabled && this.SHOW_SPONSORED_TOPSITES_ENABLED;
-  }
-
   get telemetryClientId() {
     Object.defineProperty(this, "telemetryClientId", {
       value: lazy.ClientID.getClientID(),
@@ -699,7 +691,15 @@ export class TelemetryFeed {
         lazy.ContextId.requestSynchronously()
       );
     }
-    Glean.newtab.locale.set(Services.locale.appLocaleAsBCP47);
+    /**
+     * @backward-compat { version 164 }
+     * Bug 2098563 renamed Services.locale.appLocaleAsBCP47 as .appLocale
+     */
+    const appLocale =
+      // @ts-expect-error
+      // eslint-disable-next-line mozilla/valid-services-property
+      Services.locale.appLocale ?? Services.locale.appLocaleAsBCP47;
+    Glean.newtab.locale.set(appLocale);
   }
 
   getOrCreateImpressionId() {
@@ -1669,7 +1669,7 @@ export class TelemetryFeed {
       return;
     }
 
-    if (data.reporting_url && this.canSendUnifiedAdsTilesCallbacks) {
+    if (data.reporting_url && this.SHOW_SPONSORED_TOPSITES_ENABLED) {
       if (this._adsClient) {
         this.sendMacCallbackEvent(data.reporting_url, type);
       } else {
@@ -1805,6 +1805,13 @@ export class TelemetryFeed {
       case "EXPLORE_MORE_THEMES_CLICK": {
         Glean.newtab.appearanceExploreMoreThemesClick.record({
           newtab_visit_id: session.session_id,
+        });
+        break;
+      }
+      case "CUSTOM_WIDGETS_CLICK": {
+        Glean.newtab.widgetsCustomWidgetsClick.record({
+          newtab_visit_id: session.session_id,
+          button: action.data.button,
         });
         break;
       }
@@ -2064,7 +2071,7 @@ export class TelemetryFeed {
           );
           this.#pairDwellWithClick(dwellToken, releasedContentData);
           if (shim) {
-            if (this.canSendUnifiedAdsSpocCallbacks) {
+            if (this.SHOW_SPONSORED_STORIES_ENABLED) {
               if (this._adsClient) {
                 // Send callback event via MAC
                 this.sendMacCallbackEvent(shim, "click");
@@ -2118,6 +2125,93 @@ export class TelemetryFeed {
 
   /**
    * This function submits callback events to MARS via MAC.
+   *
+   * @param {string} url The report url
+   * @param {"inappropriate" | "not_interested" | "seen_too_many_times" |
+   *        "scam" | "misleading" | "offensive" |
+   *        "other"} reportReason The event to send
+   * @param {string | undefined} userComment The optional user comment to include (ignored unless reportReason is "other")
+   */
+
+  async sendMacReportAdEvent(url, reportReason, userComment) {
+    let reportReasonValue;
+    /**
+     * @backward-compat { version 164 }
+     * Bug 2104646 - MozAdsReportReason changes from simple enum to having a field
+     * This changes it from a frozen object, mapping strings to ints to constructable objects.
+     */
+    if (typeof lazy.MozAdsReportReason === "function") {
+      // New version with constructor
+      switch (reportReason) {
+        case "inappropriate":
+          reportReasonValue = new lazy.MozAdsReportReason.Inappropriate();
+          break;
+        case "not_interested":
+          reportReasonValue = new lazy.MozAdsReportReason.NotInterested();
+          break;
+        case "seen_too_many_times":
+          reportReasonValue = new lazy.MozAdsReportReason.SeenTooManyTimes();
+          break;
+        case "scam":
+          reportReasonValue = new lazy.MozAdsReportReason.Scam();
+          break;
+        case "misleading":
+          reportReasonValue = new lazy.MozAdsReportReason.Misleading();
+          break;
+        case "offensive":
+          reportReasonValue = new lazy.MozAdsReportReason.Offensive();
+          break;
+        case "other":
+          reportReasonValue = new lazy.MozAdsReportReason.Other({
+            v0: userComment,
+          });
+          break;
+        default:
+          throw new Error(
+            `[Unified ads callback] Invalid argument (Invalid report reason). Cannot send telemetry event.`
+          );
+      }
+    } else {
+      // Old version with lookups
+      switch (reportReason) {
+        case "inappropriate":
+          reportReasonValue = lazy.MozAdsReportReason.INAPPROPRIATE;
+          break;
+        case "not_interested":
+          reportReasonValue = lazy.MozAdsReportReason.NOT_INTERESTED;
+          break;
+        case "seen_too_many_times":
+          reportReasonValue = lazy.MozAdsReportReason.SEEN_TOO_MANY_TIMES;
+          break;
+        case "scam":
+          reportReasonValue = lazy.MozAdsReportReason.SCAM;
+          break;
+        case "misleading":
+          reportReasonValue = lazy.MozAdsReportReason.MISLEADING;
+          break;
+        case "offensive":
+          reportReasonValue = lazy.MozAdsReportReason.OFFENSIVE;
+          break;
+        case "other":
+        default:
+          throw new Error(
+            `[Unified ads callback] Invalid argument (Invalid report reason). Cannot send telemetry event.`
+          );
+      }
+    }
+
+    await this._adsClient.reportAd(
+      url,
+      reportReasonValue,
+      lazy.AdsClient.callbackOptions()
+    );
+  }
+
+  /**
+   * This function submits callback events to MARS via MAC.
+   *
+   * @param {string} url The callback url
+   * @param {"impression" | "click"} event The event to send
    */
 
   async sendMacCallbackEvent(url, event) {
@@ -2857,19 +2951,14 @@ export class TelemetryFeed {
     }
   }
 
-  get allowedEndpoints() {
-    return (
-      this._prefs
-        .get(PREF_ENDPOINTS)
-        .split(",")
-        .map(item => item.trim())
-        .filter(item => item) || []
-    );
-  }
-
   async handleReportAdUserEvent(action) {
-    const { placement_id, position, report_reason, reporting_url } =
-      action.data || {};
+    const {
+      placement_id,
+      position,
+      report_reason,
+      reporting_url,
+      user_comment,
+    } = action.data || {};
 
     if (!reporting_url) {
       throw new Error(
@@ -2892,22 +2981,10 @@ export class TelemetryFeed {
 
     try {
       if (this._adsClient) {
-        // js-style enum string (eg. "seen_too_many_times") must be converted to
-        // rust-style enum name (eg. "SEEN_TOO_MANY_TIMES") and then converted to
-        // enum value (eg. 2) by lookup in uniffi bindings
-        const reportReasonValue =
-          lazy.MozAdsReportReason[report_reason.toUpperCase()];
-        if (reportReasonValue === undefined) {
-          throw new Error(
-            `[Unified ads callback] Invalid argument (Invalid report reason). Cannot send telemetry event.`
-          );
-        }
-
-        const options = lazy.AdsClient.callbackOptions();
-        await this._adsClient.reportAd(
+        await this.sendMacReportAdEvent(
           reporting_url,
-          reportReasonValue,
-          options
+          report_reason,
+          user_comment
         );
       } else {
         const url = new URL(reporting_url);
@@ -3189,12 +3266,6 @@ export class TelemetryFeed {
         Glean.topsites.changeDisplay.record({
           newtab_visit_id: session.session_id,
           rows: action.data.value,
-        });
-        break;
-      case "weather.display":
-        Glean.newtab.weatherChangeDisplay.record({
-          newtab_visit_id: session.session_id,
-          weather_display_mode: action.data.value,
         });
         break;
       case "widgets.lists.enabled":
@@ -3499,7 +3570,7 @@ export class TelemetryFeed {
       );
 
       if (tile.shim) {
-        if (this.canSendUnifiedAdsSpocCallbacks) {
+        if (this.SHOW_SPONSORED_STORIES_ENABLED) {
           if (this._adsClient) {
             // Send callback event via MAC
             this.sendMacCallbackEvent(tile.shim, "impression");
@@ -3606,11 +3677,7 @@ export class TelemetryFeed {
     const position = rows.findIndex(row => row?.url === url);
     if (position !== -1) {
       const row = rows[position];
-      const sponsored = !!(
-        row.sponsored_position ||
-        row.sponsored_tile_id ||
-        row.type === "SPOC"
-      );
+      const sponsored = !!(row.sponsored_position || row.sponsored_tile_id);
       this.#trackBrowserOpen(
         createdTabBrowser,
         sponsored ? "topsite_sponsored" : "topsite_organic",

@@ -730,7 +730,7 @@ Result<EntryId, QMResult> FileSystemDatabaseManagerVersion001::GetOrCreateFile(
 nsresult FileSystemDatabaseManagerVersion001::GetFile(
     const EntryId& aEntryId, const FileId& aFileId, const FileMode& aMode,
     ContentType& aType, TimeStamp& lastModifiedMilliSeconds,
-    nsTArray<Name>& aPath, nsCOMPtr<nsIFile>& aFile) const {
+    nsTArray<Name>& aPath, nsCOMPtr<nsIFile>& aFile, bool aCreate) const {
   MOZ_ASSERT(!aFileId.IsEmpty());
   MOZ_ASSERT(aMode == FileMode::EXCLUSIVE);
 
@@ -741,7 +741,14 @@ nsresult FileSystemDatabaseManagerVersion001::GetFile(
   }
 
   QM_TRY(MOZ_TO_RESULT(GetFileAttributes(mConnection, aEntryId, aType)));
-  QM_TRY_UNWRAP(aFile, mFileManager->GetOrCreateFile(aFileId));
+  if (aCreate) {
+    QM_TRY_UNWRAP(aFile, mFileManager->GetOrCreateFile(aFileId));
+  } else {
+    const nsresult rv = mFileManager->GetExistingFile(aFileId, aFile);
+    if (NS_FAILED(rv)) {
+      return rv;
+    }
+  }
 
   PRTime lastModTime = 0;
   QM_TRY(MOZ_TO_RESULT(aFile->GetLastModifiedTime(&lastModTime)));
@@ -801,6 +808,10 @@ Result<bool, QMResult> FileSystemDatabaseManagerVersion001::RemoveDirectoryImpl(
                  FindFilesWithoutDeprecatedLocksUnderEntry(entryId));
 
   const nsTArray<FileId>& descendants = unlockedFileInfo.first;
+  for (const auto& fileId : descendants) {
+    mDataManager->InvalidateSnapshots(fileId, NS_ERROR_FILE_NOT_FOUND);
+  }
+
   // We remove the files which have no open WritableFileStream child actors.
   // The files left behind get removed at the end of the child actor lifecycle.
   nsTArray<FileId> failedRemovals;
@@ -904,6 +915,11 @@ Result<bool, QMResult> FileSystemDatabaseManagerVersion001::RemoveFile(
                  FindFilesWithoutDeprecatedLocksUnderEntry(entryId));
 
   const nsTArray<FileId>& diskItems = unlockedFileInfo.first;
+  // A file recreated at this path may reuse the FileId.
+  for (const auto& fileId : diskItems) {
+    mDataManager->InvalidateSnapshots(fileId, NS_ERROR_FILE_NOT_FOUND);
+  }
+
   nsTArray<FileId> failedRemovals;
   QM_TRY_UNWRAP(DebugOnly<Usage> removedUsage,
                 mFileManager->RemoveFiles(diskItems, failedRemovals));

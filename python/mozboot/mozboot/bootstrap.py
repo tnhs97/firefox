@@ -47,7 +47,7 @@ them locally. Artifact builds are faster!
 Artifact builds are recommended for people working on Firefox or
 Firefox for Android frontends, or the GeckoView Java API. They are unsuitable
 for those working on C++ code. For more information see:
-https://firefox-source-docs.mozilla.org/contributing/build/artifact_builds.html.
+https://source.firefox.dev/docs/contributing/build/artifact_builds.html.
 
 Please choose the version of Firefox you want to build (see note above):
 %s
@@ -67,7 +67,7 @@ Your system should be ready to build %s!
 
 CONTRIBUTING_CODE = """
 New to Firefox? Please ensure you’ve read the contributor guidelines before submitting a patch:
-https://firefox-source-docs.mozilla.org/setup/contributing_code.html
+https://source.firefox.dev/docs/setup/contributing_code.html
 """
 
 MOZCONFIG_SUGGESTION_TEMPLATE = """
@@ -438,7 +438,7 @@ class Bootstrapper:
         # Wait until after moz-phab setup to check telemetry so that employees
         # will be automatically opted-in.
         if not self.instance.no_interactive and not settings.mach_telemetry.is_set_up:
-            initialize_telemetry_setting(settings, str(checkout_root))
+            initialize_telemetry_setting(settings, checkout_root)
 
         self._output_mozconfig(application, mozconfig_builder)
 

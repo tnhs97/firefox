@@ -47,6 +47,7 @@ class Element;
 class HTMLInputElement;
 class OwningTrustedHTMLOrNullIsEmptyString;
 class TrustedHTMLOrString;
+class WritableStream;
 class TrustedHTMLOrNullIsEmptyString;
 
 #define SHADOW_ROOT_FLAG_BIT(n_) \
@@ -133,6 +134,8 @@ class ShadowRoot final : public DocumentFragment, public DocumentOrShadowRoot {
   // Called when an element is inserted as a direct child of our host. Tries to
   // slot the child in one of our slots.
   void MaybeSlotHostChild(nsIContent&);
+  // Returns the slot for a host child, or null.
+  HTMLSlotElement* SlotFor(const nsIContent&) const;
   // Called when a direct child of our host is removed. Tries to un-slot the
   // child from the currently-assigned slot, if any.
   void MaybeUnslotHostChild(nsIContent&);
@@ -164,7 +167,7 @@ class ShadowRoot final : public DocumentFragment, public DocumentOrShadowRoot {
 
   void RemoveSheetFromStyles(StyleSheet&);
   void RuleAdded(StyleSheet&, css::Rule&);
-  void RuleRemoved(StyleSheet&, css::Rule&);
+  void RuleWillBeRemoved(StyleSheet&, css::Rule&);
   void RuleChanged(StyleSheet&, css::Rule*, const StyleRuleChange&);
   void ImportRuleLoaded(StyleSheet&);
   void SheetCloned(StyleSheet&);
@@ -366,10 +369,29 @@ class ShadowRoot final : public DocumentFragment, public DocumentOrShadowRoot {
   void SetHTML(const nsAString& aInnerHTML, const SetHTMLOptions& aOptions,
                ErrorResult& aError);
 
+  void AppendHTML(const nsAString& aHTML, const SetHTMLOptions& aOptions,
+                  ErrorResult& aError);
+
+  void PrependHTML(const nsAString& aHTML, const SetHTMLOptions& aOptions,
+                   ErrorResult& aError);
+
   MOZ_CAN_RUN_SCRIPT
   void SetHTMLUnsafe(const TrustedHTMLOrString& aHTML,
                      const SetHTMLUnsafeOptions& aOptions,
                      nsIPrincipal* aSubjectPrincipal, ErrorResult& aError);
+
+  MOZ_CAN_RUN_SCRIPT
+  void AppendHTMLUnsafe(const TrustedHTMLOrString& aHTML,
+                        const SetHTMLUnsafeOptions& aOptions,
+                        nsIPrincipal* aSubjectPrincipal, ErrorResult& aError);
+
+  MOZ_CAN_RUN_SCRIPT
+  void PrependHTMLUnsafe(const TrustedHTMLOrString& aHTML,
+                         const SetHTMLUnsafeOptions& aOptions,
+                         nsIPrincipal* aSubjectPrincipal, ErrorResult& aError);
+
+  already_AddRefed<WritableStream> StreamAppendHTMLUnsafe(
+      const SetHTMLUnsafeOptions& aOptions, ErrorResult& aError);
 
   // @param aInnerHTML will always be of type `NullIsEmptyString`.
   void GetInnerHTML(OwningTrustedHTMLOrNullIsEmptyString& aInnerHTML);

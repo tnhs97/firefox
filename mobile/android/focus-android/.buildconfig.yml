@@ -18,10 +18,12 @@ projects:
     - components:compose-cfr
     - components:compose-draggable
     - components:compose-menu
+    - components:compose-settings
     - components:concept-awesomebar
     - components:concept-base
     - components:concept-engine
     - components:concept-fetch
+    - components:concept-firefox-accounts
     - components:concept-menu
     - components:concept-storage
     - components:concept-storage-bookmarks

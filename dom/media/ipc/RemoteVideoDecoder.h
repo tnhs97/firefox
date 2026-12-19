@@ -3,6 +3,8 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 #ifndef include_dom_media_ipc_RemoteVideoDecoderChild_h
 #define include_dom_media_ipc_RemoteVideoDecoderChild_h
+#include <map>
+
 #include "RemoteDecoderChild.h"
 #include "RemoteDecoderParent.h"
 #include "RemoteMediaManagerChild.h"
@@ -43,8 +45,17 @@ class RemoteVideoDecoderChild : public RemoteDecoderChild {
 
   MediaResult ProcessOutput(DecodedOutputIPDL&& aDecodedData) override;
 
+ protected:
+  void OnDecode(const nsTArray<RefPtr<MediaRawData>>& aSamples) override;
+  void OnFlush() override;
+
  private:
   RefPtr<mozilla::layers::BufferRecycleBin> mBufferRecycleBin;
+  // When the remote decoder is recycled across a resolution change, it keeps
+  // the configuration it was created with, so we track the display size of
+  // each sample by its time in microseconds, as the remote decoder rounds it,
+  // to apply to the decoded frames.
+  std::map<int64_t, gfx::IntSize> mDisplaySizes MOZ_GUARDED_BY(mManagerThread);
 };
 
 class RemoteVideoDecoderParent final : public RemoteDecoderParent {
@@ -58,6 +69,15 @@ class RemoteVideoDecoderParent final : public RemoteDecoderParent {
                            Maybe<TrackingId> aTrackingId,
                            RemoteCDMParent* aCDM);
 
+  using TextureFactoryIdentifierPromise =
+      MozPromise<Maybe<layers::TextureFactoryIdentifier>, nsresult,
+                 /* IsExclusive = */ true>;
+  // Resolves with the identifier of the compositor that decoded frames are
+  // shared with once the video bridge is ready, or Nothing if there is no video
+  // bridge. Rejects if the video bridge is shutting down. Must be called on the
+  // manager thread.
+  static RefPtr<TextureFactoryIdentifierPromise> GetTextureFactoryIdentifier();
+
  protected:
   void ActorDestroy(ActorDestroyReason aWhy) override;
 
@@ -69,7 +89,6 @@ class RemoteVideoDecoderParent final : public RemoteDecoderParent {
   MediaResult AdjustDecodeError(const MediaResult& aError) override;
 
  private:
-  void RequestTextureFactoryIdentifier(ConstructResolver&& aResolver);
   void CreateDecoder(const Maybe<layers::TextureFactoryIdentifier>& aIdentifier,
                      ConstructResolver&& aResolver);
 
@@ -81,10 +100,7 @@ class RemoteVideoDecoderParent final : public RemoteDecoderParent {
   const VideoInfo mVideoInfo;
   const float mFramerate;
   RefPtr<KnowsCompositorVideo> mKnowsCompositor;
-  MozPromiseRequestHolder<GenericNonExclusivePromise> mVideoBridgeRequest;
-  MozPromiseRequestHolder<
-      layers::VideoBridgeChild::GetTextureFactoryIdentifierPromise>
-      mIdentifierRequest;
+  MozPromiseRequestHolder<TextureFactoryIdentifierPromise> mIdentifierRequest;
 };
 
 }  // namespace mozilla

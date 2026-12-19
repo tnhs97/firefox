@@ -21,6 +21,8 @@ internal fun createState(
     securityCode: String = "",
     isSecurityCodeChanged: Boolean = false,
     showSecurityCodeError: Boolean = false,
+    storedSecurityCode: String = "",
+    isPerDeviceSyncCopyEnabled: Boolean = false,
 ): CreditCardEditorState {
     return CreditCardEditorState(
         guid = guid,
@@ -38,5 +40,7 @@ internal fun createState(
         securityCode = securityCode,
         isSecurityCodeChanged = isSecurityCodeChanged,
         showSecurityCodeError = showSecurityCodeError,
+        storedSecurityCode = storedSecurityCode,
+        isPerDeviceSyncCopyEnabled = isPerDeviceSyncCopyEnabled,
     )
 }

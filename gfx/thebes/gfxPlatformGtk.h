@@ -6,6 +6,7 @@
 #define GFX_PLATFORM_GTK_H
 
 #include "gfxPlatform.h"
+#include "mozilla/gfx/DisplayPrimaries.h"
 #include "mozilla/gfx/gfxVars.h"
 #include "nsAutoRef.h"
 #include "nsTArray.h"
@@ -27,9 +28,6 @@ class gfxPlatformGtk final : public gfxPlatform {
   }
 
   void ReadSystemFontList(mozilla::dom::SystemFontList* retValue) override;
-
-  already_AddRefed<gfxASurface> CreateOffscreenSurface(
-      const IntSize& aSize, gfxImageFormat aFormat) override;
 
   nsresult GetFontList(nsAtom* aLangGroup, const nsACString& aGenericFamily,
                        nsTArray<nsString>& aListOfFonts) override;
@@ -59,20 +57,26 @@ class gfxPlatformGtk final : public gfxPlatform {
   }
 
   static bool CheckVariationFontSupport();
+  static bool CheckAvar2Support();
 
  protected:
   void InitAcceleration() override;
-  void InitX11EGLConfig();
   void InitDmabufConfig();
   void InitPlatformHardwareVideoConfig() override;
   void InitWebRenderConfig() override;
   void InitMesaThreading();
+  void InitHDRConfig();
+  void InitPlatformGPUProcessPrefs() override;
   void BuildContentDeviceData(mozilla::gfx::ContentDeviceData* aOut) override;
+  bool CheckDmabuf(mozilla::gfx::FeatureState& aFeature);
 
  private:
   nsTArray<uint8_t> GetPlatformCMSOutputProfileData() override;
+  void CMSOutputProfileLoaded() override;
 
   bool mIsX11Display;
+  // The Wayland output colour space the output profile was last built from.
+  mozilla::Maybe<mozilla::gfx::WaylandOutputDescription> mWaylandOutput;
 };
 
 // Wrapper for third party code (WebRTC for instance) where

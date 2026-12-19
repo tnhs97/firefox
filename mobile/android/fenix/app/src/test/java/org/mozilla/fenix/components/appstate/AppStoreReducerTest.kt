@@ -22,11 +22,13 @@ import org.mozilla.fenix.components.appstate.AppAction.BlockedTrackersAction.Upd
 import org.mozilla.fenix.components.appstate.AppAction.RemoveAllNonFatalCrashes
 import org.mozilla.fenix.components.appstate.AppAction.RemoveNonFatalCrash
 import org.mozilla.fenix.components.appstate.AppAction.UpdateInactiveExpanded
+import org.mozilla.fenix.components.appstate.AppAction.WallpaperAction.UpdateCurrentWallpaper
 import org.mozilla.fenix.components.appstate.blockedtrackers.BlockedTrackersState
 import org.mozilla.fenix.components.appstate.search.SearchState
 import org.mozilla.fenix.components.appstate.search.SelectedSearchEngine
 import org.mozilla.fenix.components.appstate.snackbar.SnackbarState
 import org.mozilla.fenix.components.metrics.MetricsUtils
+import org.mozilla.fenix.wallpapers.Wallpaper
 
 class AppStoreReducerTest {
     @Test
@@ -276,10 +278,10 @@ class AppStoreReducerTest {
     fun `WHEN the current tab's URL has been copied THEN show a snackbar`() {
         val initialState = AppState()
 
-        val finalState = AppStoreReducer.reduce(initialState, AppAction.URLCopiedToClipboard)
+        val finalState = AppStoreReducer.reduce(initialState, AppAction.UrlCopiedToClipboard)
 
         assertEquals(
-            SnackbarState.URLCopiedToClipboard,
+            SnackbarState.UrlCopiedToClipboard,
             finalState.snackbarState,
         )
     }
@@ -401,5 +403,12 @@ class AppStoreReducerTest {
             SnackbarState.CannotOpenFileError(downloadState),
             finalState.snackbarState,
         )
+    }
+
+    @Test
+    fun `WHEN UpdateCurrentWallpaper is dispatched THEN update the current wallpaper`() {
+        val finalState = AppStoreReducer.reduce(AppState(), UpdateCurrentWallpaper(Wallpaper.Gradient))
+
+        assertEquals(Wallpaper.Gradient, finalState.wallpaperState.currentWallpaper)
     }
 }

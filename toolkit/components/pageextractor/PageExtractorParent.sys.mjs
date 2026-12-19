@@ -6,7 +6,7 @@
 
 /**
  * @import { HiddenFrame } from "resource://gre/modules/HiddenFrame.sys.mjs"
- * @import { GetTextOptions, ExtractionResult, PageMetadata } from './PageExtractor.d.ts'
+ * @import { GetTextOptions, ExtractionResult, PageMetadata, StructuredMetadata } from './PageExtractor.d.ts'
  * @import { PageExtractorChild } from './PageExtractorChild.sys.mjs'
  * @import { PageExtractorPhase, TraceId } from './PageExtractorEvents.sys.mjs'
  */
@@ -152,6 +152,24 @@ export class PageExtractorParent extends JSWindowActorParent {
   async getPageMetadata() {
     return this.#trace(lazy.Phase.getPageMetadata, {}, event =>
       this.sendQuery("PageExtractorParent:GetPageMetadata", {
+        traceId: event.traceId,
+      })
+    );
+  }
+
+  /**
+   * Gets the page's SEO and social tags and its JSON-LD. Waits for the page to
+   * be ready, like getText.
+   *
+   * @see PageExtractorChild#getStructuredMetadata
+   *
+   * @param {TraceId} [traceId] - Correlates this call with an enclosing
+   *   headless-extractor request's profiler markers.
+   * @returns {Promise<StructuredMetadata>} Rejects when extraction fails.
+   */
+  async getStructuredMetadata(traceId) {
+    return this.#trace(lazy.Phase.getStructuredMetadata, { traceId }, event =>
+      this.sendQuery("PageExtractorParent:GetStructuredMetadata", {
         traceId: event.traceId,
       })
     );
@@ -312,6 +330,9 @@ export class PageExtractorParent extends JSWindowActorParent {
    *   correlates with this request.
    * @param {boolean} [options.anonymousFetch]
    * @param {number} [options.settleDelayMs] - Extra wait once the page is ready.
+   * @param {number} [options.loadTimeoutMs] - How long the page has to load,
+   *   in place of the browser.ml.pageExtractor.headlessTimeoutMs pref. The
+   *   settle delay is added to it.
    * @param {AbortSignal} [options.signal] - Tears down the headless browser
    *   when it aborts before the page is ready.
    * @returns {Promise<T>}
@@ -321,6 +342,7 @@ export class PageExtractorParent extends JSWindowActorParent {
     callback,
     anonymousFetch,
     settleDelayMs,
+    loadTimeoutMs,
     signal,
   }) {
     const url = URL.parse(urlString);
@@ -406,7 +428,8 @@ export class PageExtractorParent extends JSWindowActorParent {
             }
 
             // Keep the settle wait from counting against the load timeout.
-            const timeoutMs = lazy.headlessTimeoutMs + (settleDelayMs ?? 0);
+            const timeoutMs =
+              (loadTimeoutMs ?? lazy.headlessTimeoutMs) + (settleDelayMs ?? 0);
             const deadline = ChromeUtils.now() + timeoutMs;
             // Recorded so a failed read can report a block instead of a stall.
             let offSiteLocation = null;

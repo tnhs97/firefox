@@ -14,6 +14,7 @@
 #include "PresShell.h"
 #include "StickyScrollContainer.h"
 #include "mozilla/ScrollContainerFrame.h"
+#include "mozilla/StaticPrefs_layout.h"
 #include "mozilla/ViewportFrame.h"
 #include "mozilla/WritingModes.h"
 #include "mozilla/dom/HTMLInputElement.h"
@@ -597,10 +598,9 @@ void ReflowInput::Init(nsPresContext* aPresContext,
 }
 
 static bool MightBeContainingBlockFor(nsIFrame* aMaybeContainingBlock,
-                                      nsIFrame* aFrame,
-                                      const nsStyleDisplay* aStyleDisplay) {
+                                      nsIFrame* aFrame) {
   // Keep this in sync with nsIFrame::GetContainingBlock.
-  if (aFrame->IsAbsolutelyPositioned(aStyleDisplay) &&
+  if (aFrame->IsAbsolutelyPositioned() &&
       aMaybeContainingBlock == aFrame->GetParent()) {
     return true;
   }
@@ -614,9 +614,8 @@ void ReflowInput::InitCBReflowInput() {
   }
   // To avoid a long walk up the frame tree check if the parent frame can be a
   // containing block for mFrame.
-  if (MightBeContainingBlockFor(mCBReflowInput->mFrame, mFrame,
-                                mStyleDisplay) &&
-      mCBReflowInput->mFrame == mFrame->GetContainingBlock(0, mStyleDisplay)) {
+  if (MightBeContainingBlockFor(mCBReflowInput->mFrame, mFrame) &&
+      mCBReflowInput->mFrame == mFrame->GetContainingBlock()) {
     // Inner table frames need to use the containing block of the outer
     // table frame.
     if (mFrame->IsTableFrame()) {
@@ -644,7 +643,7 @@ static bool IsQuirkContainingBlockHeight(const ReflowInput* rs,
     // Note: This next condition could change due to a style change,
     // but that would cause a style reflow anyway, which means we're ok.
     if (NS_UNCONSTRAINEDSIZE == rs->ComputedHeight()) {
-      if (!rs->mFrame->IsAbsolutelyPositioned(rs->mStyleDisplay)) {
+      if (!rs->mFrame->IsAbsolutelyPositioned()) {
         return false;
       }
     }
@@ -901,8 +900,7 @@ void ReflowInput::InitResizeFlags(nsPresContext* aPresContext,
   // size is final, and that code checks FrameDependsOnContainer() itself when
   // the containing block's size changes. So their block-size dependency
   // doesn't need to be recorded on the containing block or its ancestors.
-  if (dependsOnCBBSize && mCBReflowInput &&
-      !mFrame->IsAbsolutelyPositioned(mStyleDisplay)) {
+  if (dependsOnCBBSize && mCBReflowInput && !mFrame->IsAbsolutelyPositioned()) {
     const ReflowInput* rs = this;
     bool hitCBReflowInput = false;
     do {
@@ -1648,7 +1646,7 @@ void ReflowInput::InitAbsoluteConstraints(const ReflowInput* aCBReflowInput,
   NS_ASSERTION(!mFrame->IsTableFrame(),
                "InitAbsoluteConstraints should not be called on table frames");
   MOZ_ASSERT(
-      mFrame->IsAbsolutelyPositioned(mStyleDisplay),
+      mFrame->IsAbsolutelyPositioned(),
       "InitAbsoluteConstraints should be called on abspos or fixedpos frames!");
 
   const auto anchorResolutionParams =
@@ -1931,7 +1929,7 @@ static nscoord CalcQuirkContainingBlockHeight(
       // positioned.
       if (ri->ComputedHeight() == NS_UNCONSTRAINEDSIZE ||
           ri->mFlags.mTreatBSizeAsIndefinite) {
-        if (ri->mFrame->IsAbsolutelyPositioned(ri->mStyleDisplay)) {
+        if (ri->mFrame->IsAbsolutelyPositioned()) {
           break;
         } else {
           continue;
@@ -2054,7 +2052,7 @@ void ReflowInput::InitConstraints(
   if (nullptr == mParentReflowInput || mFlags.mDummyParentReflowInput) {
     // XXXldb This doesn't mean what it used to!
     InitOffsets(wm, cbSize.ISize(wm), aFrameType, mComputeSizeFlags, aBorder,
-                aPadding, mStyleDisplay);
+                aPadding);
     // Override mComputedMargin since reflow roots start from the
     // frame's boundary, which is inside the margin.
     SetComputedLogicalMargin(wm, LogicalMargin(wm));
@@ -2110,8 +2108,7 @@ void ReflowInput::InitConstraints(
       trimmedMarginSides += LogicalSide::BEnd;
     }
     InitOffsets(cbwm, cbSize.ConvertTo(cbwm, wm).ISize(cbwm), aFrameType,
-                mComputeSizeFlags, aBorder, aPadding, mStyleDisplay,
-                trimmedMarginSides);
+                mComputeSizeFlags, aBorder, aPadding, trimmedMarginSides);
 
     // For calculating the size of this box, we use its own writing mode
     const auto blockSize =
@@ -2208,7 +2205,7 @@ void ReflowInput::InitConstraints(
       mComputedMinSize.SizeTo(mWritingMode, 0, 0);
       mComputedMaxSize.SizeTo(mWritingMode, NS_UNCONSTRAINEDSIZE,
                               NS_UNCONSTRAINEDSIZE);
-    } else if (mFrame->IsAbsolutelyPositioned(mStyleDisplay) &&
+    } else if (mFrame->IsAbsolutelyPositioned() &&
                // The absolute constraints are needed only for abspos
                // first-in-flow, not continuations.
                !mFrame->GetPrevInFlow()) {
@@ -2224,22 +2221,6 @@ void ReflowInput::InitConstraints(
           if (alignCBParent && alignCBParent->IsGridContainerFrame()) {
             return alignCBParent;
           }
-        }
-        if (cb->Style()->GetPseudoType() ==
-            PseudoStyleType::MozColumnSpanWrapper) {
-          MOZ_ASSERT(mFrame->StyleColumn()->mColumnSpan !=
-                     StyleColumnSpan::None);
-          // Note(dshin, bug 2013429): `:-moz-column-span-wrapper` is a
-          // non-inheriting anon box, so it doesn't inherit writing-mode either.
-          auto* p = cb->GetParent();
-          while (p) {
-            if (p->Style()->GetPseudoType() !=
-                PseudoStyleType::MozColumnSpanWrapper) {
-              return p;
-            }
-            p = p->GetParent();
-          }
-          MOZ_ASSERT_UNREACHABLE("No parent above :-moz-column-span-wrapper?");
         }
         return cb;
       }();
@@ -2385,7 +2366,7 @@ static void UpdateProp(nsIFrame* aFrame,
 void SizeComputationInput::InitOffsets(
     WritingMode aCBWM, nscoord aPercentBasis, LayoutFrameType aFrameType,
     ComputeSizeFlags aFlags, const Maybe<LogicalMargin>& aBorder,
-    const Maybe<LogicalMargin>& aPadding, const nsStyleDisplay* aDisplay,
+    const Maybe<LogicalMargin>& aPadding,
     EnumSet<LogicalSide> aTrimmedMarginSides) {
   nsPresContext* presContext = mFrame->PresContext();
 
@@ -2421,7 +2402,7 @@ void SizeComputationInput::InitOffsets(
                ComputedPhysicalMargin());
 
   const WritingMode wm = GetWritingMode();
-  const nsStyleDisplay* disp = mFrame->StyleDisplayWithOptionalParam(aDisplay);
+  const nsStyleDisplay* disp = mFrame->StyleDisplay();
   bool needPaddingProp;
   LayoutDeviceIntMargin widgetPadding;
   if (mIsThemed && presContext->Theme()->GetWidgetPadding(
@@ -2953,6 +2934,17 @@ void ReflowInput::ComputeMinMaxValues(const LogicalSize& aCBSize) {
   // 'max-height', 'max-height' is set to the value of 'min-height'
   if (ComputedMinBSize() > ComputedMaxBSize()) {
     SetComputedMaxBSize(ComputedMinBSize());
+  }
+
+  // Intrinsic min/max block-sizes can't be resolved until the content
+  // block-size is known.
+  if (StaticPrefs::layout_css_intrinsic_min_max_block_size_enabled()) {
+    if (!mIsThemed && nsIFrame::IsIntrinsicKeyword(*minBSize)) {
+      SetComputedMinBSize(NS_INTRINSIC_BSIZE_UNKNOWN);
+    }
+    if (nsIFrame::IsIntrinsicKeyword(*maxBSize)) {
+      SetComputedMaxBSize(NS_INTRINSIC_BSIZE_UNKNOWN);
+    }
   }
 }
 

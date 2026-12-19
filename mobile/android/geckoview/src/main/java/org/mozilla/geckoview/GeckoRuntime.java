@@ -264,21 +264,26 @@ public final class GeckoRuntime implements Parcelable {
   private WebNotificationDelegate mNotificationDelegate;
   private ActivityDelegate mActivityDelegate;
   private OrientationController mOrientationController;
-  private StorageController mStorageController;
   private final WebExtensionController mWebExtensionController;
   private WebPushController mPushController;
 
   @OptIn(markerClass = ExperimentalGeckoViewApi.class)
   private IPProtectionController mIPProtectionController;
 
-  private final ContentBlockingController mContentBlockingController;
+  // The constructors are deprecated for apps; 167 makes them package-private.
+  @SuppressWarnings("deprecation")
+  private final ContentBlockingController mContentBlockingController =
+      new ContentBlockingController();
+
+  @SuppressWarnings("deprecation")
+  private final StorageController mStorageController = new StorageController();
+
   private final Autocomplete.StorageProxy mAutocompleteStorageProxy;
   private final CrashPullController.CrashPullProxy mCrashPullProxy;
   private final GeckoScreenChangeListener mScreenChangeListener;
 
   private GeckoRuntime() {
     mWebExtensionController = new WebExtensionController(this);
-    mContentBlockingController = new ContentBlockingController();
     mAutocompleteStorageProxy = new Autocomplete.StorageProxy();
     mCrashPullProxy = new CrashPullController.CrashPullProxy();
     mScreenChangeListener = new GeckoScreenChangeListener();
@@ -303,7 +308,6 @@ public final class GeckoRuntime implements Parcelable {
    * @param url validated Url being requested to be opened in a new window.
    * @return SessionID to use for the request.
    */
-  @SuppressLint("WrongThread") // for .isOpen() which is called on the UI thread
   @UiThread
   private static @NonNull GeckoResult<GeckoSession> serviceWorkerOpenWindow(
       final @NonNull String url) {
@@ -543,8 +547,12 @@ public final class GeckoRuntime implements Parcelable {
     } else {
       pm.setIsolatedProcessEnabled(settings.getIsolatedProcessEnabled());
     }
-    // TODO(m_kato): We have to check environment variables for Zygote process support.
-    pm.setAppZygoteEnabled(settings.getAppZygoteProcessEnabled());
+    if (env.contains("MOZ_ANDROID_CONTENT_SERVICE_ISOLATED_WITH_ZYGOTE=1")) {
+      Log.i(LOGTAG, "Enabling zygote process mode for content service processes at force");
+      pm.setAppZygoteEnabled(true);
+    } else {
+      pm.setAppZygoteEnabled(settings.getAppZygoteProcessEnabled());
+    }
 
     final int[] fds = startCrashHelper();
 
@@ -913,12 +921,10 @@ public final class GeckoRuntime implements Parcelable {
     return mNotificationDelegate;
   }
 
-  // ThreadConstraint false positive: the @UiThread work runs inside ThreadUtils.runOnUiThread.
-  @SuppressLint("ThreadConstraint")
-  @WrapForJNI
+  @WrapForJNI(calledFrom = "gecko")
   @AnyThread
   private void notifyOnShow(final WebNotification notification) {
-    ThreadUtils.runOnUiThread(
+    ThreadUtils.postToUiThread(
         () -> {
           if (mNotificationDelegate != null) {
             mNotificationDelegate.onShowNotification(notification);
@@ -928,12 +934,10 @@ public final class GeckoRuntime implements Parcelable {
         });
   }
 
-  // ThreadConstraint false positive: the @UiThread work runs inside ThreadUtils.runOnUiThread.
-  @SuppressLint("ThreadConstraint")
-  @WrapForJNI
+  @WrapForJNI(calledFrom = "gecko")
   @AnyThread
   private void notifyOnClose(final WebNotification notification) {
-    ThreadUtils.runOnUiThread(
+    ThreadUtils.postToUiThread(
         () -> {
           if (mNotificationDelegate != null) {
             mNotificationDelegate.onCloseNotification(notification);
@@ -1016,7 +1020,7 @@ public final class GeckoRuntime implements Parcelable {
       return GeckoResult.fromException(new IllegalStateException("No delegate attached"));
     }
 
-    @SuppressLint("WrongThread")
+    @SuppressLint("ThreadConstraint")
     GeckoResult<Intent> result = mActivityDelegate.onStartActivityForResult(intent);
     if (result == null) {
       result = GeckoResult.fromException(new IllegalStateException("No result"));
@@ -1159,10 +1163,6 @@ public final class GeckoRuntime implements Parcelable {
   @UiThread
   public @NonNull StorageController getStorageController() {
     ThreadUtils.assertOnUiThread();
-
-    if (mStorageController == null) {
-      mStorageController = new StorageController();
-    }
     return mStorageController;
   }
 

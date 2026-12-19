@@ -626,7 +626,7 @@ void AllocateAndInitTypedArrayBuffer(JSContext* cx,
 void TraceCreateObject(JSObject* obj);
 #endif
 
-bool PreserveWrapper(JSContext* cx, JSObject* obj);
+void PreserveWrapper(JSContext* cx, JSObject* obj);
 
 bool DoStringToInt64(JSContext* cx, HandleString str, uint64_t* res);
 
@@ -757,6 +757,11 @@ void WeakMapValueReadBarrier(gc::TenuredCell* cell, Zone* mapZone);
 void AssumeUnreachable(const char* output);
 void Printf0(const char* output);
 void Printf1(const char* output, uintptr_t value);
+
+#ifdef JS_GC_ZEAL
+// Called from JIT code to widen race windows when testing concurrent marking.
+void MaybeSleepForConcurrentMarkingMutatorDelays(JSContext* cx);
+#endif
 
 enum class VMFunctionId;
 

@@ -14,9 +14,18 @@ run-if = [
 ]
 prefs = ["security.storage.encryption.sqlite.enabled=false"]
 
+["test_aiOrigin.js"]
+prefs = ["network.ai-scheme.enabled=true"]
+
 ["test_bug1425146.js"]
 # Bug 1996558: migrates a plaintext profile fixture that obfsvfs cannot read; runs with SQLite encryption off.
 prefs = ["security.storage.encryption.sqlite.enabled=false"]
+
+["test_closeWriteLease.js"]
+requesttimeoutfactor = 4 # One-minute polling budget plus setup and cleanup.
+
+["test_corruptionWipe.js"]
+requesttimeoutfactor = 4 # One-minute polling budget plus setup and cleanup.
 
 ["test_databaseWorkStarted.js"]
 
@@ -49,3 +58,6 @@ prefs = ["security.storage.encryption.sqlite.enabled=false"]
 ["test_slowDatabaseInitialization.js"]
 
 ["test_slowStorageInitialization.js"]
+
+["test_writeLease.js"]
+requesttimeoutfactor = 4 # One-minute polling budget plus setup and cleanup.

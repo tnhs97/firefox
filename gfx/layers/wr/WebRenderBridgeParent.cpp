@@ -388,7 +388,7 @@ WebRenderBridgeParent::WebRenderBridgeParent(
   SharedSurfacesParent::AddIdNamespace(
       mLateInit->mIdNamespace,
       aCompositorBridge->GetCompositorManager()->GetNamespace());
-  mLateInit->mAsyncImageManager->AddPipeline(mPipelineId, this);
+  RegisterPipeline();
   mRemoteTextureTxnScheduler =
       RemoteTextureTxnScheduler::Create(aCompositorBridge);
 }
@@ -453,7 +453,7 @@ void WebRenderBridgeParent::FinishInitialization(
   SharedSurfacesParent::AddIdNamespace(
       mLateInit->mIdNamespace,
       mCompositorBridge->GetCompositorManager()->GetNamespace());
-  mLateInit->mAsyncImageManager->AddPipeline(mPipelineId, this);
+  RegisterPipeline();
 
   UpdateDebugFlags();
   UpdateQualitySettings();
@@ -1084,12 +1084,17 @@ bool WebRenderBridgeParent::PushExternalImageForTexture(
       return false;
     }
 
+    auto it = mTextureHosts.find(wr::AsUint64(aKey));
+    if ((it != mTextureHosts.end()) != aIsUpdate) {
+      gfxCriticalNote << "PushExternalImageForTexture: "
+                      << (aIsUpdate ? "update of unknown" : "re-add of known")
+                      << " image key: " << wr::AsUint64(aKey);
+      return false;
+    }
+
     Range<wr::ImageKey> keys(&aKey, 1);
     wrTexture->PushResourceUpdates(aResources, op, keys,
                                    wrTexture->GetExternalImageKey());
-    auto it = mTextureHosts.find(wr::AsUint64(aKey));
-    MOZ_ASSERT((it == mTextureHosts.end() && !aIsUpdate) ||
-               (it != mTextureHosts.end() && aIsUpdate));
     if (it != mTextureHosts.end()) {
       // Release Texture if it exists.
       ReleaseTextureOfImage(aKey);
@@ -1215,8 +1220,8 @@ void WebRenderBridgeParent::ObserveSharedSurfaceRelease(
     // We failed to receive a checkpoint notification, so we are releasing these
     // surfaces blind. Let's wait until the next epoch to complete releasing.
     for (const auto& pair : aPairs) {
-      mLateInit->mAsyncImageManager->HoldExternalImage(mPipelineId, mWrEpoch,
-                                                       pair.id);
+      mLateInit->mAsyncImageManager->HoldExternalImage(
+          mPipelineId, mPipelineGeneration, mWrEpoch, pair.id);
     }
     return;
   }
@@ -1743,7 +1748,9 @@ bool WebRenderBridgeParent::ProcessEmptyTransactionUpdates(
     RollbackWrEpoch();
   }
 
-  if (!txn.IsEmpty()) {
+  // Async image ops queued for this transaction must be sent with it, rather
+  // than being picked up by a later one.
+  if (!txn.IsEmpty() || mLateInit->mApi->HasPendingAsyncImageWork()) {
     mLateInit->mApi->SendTransaction(txn);
   }
 
@@ -2213,6 +2220,12 @@ void WebRenderBridgeParent::MaybeCaptureScreenPixels() {
 mozilla::ipc::IPCResult WebRenderBridgeParent::RecvGetSnapshot(
     NotNull<PTextureParent*> aTexture, bool* aNeedsYFlip) {
   *aNeedsYFlip = false;
+
+  // Snapshots are only taken through the root WRBP, which owns the widget.
+  if (!IsRootWebRenderBridgeParent()) {
+    return IPC_FAIL(this, "GetSnapshot on non-root WebRenderBridgeParent");
+  }
+
   CompositorBridgeParent* cbp = GetRootCompositorBridgeParent();
   if (!EnsureInitialized() || !cbp || cbp->IsPaused()) {
     return IPC_OK();
@@ -2226,13 +2239,6 @@ mozilla::ipc::IPCResult WebRenderBridgeParent::RecvGetSnapshot(
       " Id %" PRIx64 " root %d",
       wr::AsUint64(mPipelineId), wr::AsUint64(mLateInit->mApi->GetId()),
       IsRootWebRenderBridgeParent());
-
-  // This function should only get called in the root WRBP. If this function
-  // gets called in a non-root WRBP, we will set mForceRendering in this WRBP
-  // but it will have no effect because CompositeToTarget (which reads the
-  // flag) only gets invoked in the root WRBP. So we assert that this is the
-  // root WRBP (i.e. has a non-null mWidget) to catch violations of this rule.
-  MOZ_ASSERT(IsRootWebRenderBridgeParent());
 
   RefPtr<TextureHost> texture = TextureHost::AsTextureHost(aTexture);
   if (!texture) {
@@ -2406,8 +2412,8 @@ void WebRenderBridgeParent::DeleteImage(const ImageKey& aKey,
 
   auto it = mSharedSurfaceIds.find(wr::AsUint64(aKey));
   if (it != mSharedSurfaceIds.end()) {
-    mLateInit->mAsyncImageManager->HoldExternalImage(mPipelineId, mWrEpoch,
-                                                     it->second);
+    mLateInit->mAsyncImageManager->HoldExternalImage(
+        mPipelineId, mPipelineGeneration, mWrEpoch, it->second);
     mSharedSurfaceIds.erase(it);
   }
 
@@ -2428,8 +2434,8 @@ void WebRenderBridgeParent::ReleaseTextureOfImage(const wr::ImageKey& aKey) {
     wrTexture = (*it).second->AsWebRenderTextureHost();
   }
   if (wrTexture) {
-    mLateInit->mAsyncImageManager->HoldExternalImage(mPipelineId, mWrEpoch,
-                                                     wrTexture);
+    mLateInit->mAsyncImageManager->HoldExternalImage(
+        mPipelineId, mPipelineGeneration, mWrEpoch, wrTexture);
   }
   mTextureHosts.erase(id);
 }
@@ -2515,7 +2521,7 @@ wr::Epoch WebRenderBridgeParent::UpdateWebRender(
   mLateInit->mAsyncImageManager = aImageMgr;
 
   // Register pipeline to updated AsyncImageManager.
-  mLateInit->mAsyncImageManager->AddPipeline(mPipelineId, this);
+  RegisterPipeline();
 
   LOG("WebRenderBridgeParent::UpdateWebRender() PipelineId %" PRIx64
       " Id %" PRIx64 " root %d",
@@ -2968,8 +2974,14 @@ void WebRenderBridgeParent::MaybeGenerateFrame(VsyncId aId,
   const bool present = true;
   const bool tracked = true;
   fastTxn.GenerateFrame(aId, present, tracked, aReasons);
-  wr::RenderThread::Get()->IncPendingFrameCount(mLateInit->mApi->GetId(), aId,
-                                                start);
+  // The scheduler may advance to another vsync before rendering finishes.
+  const auto& scheduler = mLateInit->mCompositorScheduler;
+  const TimeStamp outputTime =
+      aId.IsValid() && aId == scheduler->GetLastVsyncId()
+          ? scheduler->GetLastVsyncOutputTime()
+          : TimeStamp();
+  wr::RenderThread::Get()->IncPendingFrameCount(
+      mLateInit->mApi->GetId(), {start, aId, outputTime, GetVsyncInterval()});
 
   NoteRenderActivity();
 
@@ -3287,19 +3299,20 @@ void WebRenderBridgeParent::ClearResources() {
     WebRenderTextureHost* wrTexture = entry.second->AsWebRenderTextureHost();
     MOZ_ASSERT(wrTexture);
     if (wrTexture) {
-      mLateInit->mAsyncImageManager->HoldExternalImage(mPipelineId, wrEpoch,
-                                                       wrTexture);
+      mLateInit->mAsyncImageManager->HoldExternalImage(
+          mPipelineId, mPipelineGeneration, wrEpoch, wrTexture);
     }
   }
   mTextureHosts.clear();
 
   for (const auto& entry : mSharedSurfaceIds) {
-    mLateInit->mAsyncImageManager->HoldExternalImage(mPipelineId, mWrEpoch,
-                                                     entry.second);
+    mLateInit->mAsyncImageManager->HoldExternalImage(
+        mPipelineId, mPipelineGeneration, mWrEpoch, entry.second);
   }
   mSharedSurfaceIds.clear();
 
-  mLateInit->mAsyncImageManager->RemovePipeline(mPipelineId, wrEpoch);
+  mLateInit->mAsyncImageManager->RemovePipeline(mPipelineId,
+                                                mPipelineGeneration, wrEpoch);
 
   wr::TransactionBuilder txn(mLateInit->mApi);
   txn.SetLowPriority(true);
@@ -3405,8 +3418,8 @@ TextureFactoryIdentifier WebRenderBridgeParent::GetTextureFactoryIdentifier() {
       XRE_GetProcessType(), capabilities.mMaxTextureSize,
       capabilities.mUseANGLE, capabilities.mUseDComp,
       capabilities.mUseLayerCompositor,
-      mLateInit->mAsyncImageManager->UseCompositorWnd(), false, false, false,
-      supportsD3D11NV12, mLateInit->mApi->GetSyncHandle());
+      mLateInit->mAsyncImageManager->UseCompositorWnd(), supportsD3D11NV12,
+      mLateInit->mApi->GetSyncHandle());
   return ident;
 }
 
@@ -3422,6 +3435,15 @@ wr::Epoch WebRenderBridgeParent::GetNextWrEpoch() {
   MOZ_RELEASE_ASSERT(mWrEpoch.mHandle != UINT32_MAX);
   mWrEpoch.mHandle++;
   return mWrEpoch;
+}
+
+void WebRenderBridgeParent::RegisterPipeline() {
+  auto registration =
+      mLateInit->mAsyncImageManager->AddPipeline(mPipelineId, this);
+  mPipelineGeneration = registration.mGeneration;
+  if (mWrEpoch.mHandle < registration.mMinEpoch.mHandle) {
+    mWrEpoch = registration.mMinEpoch;
+  }
 }
 
 void WebRenderBridgeParent::RollbackWrEpoch() {

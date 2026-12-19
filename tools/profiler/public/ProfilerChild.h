@@ -7,6 +7,7 @@
 
 #include "mozilla/BaseProfilerDetail.h"
 #include "mozilla/DataMutex.h"
+#include "mozilla/Maybe.h"
 #include "mozilla/PProfilerChild.h"
 #include "mozilla/ProfileBufferControlledChunkManager.h"
 #include "mozilla/ProgressLogger.h"
@@ -22,8 +23,7 @@ namespace mozilla {
 // process. The corresponding ProfilerParent actor is created in the main
 // process, and it will notify us about profiler state changes and request
 // profiles from us.
-class ProfilerChild final : public PProfilerChild,
-                            public mozilla::ipc::IShmemAllocator {
+class ProfilerChild final : public PProfilerChild {
   NS_INLINE_DECL_THREADSAFE_REFCOUNTING(ProfilerChild, final)
 
   ProfilerChild();
@@ -70,8 +70,6 @@ class ProfilerChild final : public PProfilerChild,
 
   void ActorDestroy(ActorDestroyReason aActorDestroyReason) override;
 
-  FORWARD_SHMEM_ALLOCATOR_TO(PProfilerChild)
-
   void SetupChunkManager();
   void ResetChunkManager();
   void ResolveChunkUpdate(
@@ -88,7 +86,7 @@ class ProfilerChild final : public PProfilerChild,
   nsCOMPtr<nsIThread> mThread;
   bool mDestroyed;
 
-  ProfileBufferControlledChunkManager* mChunkManager = nullptr;
+  Maybe<uint32_t> mChunkManagerSession;
   AwaitNextChunkManagerUpdateResolver mAwaitNextChunkManagerUpdateResolver;
   ProfileBufferControlledChunkManager::Update mChunkManagerUpdate;
 

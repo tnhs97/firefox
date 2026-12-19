@@ -2,7 +2,7 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at https://mozilla.org/MPL/2.0/. */
 
-import { JSONFile } from "resource://gre/modules/JSONFile.sys.mjs";
+import { JSONFileStoreBase } from "moz-src:///browser/components/aiwindow/models/memories/JSONFileStoreBase.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
 const JOURNEY_STORE_FILE = "journeys.json.lz4";
@@ -24,6 +24,8 @@ const lazy = XPCOMUtils.declareLazy({
  * @property {boolean} dismissed - Permanent dismissal; defaults to false.
  * @property {number|null} dismissed_until - Nonnegative safe integer epoch
  *   milliseconds; defaults to null. Retained after the dismissal expires.
+ * @property {string[]} [followups] - LLM-generated follow-up queries, each a
+ *   nonblank string. Absent until generated.
  */
 
 const nonblankString = value =>
@@ -37,7 +39,20 @@ const FIELD_VALIDATORS = new Map([
     "dismissed_until",
     value => value === null || (Number.isSafeInteger(value) && value >= 0),
   ],
+  ["followups", value => Array.isArray(value) && value.every(nonblankString)],
 ]);
+
+/**
+ * Deep copies so that array or object fields (e.g. followups) are not shared
+ * with the stored record, which would let callers mutate stored state without
+ * validation. A plain spread only copies top-level fields.
+ *
+ * @param {JourneyMetadata} record
+ * @returns {JourneyMetadata} Copy that shares no mutable state with record.
+ */
+function copyRecord(record) {
+  return structuredClone(record);
+}
 
 /**
  * Returns a validated copy containing only supported fields, or null for an
@@ -66,39 +81,6 @@ function sanitizeRecord(record) {
   return clean.headline && clean.status ? clean : null;
 }
 
-let gFile;
-let gInitPromise;
-
-function ensureInitialized() {
-  if (!gInitPromise) {
-    gFile = new JSONFile({
-      path: PathUtils.join(
-        PathUtils.profileDir,
-        "memories",
-        JOURNEY_STORE_FILE
-      ),
-      compression: "lz4",
-      saveDelayMs: 1000,
-      sanitizedBasename: "journeys",
-      saveFailureHandler: () => {
-        lazy.console.error("Failed to save metadata");
-      },
-      dataPostProcessor: data => ({
-        version: JOURNEY_STORE_VERSION,
-        journeys_metadata:
-          data?.version === JOURNEY_STORE_VERSION &&
-          Array.isArray(data.journeys_metadata)
-            ? data.journeys_metadata.map(sanitizeRecord).filter(Boolean)
-            : [],
-      }),
-    });
-    gInitPromise = IOUtils.makeDirectory(PathUtils.parent(gFile.path)).then(
-      () => gFile.load()
-    );
-  }
-  return gInitPromise;
-}
-
 /**
  * Stores journey metadata independently of memories. Suppressing a journey does
  * not delete its related memory. JourneyManager is responsible for removing
@@ -106,20 +88,58 @@ function ensureInitialized() {
  * suppressed records; callers are responsible for filtering them.
  *
  * Data loads on first use. Mutations schedule a save and return without awaiting
- * the write.
+ * the write, which finishes at shutdown at the latest.
  */
-export const JourneyStore = {
+export class JourneyStoreImpl extends JSONFileStoreBase {
+  /** @type {JSONFile} */
+  #file;
+
+  /**
+   * @param {object} [options]
+   * @param {string} [options.path] - The file to load and save, by default in
+   *   the profile's memories directory.
+   * @param {nsIAsyncShutdownClient} [options.finalizeAt] - Writes pending
+   *   changes before it completes.
+   */
+  constructor({ path, finalizeAt } = {}) {
+    super({
+      path,
+      finalizeAt,
+      defaultPath: () =>
+        PathUtils.join(PathUtils.profileDir, "memories", JOURNEY_STORE_FILE),
+      fileOptions: {
+        sanitizedBasename: "journeys",
+        saveFailureHandler: () => {
+          lazy.console.error("Failed to save metadata");
+        },
+        dataPostProcessor: data => ({
+          version: JOURNEY_STORE_VERSION,
+          journeys_metadata:
+            data?.version === JOURNEY_STORE_VERSION &&
+            Array.isArray(data.journeys_metadata)
+              ? data.journeys_metadata.map(sanitizeRecord).filter(Boolean)
+              : [],
+        }),
+      },
+    });
+  }
+
+  async loadFile(file) {
+    this.#file = file;
+    await file.load();
+  }
+
   /**
    * @param {string} memoryId - Corresponding memory ID.
    * @returns {Promise<JourneyMetadata|null>} Independent copy, or null if absent.
    */
   async get(memoryId) {
-    await ensureInitialized();
-    const record = gFile.data.journeys_metadata.find(
+    await this.ensureInitialized();
+    const record = this.#file.data.journeys_metadata.find(
       metadata => metadata.memory_id === memoryId
     );
-    return record ? { ...record } : null;
-  },
+    return record ? copyRecord(record) : null;
+  }
 
   /**
    * @returns {Promise<JourneyMetadata[]>} Independent copies of all records,
@@ -127,9 +147,9 @@ export const JourneyStore = {
    *   order.
    */
   async getAll() {
-    await ensureInitialized();
-    return gFile.data.journeys_metadata.map(record => ({ ...record }));
-  },
+    await this.ensureInitialized();
+    return this.#file.data.journeys_metadata.map(copyRecord);
+  }
 
   /**
    * Creates or partially updates metadata. Omitted fields retain their values.
@@ -141,6 +161,8 @@ export const JourneyStore = {
    * @param {string} [journey.status] - Nonblank status, preserved verbatim.
    * @param {boolean} [journey.dismissed] - Permanent dismissal.
    * @param {number|null} [journey.dismissed_until] - Timed dismissal timestamp.
+   * @param {string[]} [journey.followups] - Nonblank follow-up queries,
+   *   preserved verbatim.
    * @returns {Promise<boolean>} True when created or updated; false if a new
    *   record lacks headline or status.
    * @throws {TypeError} Rejects invalid values, explicit undefined, or unknown
@@ -161,8 +183,8 @@ export const JourneyStore = {
       }
     }
 
-    await ensureInitialized();
-    const records = gFile.data.journeys_metadata;
+    await this.ensureInitialized();
+    const records = this.#file.data.journeys_metadata;
     const index = records.findIndex(record => record.memory_id === memoryId);
     // New records require both headline and status; updates may omit either.
     if (
@@ -171,37 +193,37 @@ export const JourneyStore = {
     ) {
       return false;
     }
-    const record = {
+    const record = copyRecord({
       memory_id: memoryId,
       dismissed: false,
       dismissed_until: null,
       ...records[index],
       ...fields,
-    };
+    });
     if (index === -1) {
       records.push(record);
     } else {
       records[index] = record;
     }
-    gFile.saveSoon();
+    this.#file.saveSoon();
     return true;
-  },
+  }
 
   /**
    * @param {string} memoryId - Corresponding memory ID.
    * @returns {Promise<boolean>} True if a record was removed.
    */
   async deleteJourney(memoryId) {
-    await ensureInitialized();
-    const records = gFile.data.journeys_metadata;
+    await this.ensureInitialized();
+    const records = this.#file.data.journeys_metadata;
     const index = records.findIndex(record => record.memory_id === memoryId);
     if (index === -1) {
       return false;
     }
     records.splice(index, 1);
-    gFile.saveSoon();
+    this.#file.saveSoon();
     return true;
-  },
+  }
 
   /**
    * Remove all journey metadata.
@@ -209,21 +231,10 @@ export const JourneyStore = {
    * @returns {Promise<void>}
    */
   async clear() {
-    await ensureInitialized();
-    gFile.data.journeys_metadata = [];
-    gFile.saveSoon();
-  },
+    await this.ensureInitialized();
+    this.#file.data.journeys_metadata = [];
+    this.#file.saveSoon();
+  }
+}
 
-  /**
-   * Finish pending writes and discard cached state. The next operation loads
-   * from the profile path. Tests must await all store operations before resetting.
-   *
-   * @returns {Promise<void>}
-   */
-  async testOnlyFlushAndResetCache() {
-    await gInitPromise;
-    await gFile?.finalize();
-    gFile = null;
-    gInitPromise = null;
-  },
-};
+export const JourneyStore = new JourneyStoreImpl();

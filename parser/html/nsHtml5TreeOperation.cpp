@@ -8,7 +8,6 @@
 #include "mozilla/Likely.h"
 #include "mozilla/StaticPrefs_dom.h"
 #include "mozilla/dom/Comment.h"
-#include "mozilla/dom/ProcessingInstruction.h"
 #include "mozilla/dom/CustomElementRegistry.h"
 #include "mozilla/dom/DocGroup.h"
 #include "mozilla/dom/Document.h"
@@ -20,6 +19,7 @@
 #include "mozilla/dom/HTMLImageElement.h"
 #include "mozilla/dom/HTMLTemplateElement.h"
 #include "mozilla/dom/MutationObservers.h"
+#include "mozilla/dom/ProcessingInstruction.h"
 #include "mozilla/dom/ShadowRoot.h"
 #include "mozilla/dom/Text.h"
 #include "nsAttrName.h"
@@ -146,6 +146,8 @@ nsHtml5TreeOperation::~nsHtml5TreeOperation() {
       delete[] aOperation.mBuffer;
     }
 
+    void operator()(const opFinishTemplatePatching& aOperation) {}
+
     void operator()(const opAppendDoctypeToDocument& aOperation) {
       aOperation.mName->Release();
       delete aOperation.mStringPair;
@@ -169,8 +171,6 @@ nsHtml5TreeOperation::~nsHtml5TreeOperation() {
     void operator()(const opPreventScriptExecution& aOperation) {}
 
     void operator()(const opDoneAddingChildren& aOperation) {}
-
-    void operator()(const opDoneCreatingElement& aOperation) {}
 
     void operator()(const opUpdateCharsetSource& aOperation) {}
 
@@ -348,10 +348,30 @@ nsresult nsHtml5TreeOperation::AppendTextToTextNode(
   return rv;
 }
 
+nsHtml5TreeOperation::PatchingLocation
+nsHtml5TreeOperation::ResolvePatchingLocation(
+    nsIContent* aParent, nsHtml5DocumentBuilder* aBuilder) {
+  if (!StaticPrefs::dom_template_for_enabled() ||
+      !aParent->IsDocumentFragment() ||
+      aParent == aBuilder->FragmentParseRoot()) {
+    return {aParent, nullptr};
+  }
+  auto* tmpl = HTMLTemplateElement::FromNodeOrNull(
+      aParent->AsDocumentFragment()->GetHost());
+  nsIContent* target = tmpl ? tmpl->InsertionTarget() : nullptr;
+  if (!target) {
+    return {aParent, nullptr};
+  }
+  nsIContent* end = tmpl->InsertionEndMarker();
+  return {target, end && end->GetParent() == target ? end : nullptr};
+}
+
 nsresult nsHtml5TreeOperation::AppendText(const char16_t* aBuffer,
                                           uint32_t aLength, nsIContent* aParent,
                                           nsHtml5DocumentBuilder* aBuilder) {
-  return InsertTextImpl(aBuffer, aLength, aParent, nullptr, aBuilder);
+  PatchingLocation location = ResolvePatchingLocation(aParent, aBuilder);
+  return InsertTextImpl(aBuffer, aLength, location.mParent, location.mBefore,
+                        aBuilder);
 }
 
 nsresult nsHtml5TreeOperation::InsertTextBefore(
@@ -362,26 +382,63 @@ nsresult nsHtml5TreeOperation::InsertTextBefore(
 
 nsresult nsHtml5TreeOperation::Append(nsIContent* aNode, nsIContent* aParent,
                                       nsHtml5DocumentBuilder* aBuilder) {
+  return AppendAtLocation(aNode, ResolvePatchingLocation(aParent, aBuilder),
+                          aBuilder);
+}
+
+nsresult nsHtml5TreeOperation::AppendAtLocation(
+    nsIContent* aNode, const PatchingLocation& aLocation,
+    nsHtml5DocumentBuilder* aBuilder) {
   MOZ_ASSERT(aBuilder);
   MOZ_ASSERT(aBuilder->IsInDocUpdate());
   MOZ_ASSERT(!aNode->GetParentNode());
+  nsIContent* parent = aLocation.mParent;
+  nsIContent* before = aLocation.mBefore;
   ErrorResult rv;
-  Document* ownerDoc = aParent->OwnerDoc();
+  Document* ownerDoc = parent->OwnerDoc();
   nsHtml5OtherDocUpdate update(ownerDoc, aBuilder->GetDocument());
-  aParent->AppendChildTo(aNode, false, rv);
-  if (!rv.Failed() && !ownerDoc->DOMNotificationsSuspended()) {
-    aNode->SetParserHasNotified();
-    MutationObservers::NotifyContentAppended(
-        aParent, aNode, {MutationEffectOnScript::KeepTrustWorthiness});
+  if (StaticPrefs::dom_template_for_enabled() &&
+      aBuilder->AllowsTemplateForPatching()) {
+    if (auto* tmpl = HTMLTemplateElement::FromNode(aNode)) {
+      if (tmpl->HasAttr(nsGkAtoms::_for) &&
+          tmpl->PreparePatching(parent, !aBuilder->IsFragmentParser())) {
+        return NS_OK;
+      }
+    }
   }
-  return rv.StealNSResult();
+  if (before) {
+    parent->InsertChildBefore(aNode, before, false, rv);
+  } else {
+    parent->AppendChildTo(aNode, false, rv);
+  }
+  if (rv.Failed()) {
+    return rv.StealNSResult();
+  }
+  if (nsIContent::RequiresDoneCreatingElement(aNode->NodeInfo())) {
+    aNode->DoneCreatingElement();
+  }
+  if (!ownerDoc->DOMNotificationsSuspended()) {
+    aNode->SetParserHasNotified();
+    if (before) {
+      MutationObservers::NotifyContentInserted(
+          parent, aNode, {MutationEffectOnScript::KeepTrustWorthiness});
+    } else {
+      MutationObservers::NotifyContentAppended(
+          parent, aNode, {MutationEffectOnScript::KeepTrustWorthiness});
+    }
+  }
+  return NS_OK;
 }
 
 nsresult nsHtml5TreeOperation::Append(nsIContent* aNode, nsIContent* aParent,
                                       FromParser aFromParser,
                                       nsHtml5DocumentBuilder* aBuilder) {
-  if (!PrepareForInsertion(aNode, aParent, aBuilder)) {
+  PatchingLocation location = ResolvePatchingLocation(aParent, aBuilder);
+  if (!PrepareForInsertion(aNode, location.mParent, aBuilder)) {
     return NS_OK;
+  }
+  if (aFromParser == FROM_PARSER_FRAGMENT) {
+    return AppendAtLocation(aNode, location, aBuilder);
   }
 
   Maybe<AutoSetThrowOnDynamicMarkupInsertionCounter>
@@ -389,10 +446,10 @@ nsresult nsHtml5TreeOperation::Append(nsIContent* aNode, nsIContent* aParent,
   Maybe<nsHtml5AutoPauseUpdate> autoPause;
   Maybe<AutoCEReaction> autoCEReaction;
   DocGroup* docGroup = aParent->OwnerDoc()->GetDocGroup();
-  if (docGroup && aFromParser != FROM_PARSER_FRAGMENT) {
+  if (docGroup) {
     autoCEReaction.emplace(docGroup->CustomElementReactionsStack(), nullptr);
   }
-  nsresult rv = Append(aNode, aParent, aBuilder);
+  nsresult rv = AppendAtLocation(aNode, location, aBuilder);
   // Pause the parser only when there are reactions to be invoked to avoid
   // pausing parsing too aggressive.
   if (autoCEReaction.isSome() && docGroup &&
@@ -411,7 +468,7 @@ nsresult nsHtml5TreeOperation::InsertBefore(nsIContent* aNode,
   if (!PrepareForInsertion(aNode, aParent, aBuilder)) {
     return NS_OK;
   }
-  return InsertNodeBefore(aNode, aParent, aBefore, aBuilder);
+  return AppendAtLocation(aNode, {aParent, aBefore}, aBuilder);
 }
 
 nsresult nsHtml5TreeOperation::AppendToDocument(
@@ -526,8 +583,7 @@ nsresult nsHtml5TreeOperation::FosterParent(nsIContent* aNode,
   nsIContent* foster = aTable->GetParent();
 
   if (IsPossibleFosterParent(foster)) {
-    if (MOZ_UNLIKELY(aNode->HasChildren()) &&
-        aTable->IsInclusiveDescendantOf(aNode)) {
+    if (MOZ_UNLIKELY(!CanInsert(aNode, foster))) {
       // "If it is not possible to insert element at the adjusted insertion
       // location, abort these steps."
       // But see https://github.com/whatwg/html/issues/12494
@@ -543,14 +599,17 @@ nsresult nsHtml5TreeOperation::FosterParent(nsIContent* aNode,
       AbortNodeInsertion(aNode);
       return rv.StealNSResult();
     }
+    if (nsIContent::RequiresDoneCreatingElement(aNode->NodeInfo())) {
+      aNode->DoneCreatingElement();
+    }
 
     MutationObservers::NotifyContentInserted(
         foster, aNode, {MutationEffectOnScript::KeepTrustWorthiness});
     return NS_OK;
   }
 
-  if (MOZ_UNLIKELY(aNode->HasChildren()) &&
-      aParent->IsInclusiveDescendantOf(aNode)) {
+  PatchingLocation location = ResolvePatchingLocation(aParent, aBuilder);
+  if (MOZ_UNLIKELY(!CanInsert(aNode, location.mParent))) {
     // "If it is not possible to insert element at the adjusted insertion
     // location, abort these steps."
     // But see https://github.com/whatwg/html/issues/12494
@@ -558,7 +617,7 @@ nsresult nsHtml5TreeOperation::FosterParent(nsIContent* aNode,
     return NS_OK;
   }
 
-  return Append(aNode, aParent, aBuilder);
+  return AppendAtLocation(aNode, location, aBuilder);
 }
 
 nsresult nsHtml5TreeOperation::AddAttributes(nsIContent* aNode,
@@ -667,11 +726,13 @@ void nsHtml5TreeOperation::SetHTMLElementAttributesFast(
 #endif
 }
 
-nsIContent* nsHtml5TreeOperation::CreateHTMLElement(
+// The whole "create an element for the token" algorithm, including custom
+// elements, "is" and custom element registries.
+static MOZ_NEVER_INLINE nsIContent* CreateHTMLElementWithRegistry(
     nsAtom* aName, nsHtml5HtmlAttributes* aAttributes, FromParser aFromParser,
     nsNodeInfoManager* aNodeInfoManager, nsHtml5DocumentBuilder* aBuilder,
     HTMLContentCreatorFunction aCreator, nsINode* aIntendedParent,
-    Maybe<RefPtr<CustomElementRegistry>> aContextRegistry) {
+    const Maybe<RefPtr<CustomElementRegistry>>& aContextRegistry) {
   // https://html.spec.whatwg.org/#create-an-element-for-the-token
   // 1. If the active speculative HTML parser is not null, then return the
   // result of creating a speculative mock element given namespace, token's tag
@@ -714,7 +775,7 @@ nsIContent* nsHtml5TreeOperation::CreateHTMLElement(
       nsContentUtils::GetCustomElementRegistry(aIntendedParent);
   if (customElementRegistry.isNothing() &&
       document == aBuilder->GetDocument()) {
-    customElementRegistry = std::move(aContextRegistry);
+    customElementRegistry = aContextRegistry;
   }
 
   // https://github.com/whatwg/html/pull/12000
@@ -809,9 +870,10 @@ nsIContent* nsHtml5TreeOperation::CreateHTMLElement(
     // aCreator is nullptr if this is a custom element. We can use
     // the fast path when we have a non-custom (HTML) element.
     if (aCreator) {
-      SetHTMLElementAttributesFast(element, aAttributes);
+      nsHtml5TreeOperation::SetHTMLElementAttributesFast(element, aAttributes);
     } else {
-      SetHTMLElementAttributes(element, aAttributes, willExecuteScript);
+      nsHtml5TreeOperation::SetHTMLElementAttributes(element, aAttributes,
+                                                     willExecuteScript);
     }
     return element;
   };
@@ -840,6 +902,50 @@ nsIContent* nsHtml5TreeOperation::CreateHTMLElement(
     return DoCreateElement(nullptr);
   }
   return DoCreateElement(isCustomElement ? nullptr : aCreator);
+}
+
+nsIContent* nsHtml5TreeOperation::CreateHTMLElement(
+    nsAtom* aName, nsHtml5HtmlAttributes* aAttributes, FromParser aFromParser,
+    nsNodeInfoManager* aNodeInfoManager, nsHtml5DocumentBuilder* aBuilder,
+    HTMLContentCreatorFunction aCreator, nsINode* aIntendedParent,
+    const Maybe<RefPtr<CustomElementRegistry>>& aContextRegistry) {
+  // A built-in element without "is" has no custom element definition. When
+  // neither the intended parent, the context nor a customelementregistry
+  // attribute gives it a registry, the algorithm only runs the creator and
+  // sets the attributes.
+  if (!aCreator || aContextRegistry.isSome() ||
+      (aIntendedParent &&
+       (!aIntendedParent->IsElement() ||
+        aIntendedParent->AsElement()->HasCustomElementRegistry())) ||
+      (aAttributes &&
+       (aAttributes->getValue(nsHtml5AttributeName::ATTR_IS) ||
+        aAttributes->contains(
+            nsHtml5AttributeName::ATTR_CUSTOMELEMENTREGISTRY)))) {
+    return CreateHTMLElementWithRegistry(aName, aAttributes, aFromParser,
+                                         aNodeInfoManager, aBuilder, aCreator,
+                                         aIntendedParent, aContextRegistry);
+  }
+  MOZ_ASSERT(
+      nsContentUtils::GetCustomElementRegistry(aIntendedParent).isNothing(),
+      "CreateHTMLElementWithRegistry would assign a registry");
+
+  Element* element =
+      aCreator(aNodeInfoManager->GetNodeInfo(aName, nullptr, kNameSpaceID_XHTML,
+                                             nsINode::ELEMENT_NODE),
+               aFromParser);
+  MOZ_ASSERT(element, "Element creation created null pointer.");
+  aBuilder->HoldElement(do_AddRef(element));
+
+  if (aName == nsGkAtoms::link || aName == nsGkAtoms::style) [[unlikely]] {
+    if (auto* linkStyle = LinkStyle::FromNode(*element)) {
+      linkStyle->DisableUpdates();
+    }
+  }
+
+  if (aAttributes) {
+    SetHTMLElementAttributesFast(element, aAttributes);
+  }
+  return element;
 }
 
 nsIContent* nsHtml5TreeOperation::CreateSVGElement(
@@ -1062,7 +1168,9 @@ nsresult nsHtml5TreeOperation::FosterParentText(
 nsresult nsHtml5TreeOperation::AppendComment(nsIContent* aParent,
                                              char16_t* aBuffer, int32_t aLength,
                                              nsHtml5DocumentBuilder* aBuilder) {
-  return InsertCommentImpl(aParent, aBuffer, aLength, nullptr, aBuilder);
+  PatchingLocation location = ResolvePatchingLocation(aParent, aBuilder);
+  return InsertCommentImpl(location.mParent, aBuffer, aLength, location.mBefore,
+                           aBuilder);
 }
 
 nsresult nsHtml5TreeOperation::InsertCommentBefore(
@@ -1122,8 +1230,9 @@ static MOZ_ALWAYS_INLINE nsresult InsertProcessingInstructionImpl(
 nsresult nsHtml5TreeOperation::AppendProcessingInstruction(
     nsIContent* aParent, const nsAString& aTarget, const nsAString& aData,
     nsHtml5DocumentBuilder* aBuilder) {
-  return InsertProcessingInstructionImpl(aParent, aTarget, aData, nullptr,
-                                         aBuilder);
+  PatchingLocation location = ResolvePatchingLocation(aParent, aBuilder);
+  return InsertProcessingInstructionImpl(location.mParent, aTarget, aData,
+                                         location.mBefore, aBuilder);
 }
 
 nsresult nsHtml5TreeOperation::InsertProcessingInstructionBefore(
@@ -1139,6 +1248,20 @@ nsresult nsHtml5TreeOperation::AppendProcessingInstructionToDocument(
   RefPtr<ProcessingInstruction> pi = NS_NewXMLProcessingInstruction(
       aBuilder->GetNodeInfoManager(), aTarget, aData);
   return AppendToDocument(pi, aBuilder);
+}
+
+void nsHtml5TreeOperation::FinishTemplatePatching(
+    nsIContent* aFragment, nsHtml5DocumentBuilder* aBuilder) {
+  if (!aFragment->IsDocumentFragment()) {
+    return;
+  }
+  auto* tmpl = HTMLTemplateElement::FromNodeOrNull(
+      aFragment->AsDocumentFragment()->GetHost());
+  if (tmpl && tmpl->InsertionTarget()) {
+    nsHtml5OtherDocUpdate update(tmpl->InsertionTarget()->OwnerDoc(),
+                                 aBuilder->GetDocument());
+    tmpl->FinishPatching();
+  }
 }
 
 nsIContent* nsHtml5TreeOperation::GetFosterParent(nsIContent* aTable,
@@ -1176,10 +1299,6 @@ void nsHtml5TreeOperation::DoneAddingChildren(nsIContent* aNode) {
     return;
   }
   doc->MaybeProcessInternalResourceLinksForElement(*aNode->AsElement());
-}
-
-void nsHtml5TreeOperation::DoneCreatingElement(nsIContent* aNode) {
-  aNode->DoneCreatingElement();
 }
 
 void nsHtml5TreeOperation::SvgLoad(nsIContent* aNode) {
@@ -1272,13 +1391,17 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
 
       // intendedParent == nullptr is a special case where the
       // intended parent is the document.
+      nsIContent* insertionParent =
+          intendedParent
+              ? ResolvePatchingLocation(intendedParent, mBuilder).mParent
+              : nullptr;
       nsNodeInfoManager* nodeInfoManager =
-          intendedParent ? intendedParent->NodeInfoManager()
-                         : mBuilder->GetNodeInfoManager();
+          insertionParent ? insertionParent->NodeInfoManager()
+                          : mBuilder->GetNodeInfoManager();
 
       *target = CreateHTMLElement(name, attributes, aOperation.mFromNetwork,
                                   nodeInfoManager, mBuilder, creator,
-                                  intendedParent, mozilla::Nothing());
+                                  insertionParent, mozilla::Nothing());
       MarkOnParserStack(*target);
       return NS_OK;
     }
@@ -1293,9 +1416,13 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
 
       // intendedParent == nullptr is a special case where the
       // intended parent is the document.
+      nsIContent* insertionParent =
+          intendedParent
+              ? ResolvePatchingLocation(intendedParent, mBuilder).mParent
+              : nullptr;
       nsNodeInfoManager* nodeInfoManager =
-          intendedParent ? intendedParent->NodeInfoManager()
-                         : mBuilder->GetNodeInfoManager();
+          insertionParent ? insertionParent->NodeInfoManager()
+                          : mBuilder->GetNodeInfoManager();
 
       *target = CreateSVGElement(name, attributes, aOperation.mFromNetwork,
                                  nodeInfoManager, mBuilder, creator);
@@ -1312,9 +1439,13 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
 
       // intendedParent == nullptr is a special case where the
       // intended parent is the document.
+      nsIContent* insertionParent =
+          intendedParent
+              ? ResolvePatchingLocation(intendedParent, mBuilder).mParent
+              : nullptr;
       nsNodeInfoManager* nodeInfoManager =
-          intendedParent ? intendedParent->NodeInfoManager()
-                         : mBuilder->GetNodeInfoManager();
+          insertionParent ? insertionParent->NodeInfoManager()
+                          : mBuilder->GetNodeInfoManager();
 
       *target =
           CreateMathMLElement(name, attributes, nodeInfoManager, mBuilder);
@@ -1370,6 +1501,11 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
       nsDependentSubstring data(aOperation.mBuffer + aOperation.mTargetLength,
                                 aOperation.mDataLength);
       return AppendProcessingInstructionToDocument(target, data, mBuilder);
+    }
+
+    nsresult operator()(const opFinishTemplatePatching& aOperation) {
+      FinishTemplatePatching(*aOperation.mFragment, mBuilder);
+      return NS_OK;
     }
 
     nsresult operator()(const opAppendDoctypeToDocument& aOperation) {
@@ -1479,11 +1615,6 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
 
     nsresult operator()(const opDoneAddingChildren& aOperation) {
       DoneAddingChildren(*(aOperation.mElement));
-      return NS_OK;
-    }
-
-    nsresult operator()(const opDoneCreatingElement& aOperation) {
-      DoneCreatingElement(*(aOperation.mElement));
       return NS_OK;
     }
 
@@ -1656,23 +1787,20 @@ nsresult nsHtml5TreeOperation::Perform(nsHtml5TreeOpExecutor* aBuilder,
         }
       }
 
-      nsresult rv;
-      nsAutoString message;
-      if (otherAtom) {
-        rv = nsContentUtils::FormatLocalizedString(
-            message, PropertiesFile::HTMLPARSER_PROPERTIES, msgId,
-            nsDependentAtomString(atom), nsDependentAtomString(otherAtom));
-        NS_ENSURE_SUCCESS(rv, NS_OK);
-      } else if (atom) {
-        rv = nsContentUtils::FormatLocalizedString(
-            message, PropertiesFile::HTMLPARSER_PROPERTIES, msgId,
-            nsDependentAtomString(atom));
-        NS_ENSURE_SUCCESS(rv, NS_OK);
-      } else {
-        rv = nsContentUtils::GetLocalizedString(
-            PropertiesFile::HTMLPARSER_PROPERTIES, msgId, message);
-        NS_ENSURE_SUCCESS(rv, NS_OK);
+      AutoTArray<intl::FluentArg, 2> args;
+      if (atom) {
+        args.AppendElement(
+            intl::FluentArg("name"_ns, nsDependentAtomString(atom)));
       }
+      if (otherAtom) {
+        args.AppendElement(
+            intl::FluentArg("otherName"_ns, nsDependentAtomString(otherAtom)));
+      }
+      nsAutoString message;
+      nsresult rv = nsContentUtils::FormatFluentString(
+          FluentResourceFile::DOM_HTML_PARSER, nsDependentCString(msgId), args,
+          message);
+      NS_ENSURE_SUCCESS(rv, NS_OK);
 
       nsAutoString title;
       const bool hasAttr = element->GetAttr(nsGkAtoms::title, title);

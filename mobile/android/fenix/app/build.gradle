@@ -263,10 +263,6 @@ android {
         }
     }
 
-    lint {
-        lintConfig = file("../../shared-lint.xml")
-    }
-
     // Exclude native libraries for unsupported architectures from third-party dependencies
     packaging {
         jniLibs {
@@ -482,9 +478,11 @@ dependencies {
     implementation project(':components:compose-browser-toolbar')
     implementation project(':components:compose-draggable')
     implementation project(':components:compose-menu')
+    implementation project(':components:compose-settings')
     implementation project(':components:concept-awesomebar')
     implementation project(':components:concept-base')
     implementation project(':components:concept-engine')
+    implementation project(':components:concept-firefox-accounts')
     implementation project(':components:concept-push')
     implementation project(':components:concept-storage')
     implementation project(':components:concept-sync')
@@ -496,7 +494,6 @@ dependencies {
     implementation project(':components:browser-session-storage')
     implementation project(':components:browser-state')
     implementation project(':components:browser-storage-sync')
-    implementation project(':components:browser-tabstray')
     implementation project(':components:browser-thumbnails')
     implementation project(':components:browser-toolbar')
     implementation project(':components:feature-accounts')
@@ -534,6 +531,7 @@ dependencies {
     implementation project(':components:feature-syncedtabs')
     implementation project(':components:feature-toolbar')
     implementation project(':components:feature-tab-collections')
+    implementation project(':components:feature-tab-settings')
     implementation project(':components:feature-tabdata-coordinator')
     implementation project(':components:feature-tabgroups-storage')
     implementation project(':components:feature-tabs')
@@ -627,7 +625,9 @@ dependencies {
     implementation libs.androidx.navigation.ui
     implementation libs.androidx.navigation3.runtime
     implementation libs.androidx.navigation3.ui
+    implementation libs.androidx.navigationevent
     implementation libs.androidx.paging
+    implementation libs.androidx.paging.compose
     implementation libs.androidx.preference
     implementation libs.androidx.profileinstaller
     implementation libs.androidx.recyclerview
@@ -669,12 +669,14 @@ dependencies {
     testImplementation project(':components:support-test-fakes')
     testImplementation project(':components:support-test-libstate')
     testImplementation testFixtures(project(':components:support-utils'))
+    testImplementation testFixtures(project(':components:feature-tab-settings'))
     testImplementation testFixtures(project(':components:feature-tabgroups-storage'))
     testImplementation testFixtures(project(':components:feature-tabdata-coordinator'))
 
     testImplementation ComponentsDependencies.mozilla_appservices_full_megazord_libsForTests
 
     testImplementation libs.androidx.compose.ui.test
+    testImplementation libs.androidx.navigationevent.compose
     testImplementation libs.androidx.test.core
     testImplementation libs.androidx.test.espresso.intents
     testImplementation libs.androidx.test.junit

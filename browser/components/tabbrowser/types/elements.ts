@@ -11,6 +11,12 @@ type MozTabbrowserTab = import("../content/tab.mjs").MozTabbrowserTab;
 
 type MozTabbrowserTabs = import("../content/tabs.mjs").MozTabbrowserTabs;
 
+// A tab strip item that can be dragged.
+type DragAndDropElement =
+  | MozTabbrowserTab
+  | MozTabbrowserTabGroupLabel
+  | MozTabSplitViewWrapper;
+
 type MozTabbrowserTabGroup =
   import("../content/tabgroup.mjs").MozTabbrowserTabGroup;
 
@@ -25,7 +31,19 @@ interface MozTabbrowserTabGroupLabel extends XULElement {
 
   // Assigned by the tab strip.
   elementIndex: number;
+
+  // Never set: a label cannot be multiselected.
+  multiselected: undefined;
 }
+
+type MozTabbrowserTabGroupMenu =
+  import("../content/tabgroup-menu.mjs").MozTabbrowserTabGroupMenu;
+
+type MozTabbrowserTabNoteMenu =
+  import("../content/tabnote-menu.mjs").MozTabbrowserTabNoteMenu;
+
+type MozAddressFooter =
+  import("../content/address-footer.mjs").MozAddressFooter;
 
 type MozTabSplitViewWrapper =
   import("../content/tabsplitview.mjs").MozTabSplitViewWrapper;
@@ -46,11 +64,45 @@ interface MozFindbar extends XULElement {
   onFindCommand(): Promise<void>;
 }
 
+// toolkit/content/widgets/notificationbox.js, which tsc cannot see. Declares
+// only the members tabbrowser uses.
+interface MozNotificationBox {
+  readonly stack: XULElement;
+  // Unset until `stack` first creates the element.
+  readonly _stack?: XULElement;
+  readonly PRIORITY_INFO_MEDIUM: number;
+  getNotificationWithValue(value: string): MozNotificationMessage | null;
+  appendNotification(
+    type: string,
+    notification: {
+      label: MozNotificationLabel;
+      image?: string;
+      priority: number;
+    },
+    buttons?: object[]
+  ): Promise<MozNotificationMessage>;
+}
+
+type MozNotificationLabel = string | { "l10n-id": string };
+
+// toolkit/content/widgets/notificationbox.js. Declares only the members
+// tabbrowser uses.
+interface MozNotificationMessage extends HTMLElement {
+  label: MozNotificationLabel;
+}
+
+// toolkit/content/widgets/named-deck.js, which tsc cannot see. Declares only
+// the members tabbrowser uses.
+interface MozNamedDeck extends HTMLElement {
+  selectedViewName: string;
+}
+
 // toolkit/content/widgets/toolbarbutton.js, which tsc cannot see. Declares
 // only the members tabbrowser uses.
 interface MozToolbarbutton extends XULElement {
   readonly menupopup: XULPopupElement | null;
   readonly icon: Element | null;
+  readonly iconImage: Element | null;
   disabled: boolean;
 }
 
@@ -90,9 +142,31 @@ interface MozArrowScrollbox extends XULElement {
   readonly overflowing: boolean;
   smoothScroll: boolean;
   readonly scrollClientRect: DOMRect;
+  readonly scrollbox: XULElement;
+  readonly scrollIncrement: number;
+  readonly scrollPosition: number;
+  readonly startEndProps: ["top", "bottom"] | ["left", "right"];
+  readonly _scrollButtonUp: Element;
   readonly _scrollButtonDown: Element;
   _getScrollableElements(): Element[];
   _canScrollToElement(element: Element): boolean;
   ensureElementIsVisible(element: Element, aInstant?: boolean): void;
+  cancelEnsureElementIsVisible(): void;
   scrollByPixels(aPixels: number, aInstant?: boolean): void;
+}
+
+// browser/components/sidebar/sidebar-pins-promo.mjs, whose Lit element tsc
+// cannot see from this project. Declares only the members tabbrowser uses.
+interface SidebarPinsPromo extends HTMLElement {
+  readonly shouldRender: boolean;
+}
+
+// toolkit/content/widgets/tabbox.js, which tsc cannot see. Declares only the
+// members tabbrowser uses.
+interface MozTabpanels extends MozXULElement {
+  // The ids of the panels shown side by side.
+  splitViewPanels: string[];
+  updateSelectedIndex(index: number): void;
+  removeTabsFromSplitview(tabs: MozTabbrowserTab[]): void;
+  suspendSplitViewPanels(tabs: MozTabbrowserTab[]): void;
 }

@@ -111,11 +111,6 @@ function widgetStudioAvailable() {
     );
   }
   return (
-    /**
-     * @backward-compat { version 162 }
-     * The Custom Widgets sidebar view is only registered from Firefox 162.
-     */
-    Services.vc.compare(AppConstants.MOZ_APP_VERSION, "162.0a1") >= 0 &&
     Services.prefs.getBoolPref("browser.widgets.generated.enabled", false) &&
     Services.prefs.getBoolPref("sidebar.revamp", false) &&
     state !== "blocked" &&
@@ -148,10 +143,6 @@ const PREF_DEFAULTS = [
 ChromeUtils.defineLazyGetter(lazy, "logConsole", function () {
   return console.createInstance({
     logModule: "PrefsFeed",
-    // @backward-compat { version 162 }
-    // Older versions ignore logModule and name the module after the prefix.
-    // Remove prefix: once 162 reaches Release.
-    prefix: "PrefsFeed",
     maxLogLevel: Services.prefs.getBoolPref(
       "browser.newtabpage.activity-stream.activationWindow.log",
       false
@@ -429,16 +420,7 @@ export class PrefsFeed {
     }
 
     const trainhopDefaults = new Map([
-      // Bug 2021055: lets an experiment that turns on the weather forecast
-      // also pick its initial display mode (e.g. "simple" vs "detailed").
-      // Ignored unless the same config enables the forecast.
-      [
-        "weather.display",
-        valueObj.widgets?.weatherForecastEnabled
-          ? ofType(valueObj.weather?.display, "string") || undefined
-          : undefined,
-      ],
-      // Overrides the migration default computed by getWeatherWidgetSize().
+      // Does not reach users whose size was saved by _migrateWeatherSize().
       [
         "widgets.weather.size",
         ofType(valueObj.widgets?.weatherSize, "string") || undefined,
@@ -804,22 +786,6 @@ export class PrefsFeed {
       // app.update.channel is "default" on local builds, so it can't tell
       // Nightly apart.
       isNightlyBuild: AppConstants.NIGHTLY_BUILD,
-      /**
-       * @backward-compat { version 161 }
-       * MozAdsReportReason only has SCAM, MISLEADING and OFFENSIVE from 161, so
-       * ReportContent keeps showing the legacy ad report reasons before that.
-       */
-      adsNewReportReasonsSupported:
-        Services.vc.compare(AppConstants.MOZ_APP_VERSION, "161.0a1") >= 0,
-      /**
-       * @backward-compat { version 162 }
-       * play-fill.svg and pause-fill.svg moved from chrome://global/skin/media/
-       * to resource://content-accessible/media/ in Firefox 162 (bug 2093279).
-       */
-      mediaIconsPath:
-        Services.vc.compare(AppConstants.MOZ_APP_VERSION, "162.0a1") >= 0
-          ? "resource://content-accessible/media"
-          : "chrome://global/skin/media",
     });
 
     // Save the geo pref if we have it

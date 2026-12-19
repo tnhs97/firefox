@@ -49,7 +49,7 @@ const { NimbusTestUtils } = ChromeUtils.importESModule(
   "resource://testing-common/NimbusTestUtils.sys.mjs"
 );
 
-const { Server } = ChromeUtils.importESModule(
+const { PrefServerList, Server } = ChromeUtils.importESModule(
   "moz-src:///toolkit/components/ipprotection/IPProtectionServerlist.sys.mjs"
 );
 
@@ -550,6 +550,14 @@ async function putServerInRemoteSettings(
     code: "US",
     cities: [TEST_US_CITY],
   };
+  // MOZ_ENTERPRISE builds read the serverlist from a pref, not RemoteSettings.
+  if (AppConstants.MOZ_ENTERPRISE) {
+    Services.prefs.setStringPref(
+      PrefServerList.PREF_NAME,
+      JSON.stringify([US])
+    );
+    return;
+  }
   const client = RemoteSettings("vpn-serverlist");
   if (client && client.db) {
     await client.db.clear();
@@ -623,6 +631,12 @@ function checkBandwidth(bandwidthEl, bandwidthUsage) {
     descriptionTextArray.filter(word => word === "MB").length,
     bandwidthUsage.mbCount,
     `MB used ${bandwidthUsage.mbCount} times`
+  );
+}
+
+function getBandwidthElement(content) {
+  return content.shadowRoot.querySelector(
+    "bandwidth-usage, .unlimited-bandwidth"
   );
 }
 

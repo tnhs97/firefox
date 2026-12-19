@@ -20,6 +20,8 @@ import "chrome://global/content/elements/moz-button.mjs";
 import "chrome://global/content/elements/moz-button-group.mjs";
 // eslint-disable-next-line import-x/no-unassigned-import
 import "chrome://browser/content/aiwindow/components/smartwindow-chip.mjs";
+// eslint-disable-next-line import-x/no-unassigned-import
+import "chrome://browser/content/aiwindow/components/smartwindow-digest-toast.mjs";
 
 // Storybook's ChromeUtils stand-in can't load system modules, so the
 // defaults are a copy of the values for it.
@@ -38,6 +40,8 @@ const { XPCOMUtils } = ChromeUtils.importESModule(
   "resource://gre/modules/XPCOMUtils.sys.mjs"
 );
 const lazy = XPCOMUtils.declareLazy({
+  DigestActivity:
+    "moz-src:///browser/components/aiwindow/ui/modules/DigestActivity.sys.mjs",
   DigestManager:
     "moz-src:///browser/components/aiwindow/models/memories/digests/DigestManager.sys.mjs",
   PlacesUtils: "resource://gre/modules/PlacesUtils.sys.mjs",
@@ -93,6 +97,11 @@ const WEEKDAY_OPTIONS = Array.from({ length: 7 }, (_, weekday) => ({
  *  - digest-form:save-error, detail: { error, mode }
  *  - digest-form:cancel
  *
+ * It also notifies the user of the outcome:
+ *  - Creating a digest shows a success toast.
+ *  - Saving changes shows a confirmation hint below the toolbar.
+ *  - A failed save shows an error toast.
+ *
  * @property {"default"|"edit"} mode - "default" enables a suggested digest,
  *   "edit" saves changes to an enabled one.
  * @property {?object} digest - The stored digest, from DigestManager. See
@@ -131,8 +140,7 @@ export class SmartWindowDigestForm extends MozLitElement {
     this.frequency = schedule.type ?? DIGEST_SCHEDULE_TYPE.DAILY;
     this.weekday = schedule.weekday ?? new Date().getDay();
     this.hour = schedule.hour ?? DEFAULT_HOUR;
-    // Not saved yet: DigestStore gets a length field in bug 2085182.
-    this.length = DIGEST_LENGTH.STANDARD;
+    this.length = digest.length ?? DIGEST_LENGTH.STANDARD;
     this.fieldErrors = { description: null, sources: null };
     this.saving = false;
   }
@@ -355,12 +363,19 @@ export class SmartWindowDigestForm extends MozLitElement {
       description: this.description.trim(),
       domains: this.domains,
       schedule: this.#buildSchedule(),
+      length: this.length,
     };
     this.saving = true;
     try {
       const digest = await this.#save(fields);
       if (!digest) {
         throw new Error("Digest not found");
+      }
+      if (this.#isEdit) {
+        this.#showUpdatedHint();
+      } else {
+        lazy.DigestActivity.markEnabled(digest.id);
+        this.#showToast({ type: "success", digest });
       }
       this.#dispatch("digest-form:save-success", {
         digest,
@@ -369,10 +384,26 @@ export class SmartWindowDigestForm extends MozLitElement {
       });
     } catch (error) {
       console.error("Failed to save digest:", error);
+      this.#showToast({ type: "error", mode: this.mode });
       this.#dispatch("digest-form:save-error", { error, mode: this.mode });
     } finally {
       this.saving = false;
     }
+  }
+
+  #showToast(props) {
+    const toast = this.ownerDocument.createElement("smartwindow-digest-toast");
+    Object.assign(toast, props);
+    this.ownerDocument.body.append(toast);
+  }
+
+  #showUpdatedHint() {
+    const chromeWindow = window.browsingContext?.topChromeWindow;
+    chromeWindow?.ConfirmationHint.show(
+      chromeWindow.document.getElementById("navigator-toolbox"),
+      "confirmation-hint-digest-updated",
+      { position: "bottomcenter topcenter" }
+    );
   }
 
   #onCancel() {

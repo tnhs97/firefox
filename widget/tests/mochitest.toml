@@ -3,7 +3,6 @@ support-files = ["clipboard_helper.js"]
 tags = "os_integration"
 prefs = [
   "dom.clipboard.customFormatSupport.enabled=true",
-  "clipboard.readCustomFormatsFromClipboard.enabled=true",
   "clipboard.readCrossOriginCustomFormats.enabled=true",
 ]
 
@@ -96,6 +95,13 @@ skip-if = [
   "opt && xorigin && verify-standalone",
   "os == 'android'", #  Fx on android does not currently support DND
 ]
+
+["test_force_click_on_mac.html"]
+run-if = [
+  "os == 'mac'",
+]
+skip-if = ["headless"] # HeadlessWidget can't synthesize pressure events
+support-files = ["!/gfx/layers/apz/test/mochitest/apz_test_utils.js"]
 
 ["test_ime_state_contenteditable_false.html"]
 

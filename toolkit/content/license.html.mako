@@ -41,7 +41,7 @@ ${app_license_block}\
        <a href="https://www.opensource.org/docs/definition.php">open source</a>.
        A URL identifying the specific source code used to create this copy can be found
        on the <a href="about:buildconfig">build configuration page</a>, and you can read
-       <a href="https://firefox-source-docs.mozilla.org/contributing/contribution_quickref.html">instructions
+       <a href="https://source.firefox.dev/docs/contributing/contribution_quickref.html">instructions
        on how to download and build the code for yourself</a>.
     </p>
 
@@ -67,6 +67,9 @@ ${app_license_block}\
     <ul>
 % if acknowledgements:
       <li><a href="#acknowledgements">Acknowledgements</a>
+% endif
+% if credit_groups:
+      <li><a href="#open-source-software">Open Source Software</a>
 % endif
       <li><a href="#trademarks">Trademarks</a>
 % if config.get("OS_ARCH") == "WINNT":
@@ -150,6 +153,53 @@ ${license['text']}\
       <li>${acknowledgement}</li>
 % endfor
     </ul>
+% endif
+
+% if credit_groups:
+    <hr>
+
+    <h2><a id="open-source-software"></a>Open Source Software</h2>
+
+    <p>This product is built on the work of many open source projects.
+    It includes the following software, and we are grateful to everyone
+    who writes and maintains it.</p>
+
+    <ul>
+% for group in credit_groups:
+      <li><a href="#${group['id']}">${group['title']}</a> (${len(group['components'])})</li>
+% endfor
+    </ul>
+
+% for group in credit_groups:
+    <h3><a id="${group['id']}"></a>${group['title']}</h3>
+
+    <table class="credits">
+      <thead>
+        <tr>
+          <th>Name</th>
+          <th>Version</th>
+          <th>License</th>
+        </tr>
+      </thead>
+      <tbody>
+% for c in group['components']:
+        <tr>
+% if c['url']:
+          <td><a href="${c['url']}">${c['name']}</a></td>
+% else:
+          <td>${c['name']}</td>
+% endif
+          <td>${c['version']}</td>
+          <td>\
+% if c['license']:
+<code>${c['license']}</code>\
+% endif
+</td>
+        </tr>
+% endfor
+      </tbody>
+    </table>
+% endfor
 % endif
 
     <hr>

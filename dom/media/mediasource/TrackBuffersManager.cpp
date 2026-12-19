@@ -10,6 +10,7 @@
 #include "MediaInfo.h"
 #include "MediaSourceDemuxer.h"
 #include "MediaSourceUtils.h"
+#include "MoofParser.h"
 #include "SourceBuffer.h"
 #include "SourceBufferResource.h"
 #include "SourceBufferTask.h"
@@ -502,6 +503,7 @@ void TrackBuffersManager::CompleteResetParserState() {
     // if we have been aborted, we may have pending frames that we are going
     // to discard now.
     track->mQueuedSamples.Clear();
+    track->mPrerollSample = nullptr;
   }
 
   // 7. Remove all bytes from the input buffer.
@@ -1827,12 +1829,6 @@ void TrackBuffersManager::OnAudioDemuxCompleted(
     const RefPtr<MediaTrackDemuxer::SamplesHolder>& aSamples) {
   mTaskQueueCapability->AssertOnCurrentThread();
   MSE_DEBUG("{} audio samples demuxed", aSamples->GetSamples().Length());
-  // When using MSE, it's possible for each fragments to have their own
-  // duration, with a duration that is incorrectly rounded. Ignore the trimming
-  // information set by the demuxer to ensure a continous playback.
-  for (const auto& sample : aSamples->GetSamples()) {
-    sample->mOriginalPresentationWindow = Nothing();
-  }
   mAudioTracks.mDemuxRequest.Complete();
   mAudioTracks.mQueuedSamples.AppendElements(aSamples->GetSamples());
   CompleteCodedFrameProcessing();
@@ -1965,15 +1961,24 @@ void TrackBuffersManager::CheckSequenceDiscontinuity(
   }
 }
 
+// Returns the interval of a demuxed coded frame, including what the container
+// excludes from the presentation at its start, which ProcessFrames trims.
+static TimeInterval CodedFrameInterval(const MediaRawData* aSample) {
+  TimeInterval interval(aSample->mTime, aSample->GetEndTime());
+  if (const auto& window = aSample->mOriginalPresentationWindow) {
+    interval.mStart = std::min(interval.mStart, window->mStart);
+    interval.mEnd = std::min(interval.mEnd, window->mEnd);
+  }
+  return interval;
+}
+
 TimeInterval TrackBuffersManager::PresentationInterval(
     const TrackBuffer& aSamples) const {
-  TimeInterval presentationInterval =
-      TimeInterval(aSamples[0]->mTime, aSamples[0]->GetEndTime());
+  TimeInterval presentationInterval = CodedFrameInterval(aSamples[0]);
 
   for (uint32_t i = 1; i < aSamples.Length(); i++) {
-    const auto& sample = aSamples[i];
-    presentationInterval = presentationInterval.Span(
-        TimeInterval(sample->mTime, sample->GetEndTime()));
+    presentationInterval =
+        presentationInterval.Span(CodedFrameInterval(aSamples[i]));
   }
   return presentationInterval;
 }
@@ -1992,7 +1997,7 @@ void TrackBuffersManager::ProcessFrames(TrackBuffer& aSamples,
   // representation of the coded frame's presentation timestamp in seconds.
   TimeUnit presentationTimestamp = mSourceBufferAttributes->mGenerateTimestamps
                                        ? TimeUnit::Zero()
-                                       : aSamples[0]->mTime;
+                                       : CodedFrameInterval(aSamples[0]).mStart;
 
   // 3. If mode equals "sequence" and group start timestamp is set, then run the
   // following steps:
@@ -2050,13 +2055,30 @@ void TrackBuffersManager::ProcessFrames(TrackBuffer& aSamples,
   // This sample will be set with a duration of only 1us which will cause it to
   // be dropped once returned by the decoder.
   // This sample is required to "prime" the decoder so that the following frame
-  // can be fully decoded.
-  RefPtr<MediaRawData> previouslyDroppedSample;
+  // can be fully decoded. Only an audio track keeps it across calls.
+  RefPtr<MediaRawData> videoPrerollSample;
+  RefPtr<MediaRawData>& previouslyDroppedSample =
+      &aTrackData == &mAudioTracks ? aTrackData.mPrerollSample
+                                   : videoPrerollSample;
   for (auto& sample : aSamples) {
     const TimeUnit sampleEndTime = sample->GetEndTime();
     if (sampleEndTime > aTrackData.mLastParsedEndTime) {
       aTrackData.mLastParsedEndTime = sampleEndTime;
     }
+
+    // The demuxer gives a frame that the container excludes from the
+    // presentation, such as the encoder priming that an MP4 edit list skips,
+    // the interval to present in mTime and mDuration, and its original
+    // interval in mOriginalPresentationWindow. Process the frame with its
+    // original interval, and trim what precedes the interval to present as if
+    // it preceded appendWindowStart. Trimming at the end of the frame is
+    // ignored, as each fragment can carry a duration that cuts its last frame
+    // short.
+    const TimeInterval codedFrameInterval = CodedFrameInterval(sample);
+    const TimeUnit leadingTrim = sample->mTime - codedFrameInterval.mStart;
+    sample->mOriginalPresentationWindow.reset();
+    sample->mTime = codedFrameInterval.mStart;
+    sample->mDuration = codedFrameInterval.Length();
 
     // We perform step 10 right away as we can't do anything should a keyframe
     // be needed until we have one.
@@ -2226,14 +2248,20 @@ void TrackBuffersManager::ProcessFrames(TrackBuffer& aSamples,
     // 9. If frame end timestamp is greater than appendWindowEnd, then set the
     // need random access point flag to true, drop the coded frame, and jump to
     // the top of the loop to start processing the next coded frame.
-    if (!mAppendWindow.ContainsStrict(frameStartAndEnd)) {
+    if (leadingTrim.IsPositive() ||
+        !mAppendWindow.ContainsStrict(frameStartAndEnd)) {
       // Calculate the intersection using the same denominator as will be used
       // for the sample time and duration so that a truncated sample is
       // collected only if its truncated duration would be non-zero.
       TimeInterval appendWindow(
           TimeUnit::FromSecondsWithBaseOf(mAppendWindow.mStart, sampleTime),
           TimeUnit::FromSecondsWithBaseOf(mAppendWindow.mEnd, sampleTime));
-      if (appendWindow.IntersectsStrict(sampleInterval)) {
+      if (leadingTrim.IsPositive()) {
+        appendWindow.mStart =
+            std::max(appendWindow.mStart, sampleInterval.mStart + leadingTrim);
+      }
+      if (appendWindow.mStart < appendWindow.mEnd &&
+          appendWindow.IntersectsStrict(sampleInterval)) {
         // 8. Note: Some implementations MAY choose to collect some of these
         //    coded frames with presentation timestamp less than
         //    appendWindowStart and use them to generate a splice at the first
@@ -2268,6 +2296,7 @@ void TrackBuffersManager::ProcessFrames(TrackBuffer& aSamples,
       } else {
         sample->mOriginalPresentationWindow = Some(sampleInterval);
         sample->mTimecode = decodeTimestamp;
+        sample->mTrackInfo = trackBuffer.mLastInfo;
         previouslyDroppedSample = sample;
         MSE_DEBUGV(
             "frame [{}{},{}{}] outside appendWindow [{}.6{},{}.6{}] "
@@ -2308,6 +2337,15 @@ void TrackBuffersManager::ProcessFrames(TrackBuffer& aSamples,
         }
         continue;
       }
+    }
+    if (previouslyDroppedSample &&
+        (previouslyDroppedSample->mTrackInfo->GetID() !=
+             trackBuffer.mLastInfo->GetID() ||
+         previouslyDroppedSample->mOriginalPresentationWindow->mEnd !=
+             sample->mOriginalPresentationWindow.valueOr(sampleInterval)
+                 .mStart)) {
+      MSE_DEBUGV("Discarding a preroll frame not adjacent to the next frame");
+      previouslyDroppedSample = nullptr;
     }
     if (previouslyDroppedSample) {
       MSE_DEBUGV("Adding silent frame");
@@ -2528,30 +2566,67 @@ void TrackBuffersManager::InsertFrames(TrackBuffer& aSamples,
     trackBuffer.mSanitizedBufferedRanges += range;
   }
 
+  // Record the offsets also before a change to MP4 or while the pref is off,
+  // because these frames stay buffered and a later search walks over them.
+  RecordCompositionOffsets(trackBuffer, insertionStart, aSamples.Length());
   EndFramesAtNextPresentation(trackBuffer, insertionStart, aSamples.Length());
+}
+
+void TrackBuffersManager::RecordCompositionOffsets(TrackData& aTrackData,
+                                                   uint32_t aStart,
+                                                   uint32_t aCount) {
+  if (&aTrackData != &mVideoTracks) {
+    return;
+  }
+  TrackBuffer& data = aTrackData.GetTrackBuffer();
+  // The two times can use different bases. Round each offset away from zero
+  // in the base of the decode time, so that the bounds stay wide enough.
+  for (uint32_t i = aStart; i < aStart + aCount; i++) {
+    const TimeUnit& start = data[i]->mTime;
+    const TimeUnit& decodeTime = data[i]->mTimecode;
+    const TimeUnit smallest =
+        start.ToBase<TimeUnit::FloorPolicy>(decodeTime) - decodeTime;
+    const TimeUnit largest =
+        start.ToBase<TimeUnit::CeilingPolicy>(decodeTime) - decodeTime;
+    if (!smallest.IsValid() || smallest.IsInfinite() || !largest.IsValid() ||
+        largest.IsInfinite()) {
+      continue;
+    }
+    aTrackData.mMinCompositionOffset = Some(
+        std::min(aTrackData.mMinCompositionOffset.valueOr(smallest), smallest));
+    aTrackData.mMaxCompositionOffset = Some(
+        std::max(aTrackData.mMaxCompositionOffset.valueOr(largest), largest));
+  }
 }
 
 void TrackBuffersManager::EndFramesAtNextPresentation(TrackData& aTrackData,
                                                       uint32_t aStart,
                                                       uint32_t aCount) {
+  if (&aTrackData != &mVideoTracks || !aCount) {
+    return;
+  }
+  TrackBuffer& data = aTrackData.GetTrackBuffer();
+  const uint32_t newEnd = aStart + aCount;
   // Only ISO BMFF stores no display duration; WebM can store one per block.
   const bool isMp4 = mType.Type() == MEDIAMIMETYPE(VIDEO_MP4) ||
                      mType.Type() == MEDIAMIMETYPE(AUDIO_MP4);
   if (!StaticPrefs::media_mp4_frame_ends_across_fragments_enabled() || !isMp4 ||
-      &aTrackData != &mVideoTracks || !aCount) {
+      !aTrackData.mMaxCompositionOffset) {
     return;
   }
-  // Find the frames next to the aCount new frames at index aStart in decode
-  // order: up to 16 on each side, the largest H.264 and HEVC decoded picture
-  // buffer.
-  constexpr uint32_t kMaxReorderedFrames = 16;
+  TimeUnit firstShownFrameStartTime = data[aStart]->mTime;
+  TimeUnit lastShownFrameStartTime = data[aStart]->mTime;
+  for (uint32_t i = aStart; i < newEnd; i++) {
+    firstShownFrameStartTime =
+        std::min(firstShownFrameStartTime, data[i]->mTime);
+    lastShownFrameStartTime = std::max(lastShownFrameStartTime, data[i]->mTime);
+  }
   // Coded frame processing step 6 runs when "decode timestamp is less than
   // last decode timestamp" or "the difference between decode timestamp and
   // last decode timestamp is greater than 2 times last frame duration":
   // https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing
   // As in ProcessFrames, the longest frame duration is used.
   const TimeUnit maxDecodeStep = aTrackData.mLongestFrameDuration * 2;
-  TrackBuffer& data = aTrackData.GetTrackBuffer();
   // Returns true if the frame at aIndex and the frame after it in decode order
   // have no discontinuity between them.
   auto isContinuous = [&](uint32_t aIndex) {
@@ -2563,94 +2638,126 @@ void TrackBuffersManager::EndFramesAtNextPresentation(TrackData& aTrackData,
     const TimeUnit step = later - earlier;
     return step.IsValid() && step <= maxDecodeStep;
   };
-  uint32_t begin = aStart;
-  while (begin > 0 && aStart - begin < kMaxReorderedFrames &&
-         isContinuous(begin - 1)) {
-    begin--;
-  }
-  const uint32_t newEnd = aStart + aCount;
-  uint32_t end = newEnd;
-  while (end < data.Length() && end - newEnd < kMaxReorderedFrames &&
-         isContinuous(end - 1)) {
-    end++;
-  }
-
-  // Put the frames in presentation order.
-  struct Frame {
-    MediaRawData* mSample;
-    // True for the aCount frames that this append inserted, false for the
-    // frames that were already buffered.
-    bool mIsInThisAppend;
+  // A frame starts at its decode time plus its offset. Thus, it starts at or
+  // after its decode time plus the smallest offset, and at or before its
+  // decode time plus the largest offset. Each offset is rounded away from the
+  // frame in the base of the decode time, so that the sum is exact.
+  const TimeUnit& minOffset = *aTrackData.mMinCompositionOffset;
+  const TimeUnit& maxOffset = *aTrackData.mMaxCompositionOffset;
+  auto startsBefore = [&](const MediaRawData* aFrame, const TimeUnit& aTime) {
+    const TimeUnit& decodeTime = aFrame->mTimecode;
+    const TimeUnit latestStart =
+        decodeTime + maxOffset.ToBase<TimeUnit::CeilingPolicy>(decodeTime);
+    return latestStart.IsValid() && latestStart < aTime;
   };
-  AutoTArray<Frame, 64> frames;
-  for (uint32_t i = begin; i < end; i++) {
-    frames.AppendElement(Frame{data[i].get(), i >= aStart && i < newEnd});
+  auto startsAfter = [&](const MediaRawData* aFrame, const TimeUnit& aTime) {
+    const TimeUnit& decodeTime = aFrame->mTimecode;
+    const TimeUnit earliestStart =
+        decodeTime + minOffset.ToBase<TimeUnit::FloorPolicy>(decodeTime);
+    return earliestStart.IsValid() && earliestStart > aTime;
+  };
+  // Find the old frame shown just before the new frames: the frame with the
+  // latest start before them. Go back in decode order. In a continuous run,
+  // the decode times go down. Thus, stop at a frame that must start before
+  // previousShownFrameStartTime: no frame further back can start later.
+  // Also keep the earliest start after the new frames, for the next search.
+  // A malformed stream with one huge offset makes the time stop useless, so
+  // also stop after this many frames.
+  constexpr uint32_t kMaxFramesToSearch = 64;
+  uint32_t begin = aStart;
+  TimeUnit previousShownFrameStartTime = TimeUnit::FromNegativeInfinity();
+  TimeUnit nextShownFrameStartTime = TimeUnit::FromInfinity();
+  while (begin > 0 && aStart - begin < kMaxFramesToSearch &&
+         isContinuous(begin - 1)) {
+    const MediaRawData* frame = data[begin - 1];
+    if (startsBefore(frame, previousShownFrameStartTime)) {
+      break;
+    }
+    begin--;
+    if (frame->mTime < firstShownFrameStartTime &&
+        frame->mTime > previousShownFrameStartTime) {
+      previousShownFrameStartTime = frame->mTime;
+    }
+    if (frame->mTime > lastShownFrameStartTime &&
+        frame->mTime < nextShownFrameStartTime) {
+      nextShownFrameStartTime = frame->mTime;
+    }
   }
-  frames.StableSort([](const Frame& aA, const Frame& aB) {
-    const TimeUnit& a = aA.mSample->mTime;
-    const TimeUnit& b = aB.mSample->mTime;
-    return a < b ? -1 : (a > b ? 1 : 0);
-  });
+  // Find where the new frames end: the start of the old frame shown just after
+  // them. Also go forward in decode order, because this frame comes after the
+  // new frames when a page appends earlier data later. Stop at a frame that
+  // must start after nextShownFrameStartTime: no frame further on can start
+  // earlier.
+  uint32_t end = newEnd;
+  while (end < data.Length() && end - newEnd < kMaxFramesToSearch &&
+         isContinuous(end - 1)) {
+    const MediaRawData* frame = data[end];
+    if (startsAfter(frame, nextShownFrameStartTime)) {
+      break;
+    }
+    end++;
+    if (frame->mTime > lastShownFrameStartTime &&
+        frame->mTime < nextShownFrameStartTime) {
+      nextShownFrameStartTime = frame->mTime;
+    }
+  }
 
-  // ISO BMFF gives a frame a composition time but no composition duration
-  // (ISO/IEC 14496-12 8.6.1.3 and 8.6.1.4), so a frame is displayed until the
-  // next frame in presentation order, which can come in another append. Coded
-  // frame processing sets a frame's duration only when it adds the frame
-  // (https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing),
-  // so this step goes beyond it: at a link between a buffered frame and a new
-  // one, end the earlier frame at the start of the later one.
-  TimeIntervals extended;
-  for (size_t i = 1; i < frames.Length(); i++) {
-    if (frames[i - 1].mIsInThisAppend == frames[i].mIsInThisAppend) {
+  // Only the old frames next to the new frames on screen can change. Thus,
+  // leave out the old frames that start before or after these neighbors.
+  AutoTArray<PresentationFrame, 64> framesToEnd;
+  for (uint32_t i = begin; i < end; i++) {
+    const MediaRawData* frame = data[i];
+    const bool isNew = i >= aStart && i < newEnd;
+    if (!isNew && (frame->mTime < previousShownFrameStartTime ||
+                   frame->mTime > nextShownFrameStartTime)) {
       continue;
     }
-    MediaRawData* frame = frames[i - 1].mSample;
-    const TimeUnit& nextStart = frames[i].mSample->mTime;
-    const TimeUnit oldEnd = frame->GetEndTime();
-    if (nextStart < oldEnd) {
-      // A new frame inside a buffered frame that ends at the start of the next
-      // buffered frame: that end came from the next frame, and the new frames
-      // up to that buffered frame cover the rest, so end the buffered frame at
-      // the new frame. A buffered frame that ends elsewhere keeps its duration.
-      if (frames[i - 1].mIsInThisAppend || nextStart <= frame->mTime) {
-        continue;
-      }
-      size_t next = i + 1;
-      while (next < frames.Length() && frames[next].mIsInThisAppend) {
-        next++;
-      }
-      if (next == frames.Length() || frames[next].mSample->mTime != oldEnd) {
-        continue;
-      }
-      MSE_DEBUGV("End frame [{},{}] at new frame start {}",
-                 frame->mTime.ToMicroseconds(), oldEnd.ToMicroseconds(),
-                 nextStart.ToMicroseconds());
-      frame->mDuration = nextStart - frame->mTime;
-      continue;
-    }
-    // A frame cut at the append window end keeps its end.
-    if (frame->mOriginalPresentationWindow) {
-      continue;
-    }
-    // The frame and the next frame can use different time bases, so the new
-    // end can be rounded. Use the real end, so that buffered matches the
-    // frames. The decode end moves with the duration, so it must stay valid.
-    const TimeUnit duration = nextStart - frame->mTime;
-    const TimeUnit newFrameEnd =
-        duration.IsValid() ? frame->mTime + duration : TimeUnit::Invalid();
-    const TimeUnit newDecodeEnd =
-        duration.IsValid() ? frame->mTimecode + duration : TimeUnit::Invalid();
-    if (!newFrameEnd.IsValid() || newFrameEnd.IsInfinite() ||
-        !newDecodeEnd.IsValid() || newDecodeEnd.IsInfinite() ||
-        newFrameEnd <= oldEnd) {
-      continue;
-    }
-    MSE_DEBUGV("Extend frame [{},{}] to next presentation start {}",
-               frame->mTime.ToMicroseconds(), oldEnd.ToMicroseconds(),
-               nextStart.ToMicroseconds());
-    frame->mDuration = duration;
-    extended += TimeInterval(oldEnd, newFrameEnd);
+    framesToEnd.AppendElement(
+        PresentationFrame{frame->mTime, frame->GetEndTime(), isNew, i});
   }
+
+  // Coded frame processing sets a frame's duration only when it adds the frame
+  // (https://w3c.github.io/media-source/#sourcebuffer-coded-frame-processing),
+  // so this step goes beyond it.
+  TimeIntervals extended;
+  EndAtNextPresentationStart(
+      framesToEnd,
+      [&](size_t aIndex, const TimeUnit& aNewEnd) {
+        MediaRawData* frame = data[aIndex];
+        MSE_DEBUGV("End frame [{},{}] at new frame start {}",
+                   frame->mTime.ToMicroseconds(),
+                   frame->GetEndTime().ToMicroseconds(),
+                   aNewEnd.ToMicroseconds());
+        frame->mDuration = aNewEnd - frame->mTime;
+      },
+      [&](size_t aIndex, const TimeUnit& aNewEnd) {
+        MediaRawData* frame = data[aIndex];
+        // A frame cut at the append window end keeps its end.
+        if (frame->mOriginalPresentationWindow) {
+          return;
+        }
+        // The frame and the next frame can use different time bases, so the
+        // new end can be rounded. Use the real end, so that buffered matches
+        // the frames. The decode end moves with the duration, so it must stay
+        // valid.
+        const TimeUnit oldEnd = frame->GetEndTime();
+        const TimeUnit duration = aNewEnd - frame->mTime;
+        const TimeUnit newFrameEnd =
+            duration.IsValid() ? frame->mTime + duration : TimeUnit::Invalid();
+        const TimeUnit newDecodeEnd = duration.IsValid()
+                                          ? frame->mTimecode + duration
+                                          : TimeUnit::Invalid();
+        if (!newFrameEnd.IsValid() || newFrameEnd.IsInfinite() ||
+            !newDecodeEnd.IsValid() || newDecodeEnd.IsInfinite() ||
+            newFrameEnd <= oldEnd) {
+          return;
+        }
+        MSE_DEBUGV("Extend frame [{},{}] to next presentation start {}",
+                   frame->mTime.ToMicroseconds(), oldEnd.ToMicroseconds(),
+                   aNewEnd.ToMicroseconds());
+        frame->mDuration = duration;
+        extended += TimeInterval(oldEnd, newFrameEnd);
+      });
   // Track buffer ranges follow the frame durations:
   // https://w3c.github.io/media-source/#track-buffer-ranges
   if (extended.IsEmpty()) {
@@ -3522,6 +3629,10 @@ RefPtr<GenericPromise> TrackBuffersManager::RequestDebugInfo(
   return GenericPromise::CreateAndResolve(true, __func__);
 }
 
+static int32_t DebugIndex(const Maybe<uint32_t>& aIndex) {
+  return aIndex ? AssertedCast<int32_t>(*aIndex) : -1;
+}
+
 void TrackBuffersManager::GetDebugInfo(
     dom::TrackBuffersManagerDebugInfo& aInfo) const {
   MOZ_ASSERT(OnTaskQueue(),
@@ -3535,10 +3646,8 @@ void TrackBuffersManager::GetDebugInfo(
         AssertedCast<int32_t>(mAudioTracks.mBuffers[0].Length());
     aInfo.mBufferSize = AssertedCast<int32_t>(mAudioTracks.mSizeBuffer);
     aInfo.mEvictable = AssertedCast<int32_t>(Evictable(TrackInfo::kAudioTrack));
-    aInfo.mNextGetSampleIndex =
-        AssertedCast<int32_t>(mAudioTracks.mNextGetSampleIndex.valueOr(-1));
-    aInfo.mNextInsertionIndex =
-        AssertedCast<int32_t>(mAudioTracks.mNextInsertionIndex.valueOr(-1));
+    aInfo.mNextGetSampleIndex = DebugIndex(mAudioTracks.mNextGetSampleIndex);
+    aInfo.mNextInsertionIndex = DebugIndex(mAudioTracks.mNextInsertionIndex);
     media::TimeIntervals ranges = SafeBuffered(TrackInfo::kAudioTrack);
     dom::Sequence<dom::BufferRange> items;
     for (uint32_t i = 0; i < ranges.Length(); ++i) {
@@ -3557,10 +3666,8 @@ void TrackBuffersManager::GetDebugInfo(
         AssertedCast<int32_t>(mVideoTracks.mBuffers[0].Length());
     aInfo.mBufferSize = AssertedCast<int32_t>(mVideoTracks.mSizeBuffer);
     aInfo.mEvictable = AssertedCast<int32_t>(Evictable(TrackInfo::kVideoTrack));
-    aInfo.mNextGetSampleIndex =
-        AssertedCast<int32_t>(mVideoTracks.mNextGetSampleIndex.valueOr(-1));
-    aInfo.mNextInsertionIndex =
-        AssertedCast<int32_t>(mVideoTracks.mNextInsertionIndex.valueOr(-1));
+    aInfo.mNextGetSampleIndex = DebugIndex(mVideoTracks.mNextGetSampleIndex);
+    aInfo.mNextInsertionIndex = DebugIndex(mVideoTracks.mNextInsertionIndex);
     media::TimeIntervals ranges = SafeBuffered(TrackInfo::kVideoTrack);
     dom::Sequence<dom::BufferRange> items;
     for (uint32_t i = 0; i < ranges.Length(); ++i) {

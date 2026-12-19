@@ -6,8 +6,8 @@
 
 #include <errno.h>
 #include <fcntl.h>
-#include <gbm.h>
 #include <glib.h>
+#include <libdrm/drm_fourcc.h>
 #include <poll.h>
 #include <sys/types.h>
 #include <sys/utsname.h>
@@ -26,7 +26,6 @@
 #include "mozilla/StaticPrefs_media.h"
 #include "mozilla/XREAppData.h"
 #include "mozilla/gfx/Logging.h"
-#include "mozilla/glean/GfxMetrics.h"
 #include "nsAppRunner.h"
 #include "nsCRTGlue.h"
 #include "nsCharSeparatedTokenizer.h"
@@ -41,10 +40,6 @@
 #ifdef MOZ_WAYLAND
 #  include "DMABufFormats.h"
 #  include "nsWaylandDisplay.h"
-#endif
-
-#ifndef GBM_FORMAT_P010
-#  define GBM_FORMAT_P010 __gbm_fourcc_code('P', '0', '1', '0')
 #endif
 
 // How long we wait for data from gfxtest probe processes in milliseconds.
@@ -92,15 +87,15 @@ nsresult GfxInfo::Init() {
 const nsTArray<uint64_t>& GfxInfo::GetDMABufEGLModifiers(
     uint32_t aDrmFourcc) const {
   switch (aDrmFourcc) {
-    case GBM_FORMAT_XRGB8888:
+    case DRM_FORMAT_XRGB8888:
       return mDMABufEGLModifiersXRGB;
-    case GBM_FORMAT_ARGB8888:
+    case DRM_FORMAT_ARGB8888:
       return mDMABufEGLModifiersARGB;
-    case GBM_FORMAT_NV12:
+    case DRM_FORMAT_NV12:
       return mDMABufEGLModifiersNV12;
-    case GBM_FORMAT_P010:
+    case DRM_FORMAT_P010:
       return mDMABufEGLModifiersP010;
-    case GBM_FORMAT_YUV420:
+    case DRM_FORMAT_YUV420:
       return mDMABufEGLModifiersYUV420;
     default: {
       NS_WARNING("GfxInfo::GetDMABufEGLModifiers(): unsupported format!");
@@ -270,7 +265,6 @@ void GfxInfo::GetData() {
   nsCString glRenderer;
   nsCString glVersion;
   nsCString textureFromPixmap;
-  nsCString testType;
 
   // Available if GLX_MESA_query_renderer is supported.
   nsCString mesaVendor;
@@ -292,6 +286,7 @@ void GfxInfo::GetData() {
   nsCString dmabufModifiersNV12;
   nsCString dmabufModifiersP010;
   nsCString dmabufModifiersYUV420;
+  nsCString dmabufExport;
 
   nsCString* stringToFill = nullptr;
   bool logString = false;
@@ -334,8 +329,6 @@ void GfxInfo::GetData() {
       stringToFill = pciDevices.AppendElement();
     } else if (!strcmp(line, "DRM_RENDERDEVICE")) {
       stringToFill = &drmRenderDevice;
-    } else if (!strcmp(line, "TEST_TYPE")) {
-      stringToFill = &testType;
     } else if (!strcmp(line, "DMABUF_MODIFIERS_XRGB")) {
       stringToFill = &dmabufModifiersXRGB;
     } else if (!strcmp(line, "DMABUF_MODIFIERS_ARGB")) {
@@ -346,6 +339,8 @@ void GfxInfo::GetData() {
       stringToFill = &dmabufModifiersP010;
     } else if (!strcmp(line, "DMABUF_MODIFIERS_YUV420")) {
       stringToFill = &dmabufModifiersYUV420;
+    } else if (!strcmp(line, "DMABUF_EXPORT")) {
+      stringToFill = &dmabufExport;
     } else if (!strcmp(line, "WARNING")) {
       logString = true;
     } else if (!strcmp(line, "ERROR")) {
@@ -425,7 +420,7 @@ void GfxInfo::GetData() {
   }
 
   mDrmRenderDevice = std::move(drmRenderDevice);
-  mTestType = std::move(testType);
+  mHasDMABufExport = !dmabufExport.EqualsLiteral("FALSE");
 
   // Mesa always exposes itself in the GL_VERSION string, but not always the
   // GL_VENDOR string.
@@ -632,7 +627,7 @@ void GfxInfo::GetData() {
     }
   }
 
-  if (error || errorLog || mTestType.IsEmpty()) {
+  if (error || errorLog) {
     if (!mAdapterDescription.IsEmpty()) {
       mAdapterDescription.AppendLiteral(" (See failure log)");
     } else {
@@ -1125,9 +1120,8 @@ const nsTArray<RefPtr<GfxDriverInfo>>& GfxInfo::GetGfxDriverInfo() {
         "https://gitlab.freedesktop.org/mesa/mesa/-/issues/3720");
 
     // Bug 1635186 - Poor performance with video playing in a background window
-    // on XWayland. Keep in sync with FEATURE_X11_EGL below to only enable them
-    // together by default. Only Mesa and Nvidia binary drivers are expected
-    // on Wayland right now.
+    // on XWayland. Only Mesa and Nvidia binary drivers are expected on Wayland
+    // right now.
     APPEND_TO_DRIVER_BLOCKLIST_EXT(
         OperatingSystem::Linux, ScreenSizeStatus::All, BatteryStatus::All,
         WindowProtocol::XWayland, DriverVendor::MesaAll, DeviceFamily::All,
@@ -1175,37 +1169,6 @@ const nsTArray<RefPtr<GfxDriverInfo>>& GfxInfo::GetGfxDriverInfo() {
         nsIGfxInfo::FEATURE_BLOCKED_DEVICE, DRIVER_BETWEEN_INCLUSIVE_START,
         V(390, 157, 0, 0), V(391, 0, 0, 0), "FEATURE_FAILURE_WEBGL_OLD_NVIDIA",
         "391.0.0");
-
-    ////////////////////////////////////
-    // FEATURE_X11_EGL
-    APPEND_TO_DRIVER_BLOCKLIST_EXT(
-        OperatingSystem::Linux, ScreenSizeStatus::All, BatteryStatus::All,
-        WindowProtocol::All, DriverVendor::MesaAll, DeviceFamily::All,
-        nsIGfxInfo::FEATURE_X11_EGL, nsIGfxInfo::FEATURE_BLOCKED_DRIVER_VERSION,
-        DRIVER_LESS_THAN, V(17, 0, 0, 0), "FEATURE_X11_EGL_OLD_MESA",
-        "Mesa 17.0.0.0");
-
-    APPEND_TO_DRIVER_BLOCKLIST_EXT(
-        OperatingSystem::Linux, ScreenSizeStatus::All, BatteryStatus::All,
-        WindowProtocol::All, DriverVendor::MesaAll, DeviceFamily::NvidiaAll,
-        nsIGfxInfo::FEATURE_X11_EGL, nsIGfxInfo::FEATURE_BLOCKED_DRIVER_VERSION,
-        DRIVER_LESS_THAN, V(18, 2, 0, 0), "FEATURE_X11_EGL_OLD_MESA_NOUVEAU",
-        "Mesa 18.2.0.0");
-
-    APPEND_TO_DRIVER_BLOCKLIST_EXT(
-        OperatingSystem::Linux, ScreenSizeStatus::All, BatteryStatus::All,
-        WindowProtocol::All, DriverVendor::NonMesaAll, DeviceFamily::NvidiaAll,
-        nsIGfxInfo::FEATURE_X11_EGL, nsIGfxInfo::FEATURE_BLOCKED_DRIVER_VERSION,
-        DRIVER_LESS_THAN, V(470, 82, 0, 0),
-        "FEATURE_ROLLOUT_X11_EGL_NVIDIA_BINARY", "470.82.0");
-
-    // Disable on all AMD devices not using Mesa.
-    APPEND_TO_DRIVER_BLOCKLIST_EXT(
-        OperatingSystem::Linux, ScreenSizeStatus::All, BatteryStatus::All,
-        WindowProtocol::All, DriverVendor::NonMesaAll, DeviceFamily::AtiAll,
-        nsIGfxInfo::FEATURE_X11_EGL, nsIGfxInfo::FEATURE_BLOCKED_DEVICE,
-        DRIVER_COMPARISON_IGNORED, V(0, 0, 0, 0),
-        "FEATURE_FAILURE_X11_EGL_NO_LINUX_ATI", "");
 
     ////////////////////////////////////
     // FEATURE_DMABUF
@@ -1364,47 +1327,23 @@ const nsTArray<RefPtr<GfxDriverInfo>>& GfxInfo::GetGfxDriverInfo() {
         V(0, 0, 0, 0), "FEATURE_VIDEO_DECODING_VULKAN_DISABLED", "");
 
     ////////////////////////////////////
-    // FEATURE_VIDEO_HDR & FEATURE_WEBRENDER_COMPOSITOR
-
-    // Disable when Wayland compositor support is missing or it's disabled by
-    // pref, mirror gfxPlatform::UseHDR() logic.
-    // We do that because:
-    // 1) we need to enable HDR early to use WEBRENDER_COMPOSITOR
-    // 2) advertise HDR/WEBRENDER_COMPOSITOR at about:support
-    bool hdrEnabled = false;
-
-    // However, the native compositor is required when Wayland gpu process is
-    // active.
-    bool nativeCompositorRequired = false;
-#ifdef MOZ_WAYLAND
-    if (GdkIsWaylandDisplay()) {
-      const auto formats = WaylandDisplayGet()->GetDMABufFormats();
-      hdrEnabled = formats && formats->GetDMABufFeedback() &&
-                   formats->GetFormat(GBM_FORMAT_NV12) &&
-                   formats->GetFormat(GBM_FORMAT_P010) &&
-                   formats->GetFormat(GBM_FORMAT_ABGR2101010) &&
-                   ((WaylandDisplayGet()->IsHDREnabled() &&
-                     WaylandDisplayGet()->GetFractionalScaleManager() &&
-                     StaticPrefs::gfx_color_management_hdr()) ||
-                    StaticPrefs::gfx_color_management_hdr_force_enabled());
-      nativeCompositorRequired =
-          StaticPrefs::layers_gpu_process_enabled_AtStartup() ||
-          StaticPrefs::layers_gpu_process_force_enabled_AtStartup();
-    }
-#endif
-    if (!hdrEnabled) {
+    // FEATURE_VIDEO_HDR
+    if (!StaticPrefs::gfx_color_management_hdr()) {
       APPEND_TO_DRIVER_BLOCKLIST(OperatingSystem::Linux, DeviceFamily::All,
                                  nsIGfxInfo::FEATURE_VIDEO_HDR,
                                  nsIGfxInfo::FEATURE_BLOCKED_DEVICE,
                                  DRIVER_COMPARISON_IGNORED, V(0, 0, 0, 0),
                                  "FEATURE_VIDEO_HDR_DISABLED", "");
     }
-    if (!hdrEnabled && !nativeCompositorRequired) {
-      APPEND_TO_DRIVER_BLOCKLIST(
-          OperatingSystem::Linux, DeviceFamily::All,
-          nsIGfxInfo::FEATURE_WEBRENDER_COMPOSITOR,
-          nsIGfxInfo::FEATURE_BLOCKED_DEVICE, DRIVER_COMPARISON_IGNORED,
-          V(0, 0, 0, 0), "FEATURE_FAILURE_WEBRENDER_COMPOSITOR_DISABLED", "");
+
+    ////////////////////////////////////
+    // FEATURE_GPU_PROCESS
+    if (!StaticPrefs::layers_gpu_process_enabled_AtStartup()) {
+      APPEND_TO_DRIVER_BLOCKLIST(OperatingSystem::Linux, DeviceFamily::All,
+                                 nsIGfxInfo::FEATURE_GPU_PROCESS,
+                                 nsIGfxInfo::FEATURE_BLOCKED_DEVICE,
+                                 DRIVER_COMPARISON_IGNORED, V(0, 0, 0, 0),
+                                 "FEATURE_GPU_PROCESS_DISABLED", "");
     }
 
     ////////////////////////////////////
@@ -1430,8 +1369,8 @@ const nsTArray<RefPtr<GfxDriverInfo>>& GfxInfo::GetGfxDriverInfo() {
         OperatingSystem::Linux, ScreenSizeStatus::All, BatteryStatus::All,
         WindowProtocol::All, DriverVendor::MesaAll, DeviceFamily::All,
         nsIGfxInfo::FEATURE_WEBGPU, nsIGfxInfo::FEATURE_BLOCKED_DRIVER_VERSION,
-        DRIVER_LESS_THAN, V(25, 0, 4, 0),
-        "FEATURE_FAILURE_WEBGPU_MESA_BUG_1979007", "Mesa 25.0.4");
+        DRIVER_LESS_THAN, V(26, 0, 1, 0), "FEATURE_FAILURE_WEBGPU_OLD_MESA",
+        "Mesa 26.0.1");
 
     ////////////////////////////////////
 
@@ -1551,6 +1490,17 @@ nsresult GfxInfo::GetFeatureStatusImpl(
     } else {
       *aStatus = nsIGfxInfo::FEATURE_STATUS_OK;
     }
+    return NS_OK;
+  }
+
+  // DMABuf surface export needs EGL_MESA_image_dma_buf_export and the dmabuf
+  // import extensions (see DMABufSurface::UseDmaBufExportExtension()).
+  // Without them, DMABuf surfaces have to be allocated by GBM (as on Mesa,
+  // where export is blocklisted).
+  if (aFeature == nsIGfxInfo::FEATURE_DMABUF_SURFACE_EXPORT &&
+      !mHasDMABufExport) {
+    *aStatus = nsIGfxInfo::FEATURE_BLOCKED_DEVICE;
+    aFailureId = "FEATURE_FAILURE_NO_DMABUF_EXPORT";
     return NS_OK;
   }
 
@@ -1702,14 +1652,6 @@ GfxInfo::GetWindowProtocol(nsAString& aWindowProtocol) {
   } else {
     aWindowProtocol = GfxDriverInfo::GetWindowProtocol(WindowProtocol::X11);
   }
-  glean::gfx::linux_window_protocol.Set(NS_ConvertUTF16toUTF8(aWindowProtocol));
-  return NS_OK;
-}
-
-NS_IMETHODIMP
-GfxInfo::GetTestType(nsAString& aTestType) {
-  GetData();
-  AppendASCIItoUTF16(mTestType, aTestType);
   return NS_OK;
 }
 

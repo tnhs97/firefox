@@ -23,9 +23,10 @@ declare namespace BrowserWindow {
   var gInitialPages: string[];
   var gMultiProcessBrowser: boolean;
   var gURLBar: import("chrome://browser/content/urlbar/UrlbarInput.mjs").UrlbarInput;
-  var FullZoom: import("moz-src:///browser/components/tabbrowser/FullZoom.sys.mjs").FullZoom;
   var delayedStartupPromise: Promise<void>;
   var RTL_UI: boolean;
+  const gReduceMotion: boolean;
+  const TAB_DROP_TYPE: string;
 
   function isBlankPageURL(aURL: string): boolean;
   function isElementVisible(aElement: Element | null): boolean;
@@ -62,6 +63,12 @@ declare namespace BrowserWindow {
   var gBrowserInit: {
     readonly delayedStartupFinished: boolean;
     readonly firstContentWindowPaintPromise: Promise<void>;
+    readonly uriToLoadPromise:
+      | string
+      | string[]
+      | null
+      | Promise<string | null>;
+    getTabToAdopt(): MozTabbrowserTab | null;
   };
 
   // browser-commands.js
@@ -70,18 +77,12 @@ declare namespace BrowserWindow {
     openTab(options?: { event?: Event; url?: string }): void;
   };
 
-  // browser-customtitlebar.js
-  var CustomTitlebar: {
-    readonly enabled: boolean;
-    allowedBy(condition: string, allow: boolean): void;
-  };
-
   // browser-sidebar.js
   type SidebarStateProps =
     import("moz-src:///browser/components/sidebar/SidebarState.sys.mjs").SidebarStateProps;
 
   var SidebarController: {
-    readonly _positionStart: boolean;
+    readonly positionStart: boolean;
     getUIState(): SidebarStateProps;
     markSessionRestoreStateReceived(): void;
     updateUIState(state?: SidebarStateProps): Promise<void>;
@@ -97,15 +98,20 @@ declare namespace BrowserWindow {
 
   // browser-webrtc.js
   var gSharedTabWarning: {
+    tabAdded(tab: MozTabbrowserTab): void;
     willShowSharedTabWarning(tab: MozTabbrowserTab): boolean;
   };
 
   // browser.js
   var gNavToolbox: XULElement;
 
+  var gNavigatorBundle: {
+    getFormattedString(id: string, args: string[]): string;
+  };
+
   const DynamicShortcutTooltip: {
     nodeToTooltipMap: Record<string, string>;
-    cache: Map<string, string>;
+    readonly l10n: Localization;
     getText(nodeId: string): string;
   };
 
@@ -120,6 +126,7 @@ declare namespace BrowserWindow {
 
   var FirefoxViewHandler: {
     tab: MozTabbrowserTab | null;
+    readonly button: Element | null;
     openTab(section?: string): void;
   };
 
@@ -130,7 +137,7 @@ declare namespace BrowserWindow {
       aAnchor: Element,
       aEvent?: Event
     ): Promise<void>;
-    _ensureShortcutsShown(view?: Element): void;
+    ensureShortcutsShown(view?: Element): void;
   };
 
   var XULBrowserWindow: {

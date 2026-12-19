@@ -3,7 +3,7 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 # Adding a new metric? We have docs for that!
-# https://firefox-source-docs.mozilla.org/toolkit/components/glean/user/new_definitions_file.html
+# https://source.firefox.dev/docs/toolkit/components/glean/user/new_definitions_file.html
 
 ---
 $schema: moz://mozilla.org/schemas/glean/metrics/2-0-0
@@ -262,6 +262,28 @@ formautofill.creditcards:
           and then undoes it.
         type: boolean
 
+  migrate_nss_key_fallback:
+    type: event
+    description: >
+      Linux only. Recorded for each credit card the OS key store could not
+      decrypt while copying it into the Rust store, and that was retried with
+      the key in the profile's NSS key database (bug 2094564). Recorded again
+      on each attempt, including dry runs.
+    data_sensitivity:
+      - technical
+    bugs:
+      - https://bugzil.la/2094564
+    data_reviews:
+      - https://bugzil.la/2094564
+    notification_emails:
+      - autofill@lists.mozilla.org
+    expires: never
+    extra_keys:
+      recovered:
+        description: >
+          Whether the NSS key decrypted the card.
+        type: boolean
+
   migrate_record_divergence:
     type: event
     description: >
@@ -451,12 +473,13 @@ formautofill:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1999871
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2041172
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2072820
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2103710
     data_reviews:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=1874829#c4
     notification_emails:
       - autofill@lists.mozilla.org
       - passwords-dev@mozilla.org
-    expires: 166
+    expires: 174
 
   iframe_layout_detection:
     type: event

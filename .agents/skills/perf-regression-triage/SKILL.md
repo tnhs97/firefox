@@ -43,9 +43,7 @@ no data in it.
   data, `--repo autoland` to inspect the culprit push, and `--watch --notify` to wait on a
   running try push instead of polling it.
 - **Before/After profiles** — `profiler-cli`, driven through the **profiler-analysis**
-  skill. If it is not installed, run `./mach bootstrap`, then restart the agent from a new
-  terminal, since the current shell's PATH won't include the directory bootstrap installs
-  it to.
+  skill. If it is not installed, follow that skill's instructions for installing it.
 
 `profiler-analysis` owns the profiler-cli protocol (run `profiler-cli guide` first, stop
 the daemon when done). Hand profiles to that skill instead of reimplementing it here.
@@ -138,6 +136,28 @@ and only re-run the full alert set for the final confirmation.
 Read `references/close-out.md` for the possible resolutions, the bug fields to set, who to
 talk to when the right answer is "this regression is acceptable", and how to pass feedback
 on this skill back to the people who maintain it.
+
+## When a local run fails because of the harness
+
+A local repro or iteration run can fail for reasons unrelated to the regression.
+Use your own judgement to decide whether the harness or the Firefox build under
+test is at fault; do not decide from where the traceback ends. A traceback in
+harness code (`testing/raptor/`, `testing/talos/`, `python/mozperftest/`,
+`testing/awsy/`, `testing/mozharness/`, `tools/tryselect/selectors/perf.py`) is
+often the harness reacting to a Firefox crash, hang or missing result, and that
+can be evidence about the regression. Follow the checks in the **perftest**
+skill's "When a local run fails because of the harness" section, and tell the
+user which way you decided and why. Only a real harness bug, such as a
+documented flag like `--alert-exact` that crashes or is ignored, is not
+evidence about the regression.
+
+Tell the user plainly that it should be filed, even if a workaround gets the run
+going. Give the failing command, the error, and the harness file the traceback
+points at, then offer to draft the bug with the **bug-filing** skill. Pick the
+component from the list in the **perftest** skill's "When a local run fails
+because of the harness" section. Keep it separate from the regression bug: do
+not comment about it there. Do not file it, or patch the harness, unless the
+user asks.
 
 ## Cost discipline
 

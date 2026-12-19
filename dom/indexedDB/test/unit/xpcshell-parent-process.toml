@@ -50,10 +50,6 @@ prefs = ["security.storage.encryption.sqlite.enabled=false"]
 
 ["test_clear_object_store_with_indexes.js"]
 requesttimeoutfactor = 2  # Slow on Windows
-run-sequentially = [
-  "os == 'mac'", # frequent parallel fail on Mac
-  "os == 'linux'", # frequent parallel fail on Linux
-]
 skip-if = [
   "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && display == 'x11' && tsan", # Bug 1959284
 ]
@@ -61,6 +57,11 @@ skip-if = [
 ["test_connection_idle_maintenance.js"]
 
 ["test_connection_idle_maintenance_stop.js"]
+# Bug 1996558: incompatible with SQLite at-rest encryption; runs with encryption off.
+prefs = ["security.storage.encryption.sqlite.enabled=false"]
+
+["test_connection_idle_maintenance_writeLease.js"]
+requesttimeoutfactor = 4 # One-minute polling budget plus setup and cleanup.
 # Bug 1996558: incompatible with SQLite at-rest encryption; runs with encryption off.
 prefs = ["security.storage.encryption.sqlite.enabled=false"]
 
@@ -94,6 +95,9 @@ prefs = ["security.storage.encryption.sqlite.enabled=false"]
 skip-if = [
   "true",
 ]
+
+["test_maintenance_writeLease.js"]
+requesttimeoutfactor = 4 # One-minute polling budget plus setup and cleanup.
 
 ["test_marker_file.js"]
 
@@ -176,3 +180,7 @@ skip-if = [
 prefs = ["security.storage.encryption.sqlite.enabled=false"]
 
 ["test_wasm_put_get_values.js"]
+
+["test_writeLease.js"]
+requesttimeoutfactor = 4 # One-minute polling budget plus setup and cleanup.
+prefs = ["dom.simpleDB.enabled=true"]

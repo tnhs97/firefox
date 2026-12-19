@@ -11,6 +11,20 @@
   list-style-image: url("chrome://browser/skin/downloads/downloads.svg");
 }
 
+/* The anchor and the progress ring stand in for the hidden button icon, so they
+ * are what shrinks when the button is pressed. */
+#downloads-indicator-anchor,
+#downloads-indicator-progress-outer {
+  transition: scale var(--toolbarbutton-motion-duration-release) var(--toolbarbutton-motion-easing);
+
+  @media not (prefers-reduced-motion) {
+    toolbar #downloads-button:not([disabled]):hover:active & {
+      scale: var(--toolbarbutton-motion-scale);
+      transition: scale var(--toolbarbutton-motion-duration-press) var(--toolbarbutton-motion-easing);
+    }
+  }
+}
+
 #downloads-button[progress] > .toolbarbutton-badge-stack > #downloads-indicator-anchor > #downloads-indicator-icon,
 #downloads-button[animate][notification] > .toolbarbutton-badge-stack > #downloads-indicator-anchor > #downloads-indicator-icon {
   visibility: hidden;
@@ -91,11 +105,8 @@ toolbarpaletteitem > #downloads-button > .toolbarbutton-badge-stack > #downloads
 #downloads-button[attention="severe"] > .toolbarbutton-badge-stack > .toolbarbutton-badge {
   display: block;
   box-shadow: none;
-  /* Prefer pixels for placing the badge with negative margins */
   /* "!important" is necessary to override the rule in toolbarbutton.css */
-  /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
   margin: -7px 0 0 !important;
-  /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
   margin-inline-end: -4px !important;
   min-width: var(--icon-size-xsmall);
   min-height: var(--icon-size-xsmall);

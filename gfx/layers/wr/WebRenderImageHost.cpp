@@ -99,7 +99,6 @@ void WebRenderImageHost::UseTextureHost(
     img.mPictureRect = t.mPictureRect;
     img.mFrameID = t.mFrameID;
     img.mProducerID = t.mProducerID;
-    img.mTextureHost->SetCropRect(img.mPictureRect);
   }
 
   SetImages(std::move(newImages));
@@ -293,11 +292,6 @@ bool WebRenderImageHost::WaitForPendingRemoteTexture() {
       this);
   UseRemoteTexture(/* aCalledInCallback */ true);
   return true;
-}
-
-void WebRenderImageHost::CleanupResources() {
-  ImageComposite::ClearImages();
-  SetCurrentTextureHost(nullptr);
 }
 
 void WebRenderImageHost::RemoveTextureHost(TextureHost* aTexture) {

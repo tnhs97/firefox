@@ -80,7 +80,8 @@ static uint32_t FuncIndexForBytecodeOffset(const Code& code,
 // WasmFrameIter implementation
 
 WasmFrameIter::WasmFrameIter(JitActivation* activation, wasm::Frame* fp,
-                             uintptr_t* shadowStackPointer)
+                             uintptr_t* shadowStackPointer,
+                             bool enteredFromJitExit)
     : cx_(activation->cx()),
       activation_(activation),
       fp_(fp ? fp : activation->wasmExitFP())
@@ -102,7 +103,8 @@ WasmFrameIter::WasmFrameIter(JitActivation* activation, wasm::Frame* fp,
       cx()->wasm().findStackForAddress(cx(), reinterpret_cast<uintptr_t>(fp_));
   // Exit frames dynamically switch to the main stack. We need to mark this as
   // a stack switch.
-  bool dynamicSwitchToMainStack = contStack_ && fp_ == activation->wasmExitFP();
+  bool dynamicSwitchToMainStack =
+      contStack_ && (enteredFromJitExit || fp_ == activation->wasmExitFP());
 #  ifdef JS_HW_SHADOW_STACK
   if (shadowStackPointer_ && dynamicSwitchToMainStack) {
     // Since VM exits always switch to the main stack, the shadowStackPointer
@@ -717,7 +719,7 @@ static const unsigned PushedFP = 12;
 static const unsigned SetFP = 16;
 static const unsigned PoppedFP = 4;
 static const unsigned PoppedFPJitEntry = 8;
-#elif defined(JS_CODEGEN_NONE) || defined(JS_CODEGEN_WASM32)
+#elif defined(JS_CODEGEN_NONE)
 // Synthetic values to satisfy asserts and avoid compiler warnings.
 static const unsigned PushedRetAddr = 0;
 static const unsigned PushedFP = 1;
@@ -731,8 +733,8 @@ static const unsigned PoppedFPJitEntry = 4;
 void wasm::LoadActivation(MacroAssembler& masm, Register instance,
                           Register dest) {
   // WasmCall pushes a JitActivation.
-  masm.loadPtr(Address(instance, wasm::Instance::offsetOfCx()), dest);
-  masm.loadPtr(Address(dest, JSContext::offsetOfActivation()), dest);
+  Register cx = masm.wasmJSContext(instance, dest);
+  masm.loadPtr(Address(cx, JSContext::offsetOfActivation()), dest);
 }
 
 void wasm::SetExitFP(MacroAssembler& masm, ExitReason reason,
@@ -782,7 +784,7 @@ void wasm::AssertDenormalsEnabled(MacroAssembler& masm) {
 
   Label ok;
   masm.branchTest32(Assembler::Zero, mxcsr, Imm32(MxcsrDenormalsDisabled), &ok);
-  masm.breakpoint();
+  masm.crash();
   masm.bind(&ok);
 
   masm.freeStack(sizeof(uintptr_t));
@@ -1062,11 +1064,12 @@ void wasm::GenerateFunctionPrologue(MacroAssembler& masm,
   AutoForbidNops afn(&masm);
 #endif
 
-  // Flush pending pools so they do not get dumped between the 'begin' and
-  // 'uncheckedCallEntry' offsets since the difference must be less than
-  // UINT8_MAX to be stored in CodeRange::funcbeginToUncheckedCallEntry_.
-  // (Pending pools can be large.)
-  masm.flushBuffer();
+  // Flush a pending pool that could become due before the function body, so
+  // that it does not get dumped between the 'begin' and 'uncheckedCallEntry'
+  // offsets. The checked call entry must be at WasmCheckedCallEntryOffset, and
+  // the unchecked call entry where the code below expects it, at a distance
+  // that fits in CodeRange::beginToUncheckedCallEntry_.
+  masm.flushBufferIfDue();
   masm.haltingAlign(CodeAlignment);
 
   Label functionBody;
@@ -1267,7 +1270,7 @@ void wasm::GenerateExitPrologueMainStackSwitch(
       Address(savedStackSlots.base, savedStackSlots.offset + sizeof(void*));
 
   // Load the JSContext from the Instance into scratch1.
-  masm.loadPtr(Address(instance, wasm::Instance::offsetOfCx()), scratch1);
+  masm.loadWasmJSContext(instance, scratch1);
 
   // Load wasm::Context::currentStack_ into scratch2.
   masm.loadPtr(Address(scratch1, JSContext::offsetOfWasm() +
@@ -1411,7 +1414,7 @@ void wasm::GenerateExitEpilogueMainStackReturn(MacroAssembler& masm,
 #  endif
 
   // Load the JSContext.
-  masm.loadPtr(Address(InstanceReg, wasm::Instance::offsetOfCx()), scratch1);
+  masm.loadWasmJSContext(InstanceReg, scratch1);
 
   // Assert the current stack and base handlers are currently null.
   masm.assertPtrZero(Address(
@@ -1475,7 +1478,7 @@ void wasm::GenerateExitEpilogueMainStackReturn(MacroAssembler& masm,
   }
 
   // Load the JSContext.
-  masm.loadPtr(Address(InstanceReg, wasm::Instance::offsetOfCx()), scratch1);
+  masm.loadWasmJSContext(InstanceReg, scratch1);
 
   // Restore wasm::Context::baseHandlers_.
   masm.loadPtr(savedBaseHandlersSlot, scratch2);
@@ -1622,41 +1625,16 @@ static void AssertNoWasmExitFPInJitExit(MacroAssembler& masm) {
   masm.branchTestPtr(Assembler::Zero,
                      Address(scratch, JitActivation::offsetOfPackedExitFP()),
                      Imm32(ExitFPTag), &ok);
-  masm.breakpoint();
+  masm.crash();
   masm.bind(&ok);
 #endif
 }
 
 void wasm::GenerateJitExitPrologue(MacroAssembler& masm,
-                                   uint32_t fallbackOffset,
-                                   ImportOffsets* offsets) {
+                                   CallableOffsets* offsets) {
   masm.haltingAlign(CodeAlignment);
 
-#ifdef ENABLE_WASM_JSPI
-  {
-#  if defined(JS_CODEGEN_ARM64)
-    AutoForbidPoolsAndNops afp(&masm,
-                               /* number of instructions in scope = */ 4);
-#  endif
-    offsets->begin = masm.indirectTarget(TargetKind::Call).offset();
-    Label fallback;
-    masm.bind(&fallback, BufferOffset(fallbackOffset));
-
-    const Register scratch = ABINonArgReg0;
-    masm.loadPtr(Address(InstanceReg, Instance::offsetOfCx()), scratch);
-    masm.loadPtr(Address(scratch, JSContext::offsetOfWasm() +
-                                      wasm::Context::offsetOfCurrentStack()),
-                 scratch);
-    masm.branchTestPtr(Assembler::NonZero, scratch, scratch, &fallback);
-  }
-
-  uint32_t entryOffset;
-  GenerateCallablePrologue(masm, &entryOffset);
-  offsets->afterFallbackCheck = entryOffset;
-#else
   GenerateCallablePrologue(masm, &offsets->begin);
-  offsets->afterFallbackCheck = offsets->begin;
-#endif  // ENABLE_WASM_JSPI
 
   AssertNoWasmExitFPInJitExit(masm);
 
@@ -2041,14 +2019,6 @@ bool js::wasm::StartUnwinding(const RegisterState& registers,
       offsetFromEntry = offsetInCode - codeRange->funcCheckedCallEntry();
     } else {
       offsetFromEntry = offsetInCode - codeRange->funcUncheckedCallEntry();
-    }
-  } else if (codeRange->isImportJitExit()) {
-    if (offsetInCode < codeRange->importJitExitEntry()) {
-      // Anything above entry shall not change stack/frame pointer --
-      // collapse this code into single point.
-      offsetFromEntry = 0;
-    } else {
-      offsetFromEntry = offsetInCode - codeRange->importJitExitEntry();
     }
   } else {
     offsetFromEntry = offsetInCode - codeRange->begin();

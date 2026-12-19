@@ -3,11 +3,9 @@ import os
 import platform
 import re
 from pathlib import Path
-from shutil import rmtree
+from shutil import copyfile, rmtree
 from subprocess import run
 
-import mozinfo
-import mozinstall
 import pytest
 from auto_fxui.browser_object import FindToolbar
 from auto_fxui.util import BrowserActions
@@ -22,14 +20,14 @@ from selenium.webdriver.support.ui import WebDriverWait
 # Markers used by migrated STARfox tests. Registering them does not change how
 # the tests run.
 MARKERS = [
-    "audio: test is reliant on audio",
     "headed: test must run in headed mode (uses desktop input automation)",
     "locale_de: tests run in DE locale versions",
     "locale_fr: tests run in FR locale versions",
     "locale_gb: tests run in GB locale versions",
     "noxvfb: tests that should not run in xvfb sessions",
-    "slow: test is clocked at more than 30s on modern machines",
 ]
+
+TESTING_BASE = os.path.join("testing", "dte-ui-test")
 
 
 def pytest_configure(config):
@@ -93,21 +91,10 @@ def add_to_prefs_list():
 def fx_location(tmpdir):
     if local_fx := os.environ.get("LOCAL_FX"):
         return local_fx
-    fetches_dir = Path(os.environ.get("MOZ_FETCHES_DIR", "fetches"))
-
-    if mozinfo.os == "mac":
-        # Install dmg if in MacOS
-        fx_loc = Path(fetches_dir) / "target.dmg"
-        install_loc = mozinstall.install(
-            fx_loc,
-            tmpdir / "firefox",
-        )
-        binary = mozinstall.get_binary(install_loc, "firefox")
-    elif mozinfo.os == "linux":
-        binary = Path(fetches_dir) / "firefox" / "firefox"
-    elif mozinfo.os == "win":
-        binary = Path(fetches_dir) / "firefox" / "firefox.exe"
-    return str(binary)
+    elif build_fx := os.environ.get("BUILD_FX_LOC"):
+        return build_fx
+    else:
+        raise FileNotFoundError("Must set LOCAL_FX or BUILD_FX_LOC in env.")
 
 
 @pytest.fixture()
@@ -122,15 +109,37 @@ def firefox_options():
 
 
 @pytest.fixture(autouse=True)
-def driver(prefs_list, timeout, fx_location, firefox_options):
+def service_args():
+    """
+    Return a list of service_args for a selenium Service obj. Can be
+    overwritten at the suite or test level.
+    """
+    return ["--allow-system-access"]
+
+
+@pytest.fixture(autouse=True)
+def service(service_args: list) -> Service:
+    """
+    Return an instantiated Service obj for selenium automation, using the
+    fetched geckodriver if it exists.
+    """
+    gecko = os.environ.get("GECKODRIVER_LOC")
+    if gecko:
+        return Service(executable_path=str(gecko), service_args=service_args)
+    else:
+        return Service(service_args=service_args)
+
+
+@pytest.fixture(autouse=True)
+def driver(prefs_list, timeout, fx_location, service, firefox_options):
     """
     Return the webdriver object.
 
     """
 
     options = firefox_options
-    service_args = ["--allow-system-access"]
-    options.add_argument("--headless")
+    if not os.environ.get("DTE_DEBUG"):
+        options.add_argument("--headless")
     options.binary_location = fx_location
     # A beforeunload prompt (e.g. an edited PDF) stops driver.quit() from returning.
     options.set_preference("dom.disable_beforeunload", True)
@@ -138,7 +147,6 @@ def driver(prefs_list, timeout, fx_location, firefox_options):
     for opt, value in prefs_list:
         options.set_preference(opt, value)
     try:
-        service = Service(service_args=service_args)
         driver = Firefox(service=service, options=options)
 
         driver.implicitly_wait(timeout)
@@ -227,6 +235,14 @@ def delete_files(downloads_folder, delete_files_regex_string):
     _delete_files()
     yield True
     _delete_files()
+
+
+@pytest.fixture()
+def local_doc_path(tmp_path, local_filenames):
+    for local_filename in local_filenames:
+        loc = tmp_path / local_filename
+        copyfile(os.path.join(TESTING_BASE, "data", "pages", local_filename), loc)
+    return f"file://{loc}"
 
 
 @pytest.fixture()

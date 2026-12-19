@@ -121,7 +121,7 @@ class HTMLScriptParser(HTMLParser):
 
 
 class ScriptInfo(defaultdict):
-    """Loads and parses a Browsertime test script."""
+    """Loads and parses a perftest script, or an alert summary ID."""
 
     def __init__(self, path):
         super().__init__()
@@ -138,7 +138,7 @@ class ScriptInfo(defaultdict):
         except Exception as e:
             raise ParseError(path, e)
 
-        # If the fields found, don't match our known ones, then an error is raised
+        # If a required field is missing, then an error is raised
         for field, required in METADATA:
             if not required or self.script_type == ScriptType.alert:
                 continue
@@ -180,12 +180,12 @@ class ScriptInfo(defaultdict):
         )
         return set(json.loads(result.stdout))
 
-    def _classify_globals(self):
+    def _classify_globals(self, head_parsed=None):
         """
         Analyzes the test script to find global functions, variables, and object method calls.
         Returns:
             tuple:
-                - undeclared_funcs (set[str]): Function names that are called but not declared.
+                - undeclared_funcs (set[str]): Function names that are called directly.
                 - undeclared_vars (set[str]): Identifiers used but not declared or built-in.
                 - member_calls (dict[str, set[str]]): Object method calls (e.g., Assert.ok → {'Assert': {'ok'}}).
         """
@@ -250,6 +250,8 @@ class ScriptInfo(defaultdict):
                     for child in node.values():
                         walk(child)
 
+        if head_parsed:
+            walk(head_parsed.toDict())
         walk(self.parsed.toDict())
 
         js_builtins = self._get_node_builtins()
@@ -271,14 +273,29 @@ class ScriptInfo(defaultdict):
         Returns:
             dict: Parsed metadata including `__function_keys__` and `__metadata_name__`.
         """
-        global_funcs, global_vars, member_calls = self._classify_globals()
+        head_content = ""
+        head_parsed = None
+        head_path = self.script.parent / "head.js"
+        if (
+            self.script.suffix == ".js"
+            and self.script.name != "head.js"
+            and head_path.is_file()
+        ):
+            try:
+                raw_head = head_path.read_text()
+                head_parsed = esprima.parseScript(raw_head)
+                head_content = raw_head
+            except Exception:
+                pass
+
+        global_funcs, global_vars, member_calls = self._classify_globals(head_parsed)
         stub_declarations = STUB_RETURN_JS + "\n".join(
             [f"globalThis.{name} = function(){{}};" for name in sorted(global_funcs)]
             + [
                 (
                     f"globalThis.{name} = '{name}';"
                     if name.isupper()
-                    else f"globalThis.{name} = {{}};"
+                    else f"globalThis.{name} = globalThis.__perfdocsStubObject();"
                 )
                 for name in sorted(global_vars)
             ]
@@ -308,6 +325,7 @@ class ScriptInfo(defaultdict):
         const injectMetadata = `
 {inject_statements}
         `
+        const headCode = {json.dumps(head_content)};
         const fileCode = {json.dumps(self.script_content)};
         const stubGlobals = {json.dumps(stub_declarations)};
         const finalScript = fileCode + injectMetadata
@@ -320,6 +338,11 @@ class ScriptInfo(defaultdict):
 
         vm.createContext(context);
         vm.runInContext(stubGlobals, context);
+        if (headCode) {{
+            try {{
+                vm.runInContext(headCode, context);
+            }} catch (e) {{}}
+        }}
         vm.runInContext(finalScript, context);
 
         const metadata =

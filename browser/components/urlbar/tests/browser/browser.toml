@@ -83,6 +83,9 @@ https_first_disabled = true
 
 ["browser_historyInSearchMode.js"]
 
+["browser_keepTypedValueDuringLoad.js"]
+support-files = ["slow-page.sjs"]
+
 ["browser_l10nCache.js"]
 
 ["browser_loadRace.js"]
@@ -94,6 +97,8 @@ https_first_disabled = true
 
 ["browser_locationchange_urlbar_edit_dos.js"]
 support-files = ["file_urlbar_edit_dos.html"]
+
+["browser_messagePath_isPrivate.js"]
 
 ["browser_middleClick.js"]
 fail-if = [

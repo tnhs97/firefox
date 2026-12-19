@@ -113,7 +113,7 @@ urlbar-result-menu-report-inaccurate-location3 = Report inaccurate location
 urlbar-result-menu-show-less-frequently3 = Show less frequently
     .accesskey = f
 urlbar-result-menu-dont-show-weather-suggestions3 = Don’t show weather suggestions
-    .accesskey = n
+    .accesskey = o
 
 # Shown in the urlbar input field context menu to dismiss an adaptive autofill
 # suggestion.
@@ -195,6 +195,14 @@ urlbar-star-edit-bookmark =
 #   $shortcut (String) - A keyboard shortcut for the add bookmark command.
 urlbar-star-add-bookmark =
     .tooltiptext = Bookmark this page ({ $shortcut })
+
+# Used instead of urlbar-star-edit-bookmark and urlbar-star-add-bookmark while
+# bookmarking has no keyboard shortcut, for example after it was removed in
+# about:keyboard.
+urlbar-star-edit-bookmark-without-shortcut =
+    .tooltiptext = Edit this bookmark
+urlbar-star-add-bookmark-without-shortcut =
+    .tooltiptext = Bookmark this page
 
 urlbar-split-view-button =
     .tooltiptext = Split view
@@ -816,7 +824,7 @@ urlbar-result-realtime-opt-in-dismiss-all2 = Don’t show these suggestions
 
 # This string is shown in the result menu.
 urlbar-result-menu-dont-show-market3 = Don’t show market suggestions
-    .accesskey = n
+    .accesskey = o
 
 # This a11y label is read by screen readers when an item in the row is selected.
 urlbar-result-aria-group-market =
@@ -875,7 +883,7 @@ urlbar-result-dates-ends-today = { $name } · Ends today
 
 # This string is shown in the result menu.
 urlbar-result-menu-dont-show-flight-status = Don’t show flight status suggestions
-    .accesskey = n
+    .accesskey = o
 
 urlbar-result-flight-status-status-ontime = On time
 urlbar-result-flight-status-status-inflight = In flight
@@ -928,7 +936,7 @@ urlbar-result-sports-game-date-with-time = { $date } at { $time }
 urlbar-result-sports-status-live = Live
 urlbar-result-sports-status-final = Final
 urlbar-result-menu-dont-show-sports = Don’t show sports suggestions
-    .accesskey = n
+    .accesskey = o
 
 # This accessibility label is read by screen readers when an item in the row is
 # selected.
@@ -1054,7 +1062,7 @@ urlbar-group-quickactions =
 # Variables
 #  $engine (String): the name of the search engine used to search.
 urlbar-group-recent-searches =
-  .label = Recent Searches
+  .label = Recent searches
 
 # A label shown above the Shortcuts aka Top Sites group in the urlbar results
 # if there's another result before that group. This should be consistent with
@@ -1070,7 +1078,7 @@ urlbar-group-trending =
 
 # The result menu labels shown next to trending results.
 urlbar-result-menu-trending-dont-show3 = Don’t show trending searches
-    .accesskey = n
+    .accesskey = o
 
 ## Reader View toolbar buttons
 
@@ -1090,6 +1098,14 @@ picture-in-picture-urlbar-button-open =
 
 picture-in-picture-urlbar-button-close =
  .tooltiptext = Close Picture-in-Picture ({ $shortcut })
+
+# Used instead of picture-in-picture-urlbar-button-open and
+# picture-in-picture-urlbar-button-close while Picture-in-Picture has no
+# keyboard shortcut, for example after it was removed in about:keyboard.
+picture-in-picture-urlbar-button-open-without-shortcut =
+ .tooltiptext = Open Picture-in-Picture
+picture-in-picture-urlbar-button-close-without-shortcut =
+ .tooltiptext = Close Picture-in-Picture
 
 picture-in-picture-panel-header = Picture-in-Picture
 picture-in-picture-panel-headline = This website does not recommend Picture-in-Picture
@@ -1325,6 +1341,73 @@ toolbar-button-paste =
   .label = Paste
   .tooltiptext = Paste ({ $shortcut })
 
+## Used instead of the toolbar button messages above while the keyboard
+## shortcut of the button's command is removed, for example in about:keyboard.
+
+toolbar-button-save-page-without-shortcut =
+  .label = Save page
+  .tooltiptext = Save this page
+
+toolbar-button-open-file-without-shortcut =
+  .label = Open file
+  .tooltiptext = Open a file
+
+toolbar-button-new-private-window-without-shortcut =
+  .label = New private window
+  .tooltiptext = Open a new private browsing window
+
+toolbar-button-history-without-shortcut =
+  .label = History
+  .tooltiptext = Show your history
+
+toolbar-button-find-without-shortcut =
+  .label = Find
+  .tooltiptext = Find in this page
+
+toolbar-button-developer-without-shortcut =
+  .label = Developer
+  .tooltiptext = Open Web developer tools
+
+toolbar-button-zoom-out-without-shortcut =
+  .label = Zoom out
+  .tooltiptext = Zoom out
+
+toolbar-button-zoom-reset-without-shortcut-tooltip = Reset zoom level
+
+toolbar-button-zoom-in-without-shortcut =
+  .label = Zoom in
+  .tooltiptext = Zoom in
+
+## Tooltips of toolbar buttons and menu items that show the keyboard shortcut
+## of their command. They are replaced by the name of the button or menu item
+## while the shortcut is removed, for example in about:keyboard.
+## Variables:
+##   $shortcut (String) - The keyboard shortcut, e.g. "Ctrl+R".
+
+dynamic-shortcut-tooltip-bookmarks-menu = Show your bookmarks ({ $shortcut })
+dynamic-shortcut-tooltip-reload = Reload current page ({ $shortcut })
+dynamic-shortcut-tooltip-stop = Stop loading this page ({ $shortcut })
+dynamic-shortcut-tooltip-downloads = Display the progress of ongoing downloads ({ $shortcut })
+dynamic-shortcut-tooltip-fullscreen = Display the window in full screen ({ $shortcut })
+dynamic-shortcut-tooltip-new-window = Open a new window ({ $shortcut })
+# Also used as the accessible name of the new tab button in the tab strip.
+dynamic-shortcut-tooltip-new-tab = Open a new tab ({ $shortcut })
+dynamic-shortcut-tooltip-new-tab-container =
+    Open a new tab ({ $shortcut })
+    Press and hold to open a new container tab
+# Tooltip of the zoom level button in the address bar.
+dynamic-shortcut-tooltip-urlbar-zoom-reset = Reset zoom level ({ $shortcut })
+# Tooltip of the zoom reset button in the app menu.
+dynamic-shortcut-tooltip-zoom-reset = Reset zoom level ({ $shortcut })
+dynamic-shortcut-tooltip-zoom-in = Zoom in ({ $shortcut })
+dynamic-shortcut-tooltip-zoom-out = Zoom out ({ $shortcut })
+dynamic-shortcut-tooltip-reader-mode = Toggle reader view ({ $shortcut })
+
+## Tooltip of the new tab button when containers are enabled and clicking the
+## button always opens the container menu.
+
+dynamic-shortcut-tooltip-new-tab-always-container = Select container to open a new tab
+
 ## EME notification panel
 
 eme-notifications-drm-content-playing = Some audio or video on this site uses DRM software, which may limit what { -brand-short-name } can let you do with it.
@@ -1502,6 +1585,12 @@ navbar-overflow-2 =
 navbar-print =
     .label = Print
     .tooltiptext = Print this page… ({ $shortcut })
+
+# Used instead of navbar-print while the keyboard shortcut for printing is
+# removed, for example in about:keyboard.
+navbar-print-without-shortcut =
+    .label = Print
+    .tooltiptext = Print this page…
 
 navbar-home =
     .label = Home

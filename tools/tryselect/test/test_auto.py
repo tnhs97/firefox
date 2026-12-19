@@ -7,6 +7,7 @@ from unittest.mock import MagicMock
 
 import mozunit
 import pytest
+from gecko_taskgraph.util.bugbug import CT_LEVELS
 from tryselect import push
 from tryselect.selectors import auto
 from tryselect.selectors.auto import AutoParser
@@ -31,6 +32,16 @@ def test_strategy_validation():
 
     with pytest.raises(SystemExit):
         parser.parse_args(["--strategy", "foo:bar"])
+
+
+def test_test_loads():
+    """Each test load is a value of the `bugbug_confidence_threshold` taskgraph
+    parameter, and `normal` is the default."""
+    assert sorted(auto.TEST_LOADS.values()) == sorted(CT_LEVELS.values())
+    assert (
+        auto.TEST_LOADS["normal"]
+        == auto.TRY_AUTO_PARAMETERS["bugbug_confidence_threshold"]
+    )
 
 
 def test_returns_zero_exit_code(run_mach):
@@ -59,11 +70,17 @@ def test_returns_error_exit_code(run_mach):
     (
         pytest.param("ssh://hg.mozilla.org/try", {}, True, id="hg try"),
         pytest.param(
-            "git@github.com:mozilla-firefox/firefox-dev.git", {}, False, id="github"
+            "git@github.com:mozilla-firefox/firefox-dev.git", {}, True, id="github"
+        ),
+        pytest.param(
+            "git@github.com:mozilla-firefox/fake-project.git",
+            {},
+            False,
+            id="github unsupported",
         ),
         pytest.param("https://example.com/repo", {}, False, id="unknown"),
         pytest.param(
-            "git@github.com:mozilla-firefox/firefox-dev.git",
+            "git@github.com:mozilla-firefox/fake-project.git",
             {"dry_run": True},
             True,
             id="github dry run",

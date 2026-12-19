@@ -4,7 +4,11 @@
  * file, You can obtain one at http://mozilla.org/MPL/2.0/.
  */
 
-import { SYSTEM_COLORS, createRawValuesObject } from "./helpers.mjs";
+import {
+  SYSTEM_COLORS,
+  createRawValuesObject,
+  extendPropertyConfig,
+} from "./helpers.mjs";
 
 /**
  * @typedef {object} PropertyTypeConfig
@@ -95,9 +99,6 @@ const BackgroundColor = {
   ],
   allowAlias: [...SYSTEM_COLORS],
   allowedTokens: [
-    "--dragover-tab-group-color-invert",
-    "--dragover-tab-group-color-pale",
-    "--dragover-tab-group-color",
     "--fc-accent-color",
     "--fc-background",
     "--fc-button-background-active",
@@ -146,12 +147,6 @@ const BackgroundColor = {
     "--newtab-weather-background-color",
     "--sidebar-background-color",
     "--sidebar-box-background",
-    "--tab-group-color-invert",
-    "--tab-group-color-pale",
-    "--tab-group-color",
-    "--tab-group-background-color",
-    "--tab-group-text-color",
-    "--tab-group-background-color-hover",
     "--tab-icon-fill-loading",
     "--tabgroup-swatch-color-invert",
     "--tabgroup-swatch-color",
@@ -239,6 +234,7 @@ const Fill = {
     "white",
     "black",
   ],
+  allowAlias: [...SYSTEM_COLORS],
   allowedTokens: [...versatileColorTokens],
   allowFunctions: ["url"],
   tokenTypes: ["icon-color"],
@@ -250,6 +246,8 @@ const Fill = {
     "outline",
   ],
   customFixes: customColorFixes,
+  customSuggestions: systemColorSuggestions,
+  warnSystemColors: true,
 };
 
 /** @type {PropertyTypeConfig} */
@@ -347,7 +345,7 @@ const BorderRadius = {
 
 /** @type {PropertyTypeConfig} */
 const FlexBasis = {
-  allow: ["auto", "fit-content", "min-content", "max-content"],
+  allow: ["auto", "fit-content", "min-content", "max-content", "0"],
   allowUnits: true,
   allowedUnits: ["%"],
   tokenTypes: ["size", "icon-size"],
@@ -407,6 +405,12 @@ const Space = {
 };
 
 /** @type {PropertyTypeConfig} */
+const PixelSpace = {
+  allowUnits: true,
+  allowedUnits: ["px"],
+};
+
+/** @type {PropertyTypeConfig} */
 const Size = {
   allow: [
     "0",
@@ -453,6 +457,7 @@ const Stroke = {
     "white",
     "black",
   ],
+  allowAlias: [...SYSTEM_COLORS],
   allowFunctions: ["url"],
   allowedTokens: [...versatileColorTokens],
   tokenTypes: ["icon-color"],
@@ -464,6 +469,8 @@ const Stroke = {
     "outline",
   ],
   customFixes: customColorFixes,
+  customSuggestions: systemColorSuggestions,
+  warnSystemColors: true,
 };
 
 /**
@@ -562,6 +569,7 @@ export const propertyConfig = {
   },
   "border-block-width": {
     validTypes: [BorderWidth],
+    shorthand: true,
   },
   "border-block-color": {
     validTypes: [BorderColor],
@@ -602,6 +610,7 @@ export const propertyConfig = {
   },
   "border-inline-width": {
     validTypes: [BorderWidth],
+    shorthand: true,
   },
   "border-inline-color": {
     validTypes: [BorderColor],
@@ -962,3 +971,44 @@ export const propertyConfig = {
     validTypes: [Opacity],
   },
 };
+
+/**
+ * Adjustments to each property's config for use-design-tokens' secondary
+ * options, with option name as the key.
+ *
+ * @type {Record<string, (config: PropertyConfig) => PropertyConfig>}
+ */
+const optionAdjustments = {
+  // Allow px values on properties that accept Space tokens, and remove px
+  // customFixes for all of their types, Size included, so autofix does not
+  // overwrite px values.
+  allowPixelSpacing: config =>
+    config.validTypes.includes(Space)
+      ? extendPropertyConfig(config, {
+          propertyType: PixelSpace,
+          excludedFixUnit: "px",
+        })
+      : config,
+};
+
+/**
+ * Builds a copy of propertyConfig adjusted by any secondary options provided
+ * for use-design-tokens. A copy is used for each file linted, so the validators
+ * the rule caches on its entries are not shared between files.
+ *
+ * @param {Record<string, boolean>} [options]
+ * @returns {Record<string, PropertyConfig>}
+ */
+export const customPropertyConfig = (options = {}) =>
+  Object.fromEntries(
+    Object.entries(propertyConfig).map(([property, config]) => [
+      property,
+      // Apply each enabled option's adjustment in order, starting with a
+      // property's default config.
+      Object.entries(optionAdjustments).reduce(
+        (adjustedConfig, [option, adjust]) =>
+          options[option] ? adjust(adjustedConfig) : adjustedConfig,
+        { ...config }
+      ),
+    ])
+  );

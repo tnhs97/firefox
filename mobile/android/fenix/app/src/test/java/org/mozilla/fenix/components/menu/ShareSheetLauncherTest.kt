@@ -7,8 +7,8 @@ package org.mozilla.fenix.components.menu
 import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
-import android.net.Uri
 import android.service.chooser.ChooserAction
+import androidx.core.net.toUri
 import com.google.zxing.WriterException
 import io.mockk.every
 import io.mockk.just
@@ -43,7 +43,7 @@ class ShareSheetLauncherTest {
 
     private val mockCacheHelper =
         mockk<CacheHelper> {
-            every { saveBitmapToCache(any(), any(), any()) } returns Uri.parse("content://cacheDir/qr_code.png")
+            every { saveBitmapToCache(any(), any(), any()) } returns "content://cacheDir/qr_code.png".toUri()
         }
     private val mockQRCodeGenerator =
         mockk<QRCodeGenerator> {
@@ -219,6 +219,33 @@ class ShareSheetLauncherTest {
         )
 
         assertEquals(4, actionsSlot.captured.size)
+    }
+
+    @Config(sdk = [34])
+    @Test
+    fun `GIVEN print is not supported WHEN native share sheet triggered THEN the print chooser action is omitted`() {
+        val actionsSlot = slot<Array<ChooserAction>>()
+        every { mockShareDelegate.shareWithChooserActions(any(), any(), capture(actionsSlot)) } just runs
+        val launcher =
+            DefaultShareSheetLauncher(
+                applicationContext = mockContext,
+                qrCodeGenerator = mockQRCodeGenerator,
+                cacheHelper = mockCacheHelper,
+                scope = CoroutineScope(testDispatcher),
+                ioDispatcher = testDispatcher,
+                homeActivityClass = Activity::class.java,
+                shareDelegate = mockShareDelegate,
+                crashReporter = mockCrashReporter,
+                isPrintSupported = false,
+            )
+
+        launcher.showSystemShareSheet(
+            id = "123",
+            url = "https://www.mozilla.org",
+            title = "Mozilla",
+        )
+
+        assertEquals(3, actionsSlot.captured.size)
     }
 
     @Config(sdk = [34])

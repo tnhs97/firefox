@@ -27,7 +27,6 @@ void SSLInt_ClearSelfEncryptKey();
 void SSLInt_SetSelfEncryptMacKey(PK11SymKey* key);
 PRInt32 SSLInt_CountCipherSpecs(PRFileDesc* fd);
 void SSLInt_PrintCipherSpecs(const char* label, PRFileDesc* fd);
-SECStatus SSLInt_ShiftDtlsTimers(PRFileDesc* fd, PRIntervalTime shift);
 SECStatus SSLInt_SendImmediateACK(PRFileDesc* fd);
 SECStatus SSLInt_SetMTU(PRFileDesc* fd, PRUint16 mtu);
 PRBool SSLInt_CheckSecretsDestroyed(PRFileDesc* fd);
@@ -60,4 +59,6 @@ PRBool SSLInt_IsIp(PRUint8* s, unsigned int len);
 SECStatus SSLInt_GetCertificateCompressionAlgorithm(
     PRFileDesc* fd, SSLCertificateCompressionAlgorithm* alg);
 SECStatus SSLInt_SetEnableEchXtnCompression(PRFileDesc* fd, PRBool enabled);
+SECStatus SSLInt_UpdateTrafficKeys(PRFileDesc* fd, SSLSecretDirection dir);
+
 #endif  // ifndef libssl_internals_h_

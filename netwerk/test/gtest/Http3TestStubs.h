@@ -39,9 +39,16 @@ class Http3SessionStub final : public Http3SessionBase {
 
   void CloseSendingSide(uint64_t aStreamId) override {}
 
-  void SendHTTPDatagram(uint64_t aStreamId, nsTArray<uint8_t>& aData,
-                        uint64_t aTrackingId) override {
-    mOutputData.AppendElements(aData);
+  nsresult SendHTTPDatagram(uint64_t aStreamId, nsTArray<uint8_t>& aData,
+                            uint64_t aTrackingId) override {
+    if (NS_SUCCEEDED(mSendHTTPDatagramResult)) {
+      mOutputData.AppendElements(aData);
+    }
+    return mSendHTTPDatagramResult;
+  }
+
+  void SetSendHTTPDatagramResult(nsresult aResult) {
+    mSendHTTPDatagramResult = aResult;
   }
 
   nsresult SendRequestBody(uint64_t aStreamId, const char* buf, uint32_t count,
@@ -186,6 +193,7 @@ class Http3SessionStub final : public Http3SessionBase {
   nsCString mPathHeader;
   nsCString mAuthHeader;
   bool mFinishTunnelSetupCalled = false;
+  nsresult mSendHTTPDatagramResult = NS_OK;
 };
 
 class DummyHttpTransaction : public nsAHttpTransaction {
@@ -220,7 +228,8 @@ class DummyHttpTransaction : public nsAHttpTransaction {
     return trans->mReader->OnReadSegment(buf, count, countRead);
   }
 
-  void SetConnection(nsAHttpConnection*) override {}
+  void SetConnection(nsAHttpConnection*,
+                     const char* aCaller = __builtin_FUNCTION()) override {}
   nsAHttpConnection* Connection() override { return nullptr; }
   void GetSecurityCallbacks(nsIInterfaceRequestor**) override {}
   void OnTransportStatus(nsITransport* transport, nsresult status,

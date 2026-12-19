@@ -15,10 +15,11 @@ import zipfile
 from pathlib import Path
 
 import mozfile
+import mozversion
 from logger.logger import RaptorLogger
 from mozgeckoprofiler import source_path_mapping_args
 
-here = os.path.dirname(os.path.realpath(__file__))
+here = Path(__file__).resolve().parent
 LOG = RaptorLogger(component="raptor-profiling")
 import tempfile
 
@@ -47,7 +48,7 @@ def _profile_archive_path(test_config, profile_info, suffix=None):
     else:
         iteration_type = "iteration"
     profile_name = "-".join([iteration_type, iteration])
-    return os.path.join(folder_name, profile_name)
+    return str(Path(folder_name, profile_name))
 
 
 def _profile_archive_paths(test_config, profiles, suffixes=None):
@@ -64,13 +65,14 @@ def _profile_archive_paths(test_config, profiles, suffixes=None):
     for profile_info, base_archive_path in zip(profiles, archive_paths):
         path_in_zip = base_archive_path
         if has_collisions:
-            folder_name, profile_name = os.path.split(base_archive_path)
+            folder_name = str(Path(base_archive_path).parent)
+            profile_name = Path(base_archive_path).name
             alias = Path(profile_info["path"]).parent.parent.name
-            path_in_zip = os.path.join(folder_name, alias, profile_name)
+            path_in_zip = str(Path(folder_name, alias, profile_name))
             dedup_index = 2
             while path_in_zip in used_archive_paths:
-                path_in_zip = os.path.join(
-                    folder_name, f"{alias}-{dedup_index}", profile_name
+                path_in_zip = str(
+                    Path(folder_name, f"{alias}-{dedup_index}", profile_name)
                 )
                 dedup_index += 1
         used_archive_paths.add(path_in_zip)
@@ -79,9 +81,65 @@ def _profile_archive_paths(test_config, profiles, suffixes=None):
     return resolved_archive_paths
 
 
+# Written into the custom-car toolchain artifact by build-custom-car.sh.
+CHROMIUM_REVISION_FILE = "chromium_revision.txt"
+
+
+def _build_info_args(app, binary):
+    """Return the profiler-edit arguments that record which build was profiled.
+
+    Profiles that samply imports, such as ETW traces, have no build ID and no
+    link to the commit the browser was built from. Missing information is
+    left out, so that it never fails the post-processing.
+    """
+    if not binary:
+        return []
+
+    if app == "firefox":
+        try:
+            info = mozversion.get_version(binary=binary)
+        except Exception as e:
+            LOG.warning(f"Failed to read the build info of {binary}: {e}")
+            return []
+        args = []
+        build_id = info.get("application_buildid")
+        if build_id:
+            args.extend(["--set-build-id", build_id])
+        repo = info.get("application_repository")
+        changeset = info.get("application_changeset")
+        if repo and changeset and repo.startswith(("https://", "http://")):
+            # The same URL as MOZ_SOURCE_URL, see build/variables.py.
+            rev_path = "/rev/" if "hg.mozilla.org" in repo else "/commit/"
+            args.extend(["--set-source-url", f"{repo}{rev_path}{changeset}"])
+        return args
+
+    if app == "custom-car":
+        # The artifact unpacks into a "chromium" directory, which holds the
+        # revision file and, a few levels down, the binary.
+        chromium_dir = next(
+            (d for d in Path(binary).parents if d.name == "chromium"), None
+        )
+        revision_file = chromium_dir / CHROMIUM_REVISION_FILE if chromium_dir else None
+        if revision_file and revision_file.is_file():
+            try:
+                revision = revision_file.read_text(encoding="utf-8").strip()
+            except (OSError, UnicodeDecodeError) as e:
+                LOG.warning(f"Failed to read {revision_file}: {e}")
+                return []
+            if revision:
+                return [
+                    "--set-source-url",
+                    f"https://chromium.googlesource.com/chromium/src/+/{revision}",
+                ]
+        LOG.info(f"No Chromium revision found for {binary}")
+        return []
+
+    return []
+
+
 class RaptorProfiling:
     """
-    Superclass for handling profling for Firefox and Chrome applications.
+    Superclass for handling profiling for Firefox and Chrome applications.
     """
 
     def __init__(
@@ -98,6 +156,9 @@ class RaptorProfiling:
         self.test_config = test_config
         self.source_path_mappings = source_path_mappings
         self.profile = None
+        # Profilers such as SamplyProfile replace the binary in raptor_config
+        # with a wrapper while they run.
+        self.profiled_binary = raptor_config.get("binary")
         # Create a temporary directory into which the tests can put
         # their profiles. These files will be assembled into one big
         # zip file later on, which is put into the MOZ_UPLOAD_DIR.
@@ -139,21 +200,22 @@ class RaptorProfiling:
             # Get the browsertime.json file along with the cold/warm splits
             # if they exist from a chimera test
             results = {"main": None, "cold": None, "warm": None}
-            profiling_dir = os.path.join(topdir, "profiling")
-            result_dir = profiling_dir if self._is_extra_profiler_run else topdir
+            profiling_dir = Path(topdir, "profiling")
+            result_dir = profiling_dir if self._is_extra_profiler_run else Path(topdir)
 
-            if not os.path.isdir(result_dir):
+            if not result_dir.is_dir():
                 # Result directory not found. Return early. Caller will decide
                 # if this should throw an error or not.
                 LOG.info("Could not find the result directory.")
                 return []
-            for filename in os.listdir(result_dir):
+            for entry in result_dir.iterdir():
+                filename = entry.name
                 if filename == "browsertime.json":
-                    results["main"] = os.path.join(result_dir, filename)
+                    results["main"] = entry
                 elif filename == "cold-browsertime.json":
-                    results["cold"] = os.path.join(result_dir, filename)
+                    results["cold"] = entry
                 elif filename == "warm-browsertime.json":
-                    results["warm"] = os.path.join(result_dir, filename)
+                    results["warm"] = entry
                 if all(results.values()):
                     break
 
@@ -200,14 +262,14 @@ class RaptorProfiling:
             for testtype, results_json in profile_locations:
                 with open(results_json, encoding="utf-8") as f:
                     data = json.load(f)
-                results_dir = os.path.dirname(results_json)
+                results_dir = Path(results_json).parent
                 for entry in data:
                     try:
                         for rel_profile_path in entry["files"][
                             self.profile_entry_string
                         ]:
                             res.append({
-                                "path": os.path.join(results_dir, rel_profile_path),
+                                "path": str(results_dir / rel_profile_path),
                                 "type": testtype,
                             })
                     except KeyError:
@@ -216,11 +278,11 @@ class RaptorProfiling:
                         else:
                             LOG.error("Failed to find profiles.")
         else:
-            # Raptor-webext stores its profiles in the self.temp_profile_dir
-            # directory
-            for profile in os.listdir(self.temp_profile_dir):
+            # Legacy non-browsertime path (browsertime is always used now):
+            # profiles are read from the self.temp_profile_dir directory
+            for profile in Path(self.temp_profile_dir).iterdir():
                 res.append({
-                    "path": os.path.join(self.temp_profile_dir, profile),
+                    "path": str(profile),
                     "type": __get_test_type(),
                 })
 
@@ -351,6 +413,10 @@ class RaptorProfiling:
                 },
             ]
 
+            build_info_args = _build_info_args(
+                self.raptor_config.get("app"), self.profiled_binary
+            )
+
             with source_path_mapping_args(self.source_path_mappings) as mapping_args:
                 for config in profile_configs:
                     output_profile_path = (
@@ -362,7 +428,7 @@ class RaptorProfiling:
                         name=f"{test_name.capitalize()} {browser_cycles} {config['name_suffix']}",
                         labels=config.get("labels", False),
                         compact=config.get("compact", False),
-                        profiler_edit_args=list(mapping_args),
+                        profiler_edit_args=list(mapping_args) + build_info_args,
                     )
                     LOG.info(
                         f"Created {output_profile_path.name} ({output_profile_path.stat().st_size} bytes)"

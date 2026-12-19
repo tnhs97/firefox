@@ -4,6 +4,8 @@
 
 package org.mozilla.fenix.ui.efficiency.helpers
 
+import org.mozilla.fenix.shortcut.AddToHomeScreenDialogTestTags
+
 /**
  * OverlayRegistry — known, dismissable overlays that can appear ON TOP of the app in a separate window and silently
  * block interaction (so a `moz*` verb reports "element not found" even though the target is on screen, just covered).
@@ -60,30 +62,32 @@ object OverlayRegistry {
         )
 
     /**
-     * "Add to Home screen" prompt. Two triggers, one UI: the automatic PWA onboarding prompt shown on a repeat visit to
-     * an installable site (PwaOnboardingObserver, fragment_pwa_onboarding.xml) and the explicit menu "Add app to home
-     * screen" dialog (fragment_create_shortcut.xml). Both expose the same res-ids (`add_button`/`cancel_button`), so
-     * one entry covers both. The automatic prompt pops over the page uninvited and covers the engine view, breaking
-     * navigation in tests that never asked to install anything (hit converting LoginsTest) — so it is dismissed here
-     * rather than suppressed per-test with a launch flag. Dismiss is `cancel_button`, which is side-effect-free (it
-     * does NOT pin a shortcut); never dismiss via `add_button`. A test that legitimately drives this prompt (e.g.
-     * installPWAFromTheMainMenuTest) locates its control successfully, so this fallback — which only fires on a locate
-     * miss — never engages.
+     * "Add to Home screen" prompt: the menu "Add app to home screen" dialog (AddToHomeScreenDialog). It covers the
+     * engine view, breaking navigation in tests that never asked to install anything (hit converting LoginsTest) — so
+     * it is dismissed here. Dismiss is the cancel button, which is side-effect-free (it does NOT pin a shortcut); never
+     * dismiss via the add button.
+     *
+     * This dialog is also a navigation destination (AddToHomeScreenComponent), so a test that legitimately drives it
+     * (e.g. verifyTheAddToHomeScreenSubMenuOptionTest) would be ambushed if this fallback fired during the dialog's own
+     * arrival: its readiness poll needs both buttons, and a pass landing mid-entrance — cancel up, add not yet — is
+     * unsatisfied and runs overlay dismissal, which would see the lone cancel button and cancel the dialog. The arrival
+     * check guards against this by excluding the page's own anchors from dismissal (see [BasePage.dismissOverlays]), so
+     * this entry only ever clears the prompt when it is genuinely an unwanted popup over some other screen.
      */
     val ADD_TO_HOME_SCREEN_PROMPT =
         BlockingOverlay(
             name = "Add to Home screen prompt",
             presence =
                 Selector(
-                    strategy = SelectorStrategy.UIAUTOMATOR_WITH_RES_ID,
-                    value = "cancel_button",
+                    strategy = SelectorStrategy.UIAUTOMATOR_WITH_COMPOSE_TAG,
+                    value = AddToHomeScreenDialogTestTags.CANCEL_BUTTON,
                     description = "Add to Home screen prompt cancel button",
                 ),
             dismiss =
                 listOf(
                     Selector(
-                        strategy = SelectorStrategy.UIAUTOMATOR_WITH_RES_ID,
-                        value = "cancel_button",
+                        strategy = SelectorStrategy.UIAUTOMATOR_WITH_COMPOSE_TAG,
+                        value = AddToHomeScreenDialogTestTags.CANCEL_BUTTON,
                         description = "Add to Home screen prompt cancel button",
                     )
                 ),

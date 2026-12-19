@@ -67,6 +67,7 @@ const lazy = XPCOMUtils.declareLazy({
   PERMISSION_L10N: "resource://gre/modules/ExtensionPermissionMessages.sys.mjs",
   permissionToL10nId:
     "resource://gre/modules/ExtensionPermissionMessages.sys.mjs",
+  GuardSets: "resource://gre/modules/ExtensionPermissions.sys.mjs",
   QuarantinedDomains: "resource://gre/modules/ExtensionPermissions.sys.mjs",
 
   resourceProtocol: () =>
@@ -215,7 +216,7 @@ const PERMS_NOT_IN_MV2 = new Set([
 ]);
 
 // Message included in warnings and errors related to privileged permissions and
-// privileged manifest properties. Provides a link to the firefox-source-docs.mozilla.org
+// privileged manifest properties. Provides a link to the https://source.firefox.dev/docs/
 // section related to developing and sign Privileged Add-ons.
 const PRIVILEGED_ADDONS_DEVDOCS_MESSAGE =
   "See https://mzl.la/3NS9KJd for more details about how to develop a privileged add-on.";
@@ -3758,7 +3759,7 @@ export class Extension extends ExtensionData {
   }
 
   get manifestCacheKey() {
-    return [this.id, this.version, Services.locale.appLocaleAsBCP47];
+    return [this.id, this.version, Services.locale.appLocale];
   }
 
   saveStartupData() {
@@ -3844,6 +3845,10 @@ export class Extension extends ExtensionData {
     return this.policy.privateBrowsingAllowed;
   }
 
+  get ownGuards() {
+    return lazy.GuardSets.getOwn(this);
+  }
+
   canAccessWindow(window) {
     return this.policy.canAccessWindow(window);
   }
@@ -3895,6 +3900,7 @@ export class Extension extends ExtensionData {
       ignoreQuarantine: this.ignoreQuarantine,
       hasRecommendedState: this.hasRecommendedState,
       temporarilyInstalled: this.temporarilyInstalled,
+      ownGuards: this.ownGuards,
     };
   }
 
@@ -4050,7 +4056,7 @@ export class Extension extends ExtensionData {
       let locales = await this.promiseLocales();
 
       let matches = Services.locale.negotiateLanguages(
-        Services.locale.appLocalesAsBCP47,
+        Services.locale.appLocales,
         Array.from(locales.keys()),
         this.defaultLocale
       );
@@ -4433,6 +4439,18 @@ export class Extension extends ExtensionData {
         });
         this.permissions.delete(SVG_CONTEXT_PROPERTIES_PERMISSION);
       }
+      updateCache = true;
+    }
+
+    // Drop the grant of the "trialML" permission, which is not supported
+    // anymore (it was removed along with the browser.trial.ml API).
+    const REMOVED_TRIAL_ML_PERMISSION = "trialML";
+    if (this.permissions.has(REMOVED_TRIAL_ML_PERMISSION)) {
+      lazy.ExtensionPermissions.remove(this.id, {
+        permissions: [REMOVED_TRIAL_ML_PERMISSION],
+        origins: [],
+      });
+      this.permissions.delete(REMOVED_TRIAL_ML_PERMISSION);
       updateCache = true;
     }
 

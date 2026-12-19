@@ -12,12 +12,7 @@
   }
 
   .wallpaper-grid-row {
-    column-gap: var(--space-large);
-
-    // @nova-cleanup (remove .nova-enabled class and move this rule to the style above)
-    .nova-enabled & {
-      column-gap: var(--space-medium);
-    }
+    column-gap: var(--space-medium);
   }
 }
 
@@ -27,49 +22,12 @@
   grid-template-columns: 1fr 1fr 1fr;
 }
 
-.category-header {
-  display: flex;
-  justify-content: space-between;
-
-  .wallpapers-reset {
-    margin: unset;
-  }
-
-  // @nova-cleanup (remove .nova-enabled class and instead move up these .wallpaper-reset styles to above. Don't add the justify-content: unset rule, just remove the current justify-content in .category-header when nova lands)
-  .nova-enabled & {
-    justify-content: unset;
-
-    .wallpapers-reset {
-      margin-block-end: var(--space-medium);
-      margin-inline-start: auto;
-    }
-  }
-}
-
-button.arrow-button {
-  background: url('chrome://global/skin/icons/arrow-left.svg') no-repeat left center;
-
-  &:dir(rtl) {
-    background: url('chrome://global/skin/icons/arrow-right.svg') no-repeat right center;
-  }
-
-  border: none;
-  cursor: pointer;
-  margin-block-end: var(--space-xlarge);
-  padding-inline-start: var(--space-xlarge);
-  -moz-context-properties: fill;
-  fill: currentColor;
-  min-height: 1rem;
-  margin-inline-start: var(--space-xsmall);
-  margin-block-start: var(--space-xsmall);
-}
-
 .wallpaper-input {
   appearance: none;
   background-clip: content-box;
   background-repeat: no-repeat;
   background-size: cover;
-  border-radius: var(--border-radius-medium);
+  border-radius: var(--border-radius-small);
   border: none;
   box-shadow: $shadow-secondary;
   cursor: pointer;
@@ -85,16 +43,16 @@ button.arrow-button {
   }
 
   &.theme-custom-wallpaper {
-    border: 2px dashed var(--border-color-default, #CFCFD8);
+    border: 2px dashed var(--border-color-default, #cfcfd8);
     box-shadow: none;
     position: relative;
 
     &::after {
-      content: '';
+      content: "";
       -moz-context-properties: fill;
       fill: var(--icon-color);
-      width: calc(var(--icon-size) * 1.25 ); // Custom size: ~20px;
-      height: calc(var(--icon-size) * 1.25 ); // Custom size: ~20px;
+      width: calc(var(--icon-size) * 1.25); // Custom size: ~20px;
+      height: calc(var(--icon-size) * 1.25); // Custom size: ~20px;
       display: block;
       position: absolute;
       inset-block-start: 50%;
@@ -110,15 +68,17 @@ button.arrow-button {
 
   &.theme-custom-wallpaper {
     &::after {
-      background: url('chrome://global/skin/icons/plus-20.svg') center no-repeat;
+      background: url("chrome://global/skin/icons/plus-20.svg") center no-repeat;
     }
   }
 
-  $wallpapers: dark-landscape, dark-color, dark-mountain, dark-panda, dark-sky, dark-beach, light-beach, light-color, light-landscape, light-mountain, light-panda, light-sky;
+  $wallpapers:
+    dark-landscape, dark-color, dark-mountain, dark-panda, dark-sky, dark-beach, light-beach, light-color, light-landscape, light-mountain, light-panda,
+    light-sky;
 
   @each $wallpaper in $wallpapers {
     &.#{$wallpaper} {
-      background-image: url('chrome://newtab/content/data/content/assets/wallpapers/#{$wallpaper}.avif')
+      background-image: url("chrome://newtab/content/data/content/assets/wallpapers/#{$wallpaper}.avif");
     }
   }
 
@@ -133,18 +93,13 @@ button.arrow-button {
     outline-color: var(--focus-outline-color);
     outline-offset: var(--focus-outline-offset);
   }
-
-  // @nova-cleanup (remove .nova-enabled class and move this rule to the style above)
-  .nova-enabled & {
-    border-radius: var(--border-radius-small);
-  }
 }
 
 .theme-custom-color-picker {
   background-color: var(--newtab-background-color-secondary);
   background-clip: content-box;
   border-radius: var(--border-radius-medium);
-  outline: 2px dashed var(--border-color-default, #CFCFD8);
+  outline: 2px dashed var(--border-color-default, #cfcfd8);
   outline-offset: 2px;
   position: relative;
 
@@ -194,14 +149,14 @@ button.arrow-button {
     color-scheme: dark;
 
     @media (prefers-color-scheme: dark) {
-      color: #FBFBFE; // var(--color-gray-0);
+      color: #fbfbfe; // var(--color-gray-0);
     }
   }
 
   // Color Picker Icon
   &::after {
-    background: url('chrome://global/skin/icons/color-picker-20.svg') center no-repeat;
-    content: '';
+    background: url("chrome://global/skin/icons/color-picker-20.svg") center no-repeat;
+    content: "";
     -moz-context-properties: fill;
     fill: var(--icon-color);
     width: calc(var(--icon-size) * 1.25); // Custom size: ~20px;
@@ -397,25 +352,6 @@ button.arrow-button {
   }
 }
 
-.wallpapers-reset {
-  background: none;
-  border: none;
-  text-decoration: underline;
-  margin-inline: auto;
-  display: block;
-  font-size: var(--font-size-small);
-  color: var(--newtab-text-primary-color);
-  cursor: pointer;
-
-  &:hover {
-    text-decoration: none;
-  }
-
-  &:focus-visible {
-    outline-offset: -2px;
-  }
-}
-
 // Bug 1947813 - Custom Upload Error Message
 .custom-wallpaper-error {
   padding-block-start: var(--space-xlarge);
@@ -472,7 +408,7 @@ button.arrow-button {
     box-shadow:
       inset 0 0 0 2px var(--newtab-background-color-secondary),
       inset 0 0 0 5px var(--color-accent-primary);
-    content: '';
+    content: "";
     inset: 0;
     pointer-events: none;
     position: absolute;

@@ -39,7 +39,6 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
-#include <memory>
 #include <new>
 #include <numeric>
 #include <tuple>
@@ -69,6 +68,7 @@
 #include "mozilla/Logging.h"
 #include "mozilla/MathAlgorithms.h"
 #include "mozilla/Maybe.h"
+#include "mozilla/Monitor.h"
 #include "mozilla/Mutex.h"
 #include "mozilla/NotNull.h"
 #include "mozilla/Now.h"
@@ -139,6 +139,7 @@
 #include "nsDebug.h"
 #include "nsDirectoryServiceUtils.h"
 #include "nsError.h"
+#include "nsIBackgroundTasksRunner.h"
 #include "nsIBinaryInputStream.h"
 #include "nsIBinaryOutputStream.h"
 #include "nsIClearDataService.h"
@@ -2231,9 +2232,12 @@ uint64_t QuotaManager::CollectOriginsForEviction(
         // Also, unlike a website the extensions are explicitly installed and
         // uninstalled by the user and all data associated to the extension
         // principal will be completely removed once the addon is uninstalled.
+        //
+        // The same applies to ai: origins, which hold AI-generated content
+        // that is only removed when the page or task owning it is deleted.
         if (originInfo->mGroupInfo->mPersistenceType !=
                 PERSISTENCE_TYPE_TEMPORARY &&
-            originInfo->IsExtensionOrigin()) {
+            originInfo->IsNonEvictableOrigin()) {
           continue;
         }
 
@@ -2900,19 +2904,67 @@ void QuotaManager::DecreaseUsageForClient(const ClientMetadata& aClientMetadata,
   originInfo->LockedDecreaseUsage(aClientMetadata.mClientType, aSize, lock);
 }
 
+namespace {
+
+Result<OriginCacheMap, nsresult> LoadOriginCacheIntoMap(
+    mozIStorageConnection& aConnection, PersistenceType aPersistenceType,
+    const Maybe<nsCString>& aOrigin);
+
+}  // namespace
+
 void QuotaManager::ResetUsageForClient(const ClientMetadata& aClientMetadata) {
   MOZ_ASSERT(!NS_IsMainThread());
   MOZ_ASSERT(IsBestEffortPersistenceType(aClientMetadata.mPersistenceType));
 
-  DirtyTrackingAutoLock lock(
-      mQuotaMutex, mGroupInfoPairs,
-      static_cast<const OriginMetadata&>(aClientMetadata));
-  if (!lock.IsValid()) {
+  {
+    DirtyTrackingAutoLock lock(
+        mQuotaMutex, mGroupInfoPairs,
+        static_cast<const OriginMetadata&>(aClientMetadata));
+    if (lock.IsValid()) {
+      RefPtr<OriginInfo> originInfo = lock.GetOriginInfo();
+      originInfo->LockedResetUsageForClient(aClientMetadata.mClientType, lock);
+      return;
+    }
+  }
+
+  // The origin is not in memory, so its row in the storage database is the
+  // only record of the client's usage. Zero it there and mark the row
+  // accessed and dirty so the next initialization loads and rescans the
+  // origin. Private origins never have a row.
+  AssertIsOnIOThread();
+
+  if (aClientMetadata.mIsPrivate) {
     return;
   }
 
-  RefPtr<OriginInfo> originInfo = lock.GetOriginInfo();
-  originInfo->LockedResetUsageForClient(aClientMetadata.mClientType, lock);
+  QM_WARNONLY_TRY(([this, &aClientMetadata]() -> Result<Ok, nsresult> {
+    QM_TRY_UNWRAP(auto cacheMap,
+                  LoadOriginCacheIntoMap(*mStorageConnection,
+                                         aClientMetadata.mPersistenceType,
+                                         Some(aClientMetadata.mOrigin)));
+
+    auto maybeMetadata = cacheMap.Extract(aClientMetadata.mPersistenceType,
+                                          aClientMetadata.mOrigin);
+    if (maybeMetadata.isNothing()) {
+      return Ok{};
+    }
+
+    auto metadata = maybeMetadata.extract();
+
+    const int64_t size =
+        metadata.mClientUsages[aClientMetadata.mClientType].valueOr(0);
+    metadata.mClientUsages[aClientMetadata.mClientType].reset();
+    metadata.mOriginUsage -= size;
+    QM_ASSERT_NOT_NEGATIVE(metadata.mOriginUsage);
+    metadata.mOriginUsage = std::max<int64_t>(metadata.mOriginUsage, 0);
+
+    metadata.mAccessed = true;
+    metadata.mDirty = true;
+
+    QM_TRY(MOZ_TO_RESULT(UpdateOriginMetadata(metadata)));
+
+    return Ok{};
+  }()));
 }
 
 UsageInfo QuotaManager::GetUsageForClient(PersistenceType aPersistenceType,
@@ -3487,7 +3539,9 @@ void QuotaManager::UnloadQuota() {
 
           auto metadata = originInfo->LockedFlattenToFullOriginMetadata();
 
-          if (originInfo->LockedDirty()) {
+          // A leased origin may still be written to; keep its dirty flag on
+          // disk so the next startup rescans it.
+          if (originInfo->LockedDirty() && !originInfo->LockedHasWriteLease()) {
             // In-memory state diverged from disk: write the .metadata-v2
             // file and upsert the origin row in the cache DB.
             QM_WARNONLY_TRY_UNWRAP(auto originDirectory,
@@ -3934,6 +3988,10 @@ bool QuotaManager::IsOriginEncrypted(const OriginMetadata& aOriginMetadata) {
 void QuotaManager::PersistOrigin(const OriginMetadata& aOriginMetadata) {
   AssertIsOnIOThread();
 
+  // Callers only persist origins that are initialized in memory and hold a
+  // directory lock on the origin, so the OriginInfo is found here. The lock
+  // can still end up invalid if the origin is removed while the lock records
+  // the dirty flag, in which case there is nothing left to update.
   DirtyTrackingAutoLock lock(mQuotaMutex, mGroupInfoPairs, aOriginMetadata);
   if (!lock.IsValid()) {
     return;
@@ -4063,8 +4121,11 @@ QuotaManager::GetOrCreateTemporaryOriginDirectory(
     QM_TRY(MOZ_TO_RESULT(
         CreateDirectoryMetadata2(*directory, fullOriginMetadata)));
 
-    WithOriginInfo(aOriginMetadata, [](const auto& originInfo) {
+    WithOriginInfo(aOriginMetadata, [dirty](const auto& originInfo) {
       originInfo->LockedClearCacheRowStale();
+      if (dirty) {
+        originInfo->LockedMarkDirtyOnDisk();
+      }
     });
   }
 
@@ -4113,10 +4174,7 @@ nsresult QuotaManager::CreateDirectoryMetadata2(
   QM_TRY(MOZ_TO_RESULT(
       stream->WriteStringZ(aFullOriginMetadata.mStorageOrigin.get())));
 
-  // Legacy field, previously used for isPrivate (and before that, for isApp).
-  // The value is no longer used, but we continue writing the correct isPrivate
-  // value (true or false) to preserve compatibility with older builds that may
-  // still expect it.
+  // Formerly used for isApp.
   QM_TRY(MOZ_TO_RESULT(stream->WriteBoolean(aFullOriginMetadata.mIsPrivate)));
 
   QM_TRY(MOZ_TO_RESULT(stream->Write32(kMetadataSentinel)));
@@ -4200,10 +4258,11 @@ nsresult QuotaManager::RestoreDirectoryMetadata2(nsIFile* aDirectory) {
   return NS_OK;
 }
 
-// Reads the .metadata-v2 file of an origin directory. Only the storage origin
-// and the persisted flag are taken from the file; everything else in it is
-// legacy or recovery-irrelevant data. The remaining fields are still parsed so
-// that a truncated or garbled file is detected and restored by the caller.
+// Reads the .metadata-v2 file of an origin directory. Only the storage origin,
+// the persisted flag and the private browsing flag are taken from the file;
+// everything else in it is legacy or recovery-irrelevant data. The remaining
+// fields are still parsed so that a truncated or garbled file is detected and
+// restored by the caller.
 Result<FullOriginMetadata, nsresult> ReadFullOriginMetadataFromMetadataV2File(
     nsIFile* aDirectory) {
   MOZ_ASSERT(!NS_IsMainThread());
@@ -4235,10 +4294,9 @@ Result<FullOriginMetadata, nsresult> ReadFullOriginMetadataFromMetadataV2File(
   const auto extraInfo = ScopedLogExtraInfo{
       ScopedLogExtraInfo::kTagStorageOriginTainted, storageOrigin};
 
-  // Legacy isPrivate (and before that, isApp) field.
-  QM_TRY_INSPECT(const bool& unusedIsPrivate,
-                 MOZ_TO_RESULT_INVOKE_MEMBER(binaryStream, ReadBoolean));
-  (void)unusedIsPrivate;
+  // Formerly used for isApp.
+  QM_TRY_UNWRAP(fullOriginMetadata.mIsPrivate,
+                MOZ_TO_RESULT_INVOKE_MEMBER(binaryStream, ReadBoolean));
 
   QM_VERBOSEONLY_TRY_UNWRAP(const auto sentinel,
                             MOZ_TO_RESULT_INVOKE_MEMBER(binaryStream, Read32));
@@ -4465,6 +4523,17 @@ Result<Ok, nsresult> DeleteStaleOriginRows(mozIStorageConnection& aConnection,
   return Ok{};
 }
 
+class WriteLeaseAcquisition final {
+ public:
+  NS_INLINE_DECL_THREADSAFE_REFCOUNTING(WriteLeaseAcquisition)
+
+  Monitor mMonitor{"QuotaManager::AcquireWriteLeaseSync"};
+  Maybe<Result<WriteLease, nsresult>> mResult MOZ_GUARDED_BY(mMonitor);
+
+ private:
+  ~WriteLeaseAcquisition() = default;
+};
+
 }  // namespace
 
 Result<FullOriginMetadata, nsresult> QuotaManager::LoadFullOriginMetadata(
@@ -4477,6 +4546,13 @@ Result<FullOriginMetadata, nsresult> QuotaManager::LoadFullOriginMetadata(
                 ReadFullOriginMetadataFromMetadataV2File(aDirectory));
 
   fullOriginMetadata.mPersistenceType = aPersistenceType;
+
+  // A private browsing origin outside the private repository is a leftover
+  // that the caller removes; its storage origin cannot be resolved anymore.
+  if (fullOriginMetadata.mIsPrivate &&
+      aPersistenceType != PERSISTENCE_TYPE_PRIVATE) {
+    return fullOriginMetadata;
+  }
 
   const auto extraInfo =
       ScopedLogExtraInfo{ScopedLogExtraInfo::kTagStorageOriginTainted,
@@ -4673,7 +4749,8 @@ template <typename OriginFunc>
 Result<Ok, nsresult> QuotaManager::InitializeOriginDirectory(
     const nsCOMPtr<nsIFile>& aChildDirectory, const nsAutoString& aLeafName,
     PersistenceType aPersistenceType,
-    nsTArray<RenameAndInitInfo>& aRenameAndInitInfos, OriginFunc&& aOriginFunc,
+    nsTArray<RenameAndInitInfo>& aRenameAndInitInfos,
+    nsTArray<nsCOMPtr<nsIFile>>& aDirectoriesToRemove, OriginFunc&& aOriginFunc,
     OriginCacheMap& aCacheMap) {
   QM_TRY_UNWRAP(
       auto maybeMetadata,
@@ -4702,6 +4779,22 @@ Result<Ok, nsresult> QuotaManager::InitializeOriginDirectory(
   auto metadata = maybeMetadata.extract();
 
   MOZ_ASSERT(metadata.mPersistenceType == aPersistenceType);
+
+  // Private browsing origins belong only in the private repository. Profiles
+  // that predate it can still hold such directories in the other
+  // repositories, so remove them here. The leaf name is deliberately not
+  // logged: it is the private browsing origin in the clear.
+  // TODO: A private browsing origin directory without a metadata file gets
+  // restored above before being removed here, which writes a .metadata-v2
+  // file and registers a UUID storage origin mapping for nothing. Detecting
+  // the private browsing attribute in the directory name before restoring
+  // would avoid that work.
+  if (metadata.mIsPrivate) {
+    QM_WARNING("Removing private browsing origin directory from %s repository",
+               PersistenceTypeToString(aPersistenceType).get());
+    aDirectoriesToRemove.AppendElement(aChildDirectory);
+    return Ok{};
+  }
 
   const auto extraInfo = ScopedLogExtraInfo{
       ScopedLogExtraInfo::kTagStorageOriginTainted, metadata.mStorageOrigin};
@@ -4776,7 +4869,8 @@ Result<Ok, nsresult> QuotaManager::InitializeOriginDirectory(
 template <typename OriginFunc>
 Result<Ok, nsresult> QuotaManager::ResolveRepositoryEntry(
     const nsCOMPtr<nsIFile>& aChildDirectory, PersistenceType aPersistenceType,
-    nsTArray<RenameAndInitInfo>& aRenameAndInitInfos, OriginFunc&& aOriginFunc,
+    nsTArray<RenameAndInitInfo>& aRenameAndInitInfos,
+    nsTArray<nsCOMPtr<nsIFile>>& aDirectoriesToRemove, OriginFunc&& aOriginFunc,
     OriginCacheMap& aCacheMap) {
   QM_TRY_INSPECT(const auto& leafName,
                  MOZ_TO_RESULT_INVOKE_MEMBER_TYPED(
@@ -4788,7 +4882,8 @@ Result<Ok, nsresult> QuotaManager::ResolveRepositoryEntry(
     case nsIFileKind::ExistsAsDirectory: {
       QM_TRY(InitializeOriginDirectory(
           aChildDirectory, leafName, aPersistenceType, aRenameAndInitInfos,
-          std::forward<OriginFunc>(aOriginFunc), aCacheMap));
+          aDirectoriesToRemove, std::forward<OriginFunc>(aOriginFunc),
+          aCacheMap));
       break;
     }
     case nsIFileKind::ExistsAsFile:
@@ -4874,6 +4969,7 @@ nsresult QuotaManager::InitializeRepository(PersistenceType aPersistenceType,
   };
 
   nsTArray<RenameAndInitInfo> renameAndInitInfos;
+  nsTArray<nsCOMPtr<nsIFile>> directoriesToRemove;
 
   QM_TRY(([&]() -> Result<Ok, nsresult> {
     QM_TRY(
@@ -4887,10 +4983,11 @@ nsresult QuotaManager::InitializeRepository(PersistenceType aPersistenceType,
               nsCOMPtr<nsIFile> childDirectory = std::move(aChildDirectory);
 
               QM_TRY(([this, &iterations, &childDirectory, &renameAndInitInfos,
-                       aPersistenceType, &aOriginFunc,
+                       &directoriesToRemove, aPersistenceType, &aOriginFunc,
                        &cacheMap]() -> Result<Ok, nsresult> {
                        QM_TRY(ResolveRepositoryEntry(
                            childDirectory, aPersistenceType, renameAndInitInfos,
+                           directoriesToRemove,
                            std::forward<OriginFunc>(aOriginFunc), cacheMap));
 
                        iterations++;
@@ -4905,6 +5002,12 @@ nsresult QuotaManager::InitializeRepository(PersistenceType aPersistenceType,
 
     return Ok{};
   }()));
+
+  // RemoveOriginDirectory deletes directly here; it only defers to the
+  // to-be-removed directory once shutdown teardown has begun.
+  for (const auto& directoryToRemove : directoriesToRemove) {
+    QM_WARNONLY_TRY(RemoveOriginDirectory(*directoryToRemove));
+  }
 
   for (auto& info : renameAndInitInfos) {
     QM_TRY(([&]() -> Result<Ok, nsresult> {
@@ -6587,6 +6690,19 @@ RefPtr<BoolPromise> QuotaManager::TemporaryStorageInitialized() {
   return temporaryStorageInitializedOp->OnResults();
 }
 
+RefPtr<BoolPromise> QuotaManager::FlushDirtyOriginInfosForTesting() {
+  AssertIsOnOwningThread();
+
+  auto flushDirtyOriginInfosOp =
+      CreateFlushDirtyOriginInfosOp(WrapMovingNotNullUnchecked(this));
+
+  RegisterNormalOriginOp(*flushDirtyOriginInfosOp);
+
+  flushDirtyOriginInfosOp->RunImmediately();
+
+  return flushDirtyOriginInfosOp->OnResults();
+}
+
 void QuotaManager::FlushDirtyOriginInfos() {
   AssertIsOnIOThread();
   MOZ_ASSERT(mStorageConnection);
@@ -6629,6 +6745,13 @@ void QuotaManager::FlushDirtyOriginInfos() {
     }
 
     if (!IsOriginInitialized(groupInfo->GetPersistenceType(), info->Origin())) {
+      itemsToRequeue.AppendElement(std::move(info));
+      continue;
+    }
+
+    // A client may be writing; keep the dirty flag on disk until the last
+    // lease is released.
+    if (info->LockedHasWriteLease()) {
       itemsToRequeue.AppendElement(std::move(info));
       continue;
     }
@@ -8246,106 +8369,320 @@ RefPtr<BoolPromise> QuotaManager::InitializeAllTemporaryOrigins() {
   return promise;
 }
 
-nsresult QuotaManager::FlagOriginInfoAsDirtyOnDisk(
-    DirtyTrackingAutoLock& aProofOfLock,
-    const OriginStateMetadata& aStateMetadata) {
+Result<bool, nsresult> QuotaManager::FlagOriginInfoAsDirtyOnDisk(
+    const OriginMetadata& aOriginMetadata) {
+  AssertIsOnIOThread();
   AssertNotCurrentThreadOwnsQuotaMutex();
 
-  struct SharedState {
-    mozilla::Mutex mMutex;
-    mozilla::CondVar mCondVar;
-    nsresult mResult;
-    std::atomic<bool> mDone;
+  if (!IsStorageInitializedInternal() ||
+      !IsTemporaryStorageInitializedInternal()) {
+    return Err(NS_ERROR_NOT_INITIALIZED);
+  }
 
-    SharedState()
-        : mMutex("FlagOriginInfoAsDirtyOnDisk"),
-          mCondVar(mMutex, "FlagOriginInfoAsDirtyOnDisk::CondVar"),
-          mResult(NS_OK),
-          mDone(false) {}
+  QM_TRY(ArtificialFailure(
+      nsIQuotaArtificialFailure::CATEGORY_FLAG_ORIGIN_INFO_AS_DIRTY));
 
-    void Done(nsresult result) {
-      MutexAutoLock lock(mMutex);
-      mResult = result;
-      mDone = true;
-      mCondVar.Notify();
+  MOZ_ASSERT(mStorageConnection);
+
+#ifdef DEBUG
+  {
+    // The update must auto-commit; an enclosing transaction could roll back
+    // the dirty flag after the caller has started modifying the origin.
+    bool transactionInProgress = false;
+    MOZ_ALWAYS_SUCCEEDS(
+        mStorageConnection->GetTransactionInProgress(&transactionInProgress));
+    MOZ_ASSERT(!transactionInProgress);
+  }
+#endif
+
+  if (mFlagOriginInfoAsDirtyStmt) {
+    MOZ_ALWAYS_SUCCEEDS(mFlagOriginInfoAsDirtyStmt->Reset());
+  } else {
+    QM_TRY_UNWRAP(
+        mFlagOriginInfoAsDirtyStmt,
+        MOZ_TO_RESULT_INVOKE_MEMBER_TYPED(
+            nsCOMPtr<mozIStorageStatement>, mStorageConnection, CreateStatement,
+            "UPDATE origin SET metadata_flags = metadata_flags | :dirty_flag "
+            "WHERE repository_id = :repository_id AND origin = :origin;"_ns));
+  }
+
+  QM_TRY(MOZ_TO_RESULT(mFlagOriginInfoAsDirtyStmt->BindInt32ByName(
+      "dirty_flag"_ns, DirectoryMetadataFlags::Dirty)));
+  QM_TRY(MOZ_TO_RESULT(mFlagOriginInfoAsDirtyStmt->BindInt32ByName(
+      "repository_id"_ns, aOriginMetadata.mPersistenceType)));
+  QM_TRY(MOZ_TO_RESULT(mFlagOriginInfoAsDirtyStmt->BindUTF8StringByName(
+      "origin"_ns, aOriginMetadata.mOrigin)));
+  QM_TRY(MOZ_TO_RESULT(mFlagOriginInfoAsDirtyStmt->Execute()));
+
+  int32_t affectedRows = 0;
+  QM_TRY(MOZ_TO_RESULT(mStorageConnection->GetAffectedRows(&affectedRows)));
+  if (affectedRows) {
+    return false;
+  }
+
+  // A directory scan can initialize quota before its cache row is flushed.
+  auto metadata = GetFullOriginMetadata(aOriginMetadata);
+  QM_TRY(OkIf(metadata.isSome()), Err(NS_ERROR_NOT_AVAILABLE));
+
+  metadata->mAccessed = true;
+  metadata->mDirty = true;
+  QM_TRY(mOriginUpserter->Refresh(*metadata));
+
+  return true;
+}
+
+nsresult QuotaManager::MarkOriginDirtyOnDisk(
+    const OriginMetadata& aOriginMetadata, OriginInfo& aOriginInfo) {
+  AssertIsOnIOThread();
+  AssertNotCurrentThreadOwnsQuotaMutex();
+
+  QM_TRY_INSPECT(const bool& rowUpserted,
+                 FlagOriginInfoAsDirtyOnDisk(aOriginMetadata));
+
+  MutexAutoLock lock(mQuotaMutex);
+
+  // The directory lock held by the caller keeps the origin from being cleared
+  // or evicted while the mutex was not held; a detached OriginInfo here means
+  // that precondition was violated, and nothing may be mutated.
+  QM_TRY(OkIf(aOriginInfo.GetGroupInfo()), NS_ERROR_NOT_AVAILABLE);
+
+  aOriginInfo.LockedMarkDirtyOnDisk();
+  if (rowUpserted) {
+    aOriginInfo.LockedClearCacheRowStale();
+  }
+
+  return NS_OK;
+}
+
+WriteLease::WriteLease() = default;
+
+WriteLease::WriteLease(RefPtr<OriginInfo> aOriginInfo)
+    : mOriginInfo(std::move(aOriginInfo)) {}
+
+WriteLease::WriteLease(WriteLease&& aOther) noexcept
+    : mOriginInfo(std::move(aOther.mOriginInfo)) {
+  aOther.mOriginInfo = nullptr;
+}
+
+WriteLease& WriteLease::operator=(WriteLease&& aOther) noexcept {
+  if (this != &aOther) {
+    WriteLease released(std::move(*this));
+    mOriginInfo = std::move(aOther.mOriginInfo);
+    aOther.mOriginInfo = nullptr;
+  }
+  return *this;
+}
+
+WriteLease::~WriteLease() {
+  if (!mOriginInfo) {
+    return;
+  }
+
+  if (QuotaManager* quotaManager = QuotaManager::Get()) {
+    quotaManager->ReleaseWriteLease(std::move(mOriginInfo));
+  }
+}
+
+Maybe<WriteLease> QuotaManager::LockedTryAcquireWriteLease(
+    const OriginMetadata& aOriginMetadata) {
+  AssertCurrentThreadOwnsQuotaMutex();
+
+  // Persistent storage has no quota tracking and nothing to protect.
+  if (!IsBestEffortPersistenceType(aOriginMetadata.mPersistenceType)) {
+    return Some(WriteLease());
+  }
+
+  RefPtr<OriginInfo> originInfo =
+      LockedGetOriginInfo(aOriginMetadata.mPersistenceType, aOriginMetadata);
+  if (!originInfo) {
+    return Some(WriteLease());
+  }
+
+  if (originInfo->LockedDirtyOnDisk()) {
+    originInfo->LockedAcquireWriteLease();
+    return Some(WriteLease(std::move(originInfo)));
+  }
+
+  // Private origins have no row in the storage database. Origins without a
+  // directory have no row yet either; the row is created with the dirty
+  // flag taken from the OriginInfo once the directory is created.
+  if (originInfo->IsPrivate() || !originInfo->LockedDirectoryExists()) {
+    originInfo->LockedAcquireWriteLease();
+    originInfo->LockedMarkDirty();
+    return Some(WriteLease(std::move(originInfo)));
+  }
+
+  return Nothing();
+}
+
+Maybe<WriteLease> QuotaManager::TryAcquireWriteLease(
+    const OriginMetadata& aOriginMetadata) {
+  MutexAutoLock lock(mQuotaMutex);
+  return LockedTryAcquireWriteLease(aOriginMetadata);
+}
+
+RefPtr<QuotaManager::WriteLeasePromise> QuotaManager::AcquireWriteLease(
+    const OriginMetadata& aOriginMetadata) {
+  MOZ_ASSERT(GetCurrentSerialEventTarget());
+  MOZ_ASSERT(!IsOnIOThread());
+
+  WriteLease lease;
+  RefPtr<OriginInfo> originInfo;
+  {
+    MutexAutoLock lock(mQuotaMutex);
+
+    Maybe<WriteLease> fastLease = LockedTryAcquireWriteLease(aOriginMetadata);
+    if (fastLease) {
+      return WriteLeasePromise::CreateAndResolve(std::move(*fastLease),
+                                                 __func__);
     }
 
-    nsresult WaitForResult() {
-      MutexAutoLock lock(mMutex);
-      while (!mDone) {
-        mCondVar.Wait();
-      }
+    originInfo =
+        LockedGetOriginInfo(aOriginMetadata.mPersistenceType, aOriginMetadata);
+    MOZ_ASSERT(originInfo);
 
-      return mResult;
-    }
-  };
+    originInfo->LockedAcquireWriteLease();
+    lease = WriteLease(originInfo);
+  }
 
-  auto sharedState = std::make_shared<SharedState>();
+  auto promise = MakeRefPtr<BoolPromise::Private>(__func__);
 
-  RefPtr<OriginInfo> originInfo = aProofOfLock.GetOriginInfo();
-  uint32_t metadataFlags =
-      aStateMetadata.ToMetadataFlags(originInfo->IsEncrypted());
-  int64_t lastAccessTime = aStateMetadata.mLastAccessTime;
+  // QuotaManager is not thread-safe refcounted, so the IO thread lambda must
+  // not hold a RefPtr to it.
   nsCOMPtr<nsIRunnable> runnable = NS_NewRunnableFunction(
-      "QuotaManager::FlagOriginInfoAsDirtyOnDisk",
-      [sharedState, originInfo = std::move(originInfo), metadataFlags,
-       lastAccessTime]() mutable {
-        AssertIsOnIOThread();
-
-        QuotaManager* self = QuotaManager::Get();
-        if (!self) {
-          sharedState->Done(NS_ERROR_ILLEGAL_DURING_SHUTDOWN);
+      "QuotaManager::AcquireWriteLease",
+      [aOriginMetadata, originInfo, promise]() {
+        QuotaManager* quotaManager = QuotaManager::Get();
+        if (!quotaManager) {
+          promise->Reject(NS_ERROR_ILLEGAL_DURING_SHUTDOWN, __func__);
           return;
         }
 
-        nsresult result = NS_OK;
-        do {
-          if (!self->IsStorageInitializedInternal() ||
-              !self->IsTemporaryStorageInitializedInternal()) {
-            QM_LOG(("FlagOriginInfoAsDirtyOnDisk: storage not initialized"));
-            result = NS_ERROR_NOT_INITIALIZED;
-            break;
-          }
+        nsresult rv =
+            quotaManager->MarkOriginDirtyOnDisk(aOriginMetadata, *originInfo);
+        if (NS_FAILED(rv)) {
+          promise->Reject(rv, __func__);
+          return;
+        }
 
-          result = originInfo->UpdateDirtyMetadata(
-              self->mStorageConnection, metadataFlags, lastAccessTime);
-        } while (false);
-
-        sharedState->Done(result);
+        promise->Resolve(true, __func__);
       });
-
-  if (IsOnIOThread()) {
-    // If we are already on the IO thread, run the task directly to avoid
-    // deadlock.
-    runnable->Run();
-    return sharedState->WaitForResult();
+  nsresult rv = [&]() -> nsresult {
+    QM_TRY(ArtificialFailure(
+        nsIQuotaArtificialFailure::CATEGORY_ACQUIRE_WRITE_LEASE_DISPATCH));
+    return mIOThread->get()->Dispatch(runnable.forget());
+  }();
+  if (NS_FAILED(rv)) {
+    promise->Reject(rv, __func__);
   }
 
-  nsresult rv = mIOThread->get()->Dispatch(runnable, NS_DISPATCH_NORMAL);
-  if (NS_WARN_IF(NS_FAILED(rv))) {
-    return rv;
-  }
+  return promise->Then(
+      GetCurrentSerialEventTarget(), __func__,
+      [lease = std::move(lease)](
+          const BoolPromise::ResolveOrRejectValue& aValue) mutable {
+        if (aValue.IsReject()) {
+          return WriteLeasePromise::CreateAndReject(aValue.RejectValue(),
+                                                    __func__);
+        }
 
-  const auto result = sharedState->WaitForResult();
-  return result;
+        return WriteLeasePromise::CreateAndResolve(std::move(lease), __func__);
+      });
 }
 
-void QuotaManager::RegisterDirtyOriginInfo(
-    DirtyTrackingAutoLock& aProofOfLock) {
-  MOZ_DIAGNOSTIC_ASSERT(aProofOfLock.IsValid());
+void QuotaManager::ReleaseWriteLease(RefPtr<OriginInfo> aOriginInfo) {
+  MOZ_ASSERT(aOriginInfo);
+  AssertNotCurrentThreadOwnsQuotaMutex();
+
+  MutexAutoLock lock(mQuotaMutex);
+  aOriginInfo->LockedReleaseWriteLease();
+}
+
+Result<WriteLease, nsresult> QuotaManager::AcquireWriteLeaseSync(
+    const OriginMetadata& aOriginMetadata) {
+  MOZ_DIAGNOSTIC_ASSERT(!NS_IsMainThread());
+  MOZ_DIAGNOSTIC_ASSERT(!IsOnBackgroundThread());
+  MOZ_DIAGNOSTIC_ASSERT(!IsOnIOThread());
+  AssertNotCurrentThreadOwnsQuotaMutex();
+
+  if (auto lease = TryAcquireWriteLease(aOriginMetadata)) {
+    return std::move(*lease);
+  }
+
+  auto acquisition = MakeRefPtr<WriteLeaseAcquisition>();
+  nsCOMPtr<nsIRunnable> runnable = NS_NewRunnableFunction(
+      "QuotaManager::AcquireWriteLeaseSync", [aOriginMetadata, acquisition] {
+        QuotaManager* quotaManager = QuotaManager::Get();
+        auto result =
+            quotaManager
+                ? quotaManager->AcquireWriteLeaseOnIOThread(aOriginMetadata)
+                : Result<WriteLease, nsresult>(
+                      Err(NS_ERROR_ILLEGAL_DURING_SHUTDOWN));
+        MonitorAutoLock lock(acquisition->mMonitor);
+        acquisition->mResult.emplace(std::move(result));
+        lock.Notify();
+      });
+
+  QM_TRY(ArtificialFailure(
+      nsIQuotaArtificialFailure::CATEGORY_ACQUIRE_WRITE_LEASE_DISPATCH));
+  QM_TRY(MOZ_TO_RESULT(mIOThread->get()->Dispatch(runnable.forget())));
+
+  MonitorAutoLock lock(acquisition->mMonitor);
+  while (!acquisition->mResult) {
+    lock.Wait();
+  }
+  return acquisition->mResult.extract();
+}
+
+Result<WriteLease, nsresult> QuotaManager::AcquireWriteLeaseOnIOThread(
+    const OriginMetadata& aOriginMetadata) {
+  AssertIsOnIOThread();
+  MOZ_ASSERT(IsBestEffortPersistenceType(aOriginMetadata.mPersistenceType));
+  AssertNotCurrentThreadOwnsQuotaMutex();
+
+  RefPtr<OriginInfo> originInfo;
+  {
+    MutexAutoLock lock(mQuotaMutex);
+
+    originInfo =
+        LockedGetOriginInfo(aOriginMetadata.mPersistenceType, aOriginMetadata);
+    QM_TRY(OkIf(originInfo), Err(NS_ERROR_NOT_AVAILABLE));
+
+    if (originInfo->LockedDirtyOnDisk()) {
+      originInfo->LockedAcquireWriteLease();
+      return WriteLease(std::move(originInfo));
+    }
+
+    // See LockedTryAcquireWriteLease for why these need no row update.
+    if (originInfo->IsPrivate() || !originInfo->LockedDirectoryExists()) {
+      originInfo->LockedMarkDirty();
+      originInfo->LockedAcquireWriteLease();
+      return WriteLease(std::move(originInfo));
+    }
+  }
+
+  QM_TRY(MOZ_TO_RESULT(MarkOriginDirtyOnDisk(aOriginMetadata, *originInfo)));
+
+  MutexAutoLock lock(mQuotaMutex);
+
+  originInfo->LockedAcquireWriteLease();
+
+  return WriteLease(std::move(originInfo));
+}
+
+void QuotaManager::RegisterDirtyOriginInfo(RefPtr<OriginInfo> aOriginInfo) {
+  AssertCurrentThreadOwnsQuotaMutex();
+  MOZ_ASSERT(aOriginInfo);
 
   if (mUsageModificationDisabled.load()) {
     return;
   }
 
-  auto originInfo = aProofOfLock.GetOriginInfo();
-
-  if (originInfo->IsPrivate()) {
+  if (aOriginInfo->IsPrivate()) {
     return;
   }
 
   auto* message = new UnboundedMPSCQueue<RefPtr<OriginInfo>>::Message();
-  message->data = std::move(originInfo);
+  message->data = std::move(aOriginInfo);
   mDirtyOriginInfos.Push(message);
 }
 
@@ -8743,13 +9080,57 @@ void QuotaManager::ShutdownStorageInternal() {
 
     ReleaseIOThreadObjects();
 
+    CleanupToBeRemovedDirectory();
+
     mOriginUpserter = nullptr;
+    mFlagOriginInfoAsDirtyStmt = nullptr;
     mStorageConnection = nullptr;
     mCacheUsable = false;
     mCacheRequiresFullScan = false;
   }
 
   mInitializationInfo.ResetFirstInitializationAttempts();
+}
+
+void QuotaManager::CleanupToBeRemovedDirectory() {
+  AssertIsOnIOThread();
+
+  QM_TRY_INSPECT(const auto& directory,
+                 QM_NewLocalFile(*mToBeRemovedStoragePath), QM_VOID);
+
+  QM_TRY_INSPECT(const auto& dirEntryKind, GetDirEntryKind(*directory),
+                 QM_VOID);
+  if (dirEntryKind != nsIFileKind::ExistsAsDirectory) {
+    return;
+  }
+
+#ifdef MOZ_BACKGROUNDTASKS
+  if (StaticPrefs::dom_quotaManager_backgroundTask_enabled()) {
+    QM_TRY_INSPECT(
+        const auto& entries,
+        MOZ_TO_RESULT_INVOKE_MEMBER_TYPED(nsCOMPtr<nsIDirectoryEnumerator>,
+                                          directory, GetDirectoryEntries),
+        QM_VOID);
+    QM_TRY_INSPECT(const bool& hasChildren,
+                   MOZ_TO_RESULT_INVOKE_MEMBER(entries, HasMoreElements),
+                   QM_VOID);
+    if (!hasChildren) {
+      return;
+    }
+
+    nsCOMPtr<nsIBackgroundTasksRunner> runner =
+        do_GetService("@mozilla.org/backgroundtasksrunner;1");
+    QM_TRY(OkIf(runner), QM_VOID);
+
+    QM_TRY(MOZ_TO_RESULT(runner->RemoveDirectoryInDetachedProcess(
+               NS_ConvertUTF16toUTF8(*mToBeRemovedStoragePath), ""_ns, "0"_ns,
+               "*"_ns, "Quota"_ns)),
+           QM_VOID);
+    return;
+  }
+#endif
+
+  QM_WARNONLY_TRY(MOZ_TO_RESULT(directory->Remove(/* aRecursive */ true)));
 }
 
 Result<bool, nsresult> QuotaManager::EnsureOriginDirectory(
@@ -8917,6 +9298,49 @@ Maybe<OriginStateMetadata> QuotaManager::GetOriginStateMetadata(
   }
 
   return Nothing();
+}
+
+Maybe<OriginStateMetadata> QuotaManager::GetCachedOriginStateMetadataForTesting(
+    const OriginMetadata& aOriginMetadata) {
+  AssertIsOnIOThread();
+  MOZ_DIAGNOSTIC_ASSERT(mStorageConnection);
+
+  QM_TRY_INSPECT(
+      const auto& stmt,
+      MOZ_TO_RESULT_INVOKE_MEMBER_TYPED(
+          nsCOMPtr<mozIStorageStatement>, mStorageConnection, CreateStatement,
+          "SELECT last_access_time, last_maintenance_date, "
+          "metadata_flags FROM origin "
+          "WHERE repository_id = :repository_id "
+          "AND origin = :origin;"_ns),
+      Nothing());
+
+  QM_TRY(MOZ_TO_RESULT(stmt->BindInt32ByName("repository_id"_ns,
+                                             aOriginMetadata.mPersistenceType)),
+         Nothing());
+  QM_TRY(MOZ_TO_RESULT(
+             stmt->BindUTF8StringByName("origin"_ns, aOriginMetadata.mOrigin)),
+         Nothing());
+
+  QM_TRY_INSPECT(const bool& hasResult,
+                 MOZ_TO_RESULT_INVOKE_MEMBER(stmt, ExecuteStep), Nothing());
+  if (!hasResult) {
+    return Nothing();
+  }
+
+  QM_TRY_INSPECT(const int64_t& lastAccessTime,
+                 MOZ_TO_RESULT_INVOKE_MEMBER(stmt, GetInt64, 0), Nothing());
+  QM_TRY_INSPECT(const int32_t& lastMaintenanceDate,
+                 MOZ_TO_RESULT_INVOKE_MEMBER(stmt, GetInt32, 1), Nothing());
+  QM_TRY_INSPECT(const int32_t& metadataFlags,
+                 MOZ_TO_RESULT_INVOKE_MEMBER(stmt, GetInt32, 2), Nothing());
+
+  OriginStateMetadata metadata{lastAccessTime, lastMaintenanceDate,
+                               /* aAccessed */ false, /* aPersisted */ false,
+                               /* aDirty */ false};
+  metadata.FromMetadataFlags(static_cast<uint32_t>(metadataFlags));
+
+  return Some(metadata);
 }
 
 std::pair<uint64_t, uint64_t> QuotaManager::GetUsageAndLimitForEstimate(
@@ -10499,10 +10923,11 @@ nsresult StorageOperationBase::CreateDirectoryMetadata2(
 
   QM_TRY(MOZ_TO_RESULT(stream->WriteStringZ(aOriginMetadata.mGroup.get())));
 
-  QM_TRY(MOZ_TO_RESULT(stream->WriteStringZ(aOriginMetadata.mOrigin.get())));
+  QM_TRY(MOZ_TO_RESULT(
+      stream->WriteStringZ(aOriginMetadata.mStorageOrigin.get())));
 
-  // Currently unused (used to be isApp).
-  QM_TRY(MOZ_TO_RESULT(stream->WriteBoolean(false)));
+  // Formerly used for isApp.
+  QM_TRY(MOZ_TO_RESULT(stream->WriteBoolean(aOriginMetadata.mIsPrivate)));
 
   QM_TRY(MOZ_TO_RESULT(stream->Flush()));
 

@@ -103,7 +103,7 @@ fi
 if [[ $(uname -s) == "Darwin" ]]; then
   MACOS_SYSROOT=$(ls -d "$MOZ_FETCHES_DIR"/MacOSX*.sdk)
   export MACOS_SYSROOT
-  CONFIG=$(echo $CONFIG mac_sdk_path='"//out/Default/MacOSX.sdk"')
+  CONFIG=$(echo $CONFIG mac_sdk_path='"//out/Default/moz-sdk/MacOSX.sdk"')
 
   PGO_SUBSTR="chrome-mac-arm-main"
 
@@ -124,6 +124,10 @@ if [[ $(uname -o) == "Msys" ]]; then
   export WINDOWSSDKDIR="$MOZ_FETCHES_DIR/VS/Windows Kits/10"
   export DEPOT_TOOLS_UPDATE=1
   export GCLIENT_PY3=1
+  # Chromium expects LF checkouts; CRLF breaks build-time tools like tld_cleanup.
+  export GIT_CONFIG_COUNT=1
+  export GIT_CONFIG_KEY_0=core.autocrlf
+  export GIT_CONFIG_VALUE_0=false
   # Fool GYP
   touch "$MOZ_FETCHES_DIR/VS/VC/vcvarsall.bat"
 
@@ -266,8 +270,9 @@ CONFIG=$(echo $CONFIG pgo_data_path='"'$PGO_FILE'"')
 # Set up then build chrome
 if [[ $(uname -s) == "Darwin" ]]; then
   # Bug 2045375/2066139: Chromium requires sdk_inputs to be inside root_build_dir.
-  mkdir -p out/Default
-  ln -s "$MACOS_SYSROOT" out/Default/MacOSX.sdk
+  # swiftc.py needs a nonempty parent directory for the relative SDK path.
+  mkdir -p out/Default/moz-sdk
+  ln -s "$MACOS_SYSROOT" out/Default/moz-sdk/MacOSX.sdk
 fi
 
 gn gen out/Default --args="$CONFIG"
@@ -292,11 +297,15 @@ mkdir chromium
 
 mv "$FINAL_BIN_PATH" chromium
 chmod -R +x chromium
+# Raptor links the profiles of this build to the commit it was built from.
+echo "$CHROMIUM_REV" > chromium/chromium_revision.txt
 
 tar -c chromium | python3 $GECKO_PATH/taskcluster/scripts/misc/zstdpy > $ARTIFACT_NAME
 
 mkdir -p $UPLOAD_DIR
 mv "$ARTIFACT_NAME" "$UPLOAD_DIR"
+cp chromium/chromium_revision.txt "$UPLOAD_DIR"
+echo "$DEPOT_TOOLS_REV" > "$UPLOAD_DIR/depot_tools_revision.txt"
 
 if [ "$IS_ANDROID" = true ]; then
   # Package up symbols (lib.unstripped) from android build separately.

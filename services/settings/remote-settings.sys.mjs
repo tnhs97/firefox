@@ -9,10 +9,10 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   ClientEnvironmentBase:
-    "resource://gre/modules/components-utils/ClientEnvironment.sys.mjs",
+    "moz-src:///toolkit/components/utils/ClientEnvironment.sys.mjs",
   Database: "resource://services-settings/Database.sys.mjs",
   FilterExpressions:
-    "resource://gre/modules/components-utils/FilterExpressions.sys.mjs",
+    "moz-src:///toolkit/components/utils/FilterExpressions.sys.mjs",
   pushBroadcastService: "moz-src:///dom/push/PushBroadcastService.sys.mjs",
   RemoteSettingsClient:
     "resource://services-settings/RemoteSettingsClient.sys.mjs",
@@ -55,7 +55,7 @@ ChromeUtils.defineLazyGetter(lazy, "console", () => lazy.Utils.log);
 
 ChromeUtils.defineLazyGetter(lazy, "gSyncHistory", () => {
   const prefSize = lazy.gPrefs.getIntPref(PREF_SETTINGS_SYNC_HISTORY_SIZE, 100);
-  const size = Math.min(Math.max(prefSize, 1000), 10);
+  const size = Math.max(Math.min(prefSize, 1000), 10);
   return new lazy.SyncHistory(TELEMETRY_SOURCE_SYNC, { size });
 });
 

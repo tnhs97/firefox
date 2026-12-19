@@ -1,5 +1,4 @@
 [DEFAULT]
-tags = "condprof"
 # These tests exercise url-classifier's own tracking protection features, so
 # keep it as the channel classifier even where the content classifier is the
 # default engine.
@@ -26,8 +25,6 @@ support-files = [
   "track.html",
   "trackerFrame.html",
   "trackerFrame.sjs",
-  "trackingRequest.js",
-  "trackingRequest.js^headers^",
   "unwanted.worker.js",
   "vp9.webm",
   "whitelistFrame.html",

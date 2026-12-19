@@ -84,14 +84,6 @@ class ArithPolicy final : public TypePolicy {
                                   MInstruction* def) const override;
 };
 
-class BigIntArithPolicy final : public TypePolicy {
- public:
-  constexpr BigIntArithPolicy() = default;
-  EMPTY_DATA_;
-  [[nodiscard]] bool adjustInputs(TempAllocator& alloc,
-                                  MInstruction* def) const override;
-};
-
 class AllDoublePolicy final : public TypePolicy {
  public:
   constexpr AllDoublePolicy() = default;
@@ -393,19 +385,6 @@ class ToInt32Policy final : public TypePolicy {
   }
 };
 
-// Box any non-BigInts as input to a ToBigInt instruction.
-class ToBigIntPolicy final : public TypePolicy {
- public:
-  constexpr ToBigIntPolicy() = default;
-  EMPTY_DATA_;
-  [[nodiscard]] static bool staticAdjustInputs(TempAllocator& alloc,
-                                               MInstruction* def);
-  [[nodiscard]] bool adjustInputs(TempAllocator& alloc,
-                                  MInstruction* def) const override {
-    return staticAdjustInputs(alloc, def);
-  }
-};
-
 // Box objects as input to a ToString instruction.
 class ToStringPolicy final : public TypePolicy {
  public:
@@ -507,14 +486,6 @@ class MixPolicy final : public TypePolicy {
                                   MInstruction* ins) const override {
     return staticAdjustInputs(alloc, ins);
   }
-};
-
-class MegamorphicSetElementPolicy final : public TypePolicy {
- public:
-  constexpr MegamorphicSetElementPolicy() = default;
-  EMPTY_DATA_;
-  [[nodiscard]] bool adjustInputs(TempAllocator& alloc,
-                                  MInstruction* def) const override;
 };
 
 class StoreDataViewElementPolicy;

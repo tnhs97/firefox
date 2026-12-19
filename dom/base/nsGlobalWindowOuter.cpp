@@ -15,7 +15,6 @@
 #include "Navigator.h"
 #include "WindowDestroyedEvent.h"
 #include "WindowNamedPropertiesHandler.h"
-#include "mozilla/AntiTrackingOpenerHeuristics.h"
 #include "mozilla/IntegerPrintfMacros.h"
 #include "mozilla/Result.h"
 #include "mozilla/dom/AutoPrintEventDispatcher.h"
@@ -120,6 +119,7 @@
 #include "mozilla/net/CookieJarSettings.h"
 #include "nsAboutProtocolUtils.h"
 #include "nsCCUncollectableMarker.h"
+#include "nsIAppStartup.h"
 #include "nsJSPrincipals.h"
 #include "nsLayoutStatics.h"
 
@@ -6014,6 +6014,21 @@ class nsCloseEvent : public Runnable {
 
 bool nsGlobalWindowOuter::CanClose() {
   if (mIsChrome) {
+    // If no other window would outlive this one, closing it will quit the
+    // application. Observers should get the same veto that an explicit quit
+    // would give them.
+    nsCOMPtr<nsIAppStartup> appStartup =
+        mozilla::components::AppStartup::Service();
+    bool canCloseWindow = true;
+    if (appStartup &&
+        NS_SUCCEEDED(appStartup->CanCloseWindow(&canCloseWindow))) {
+      mChromeFields.mCloseQuitCheck =
+          canCloseWindow ? CloseQuitCheck::Allowed : CloseQuitCheck::Vetoed;
+      if (!canCloseWindow) {
+        return false;
+      }
+    }
+
     nsCOMPtr<nsIBrowserDOMWindow> bwin = GetBrowserDOMWindow();
 
     bool canClose = true;
@@ -7024,10 +7039,6 @@ nsresult nsGlobalWindowOuter::OpenInternal(
   NS_ENSURE_SUCCESS(rv, rv);
 
   // success!
-
-  if (!aCalledNoScript && !windowExists && uri && !forceNoOpener) {
-    MaybeAllowStorageForOpenedWindow(this, uri);
-  }
 
   if (domReturn && aDoJSFixups) {
     nsPIDOMWindowOuter* outer = domReturn->GetDOMWindow();

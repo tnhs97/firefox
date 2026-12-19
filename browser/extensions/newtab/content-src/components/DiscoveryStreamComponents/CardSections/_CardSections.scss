@@ -13,7 +13,7 @@
       box-shadow: var(--card-box-shadow-hover);
     }
 
-    &:not(.placeholder) .img-wrapper>.ds-image.img>img {
+    &:not(.placeholder) .img-wrapper > .ds-image.img > img {
       border-radius: var(--border-radius-medium);
     }
   }
@@ -94,7 +94,6 @@
     background: transparent;
     padding-block-start: unset;
   }
-
 }
 
 @mixin section-card-medium {
@@ -209,7 +208,7 @@
   }
 
   &:not(.placeholder, .ds-spoc-rectangle) {
-    .img-wrapper>.ds-image.img>img {
+    .img-wrapper > .ds-image.img > img {
       border-radius: var(--border-radius-large) var(--border-radius-large) 0 0;
     }
   }
@@ -222,8 +221,7 @@
   &.ds-card.sections-card-ui {
     box-shadow: var(--card-box-shadow);
 
-    @media ($break-point-layout-variant <=width < $break-point-widest),
-      (min-width: $break-point-sections-variant) {
+    @media ($break-point-layout-variant <=width < $break-point-widest), (min-width: $break-point-sections-variant) {
       .ds-card-link {
         gap: var(--space-large);
         padding: var(--space-large);
@@ -328,7 +326,6 @@
       }
     }
   }
-
 }
 
 .has-sections-grid .ds-outer-wrapper-breakpoint-override {
@@ -504,6 +501,32 @@
 
   .section-title {
     font-size: var(--font-size-heading-medium);
+  }
+}
+
+// Nova's active column count, set once for all of a CardSections' grids on
+// their shared wrapper. The grids and cards inherit it, and CardSections reads
+// it from the wrapper (useColumnLayout).
+// @nova-cleanup(remove-conditional): Remove .nova-enabled wrapper, make default
+.nova-enabled .ds-section-wrapper {
+  @include at-content-cols-range(0, 8) {
+    --sections-col-count: 1;
+  }
+
+  @include at-content-cols-range(8, 12) {
+    --sections-col-count: 2;
+  }
+
+  @include at-content-cols-range(12, 16) {
+    --sections-col-count: 3;
+  }
+
+  @include at-content-cols-range(16, 20) {
+    --sections-col-count: 4;
+  }
+
+  @include at-content-cols(20) {
+    --sections-col-count: 5;
   }
 }
 
@@ -779,13 +802,15 @@
     // (assigned by JS for all breakpoints simultaneously) only activate one set of
     // mixin styles at a time, avoiding specificity conflicts between mixins.
     @include at-content-cols-range(0, 8) {
-      --sections-col-count: 1;
-
       @for $i from 0 through 16 {
-        .col-1-position-#{$i} { order: $i; }
+        .col-1-position-#{$i} {
+          order: $i;
+        }
       }
 
-      .col-1-hidden { display: none; }
+      .col-1-hidden {
+        display: none;
+      }
 
       .col-1-small {
         @include section-card-small;
@@ -807,13 +832,15 @@
     }
 
     @include at-content-cols-range(8, 12) {
-      --sections-col-count: 2;
-
       @for $i from 0 through 16 {
-        .col-2-position-#{$i} { order: $i; }
+        .col-2-position-#{$i} {
+          order: $i;
+        }
       }
 
-      .col-2-hidden { display: none; }
+      .col-2-hidden {
+        display: none;
+      }
 
       .col-2-small {
         @include section-card-small;
@@ -836,18 +863,28 @@
         grid-column: span 2;
       }
 
-      .ds-image.image-1, .ds-image.image-3, .ds-image.image-4, .ds-image.image-5 { display: none; }
-      .ds-image.image-2 { display: block; }
+      .ds-image.image-1,
+      .ds-image.image-3,
+      .ds-image.image-4,
+      .ds-image.image-5 {
+        display: none;
+      }
+
+      .ds-image.image-2 {
+        display: block;
+      }
     }
 
     @include at-content-cols-range(12, 16) {
-      --sections-col-count: 3;
-
       @for $i from 0 through 16 {
-        .col-3-position-#{$i} { order: $i; }
+        .col-3-position-#{$i} {
+          order: $i;
+        }
       }
 
-      .col-3-hidden { display: none; }
+      .col-3-hidden {
+        display: none;
+      }
 
       .col-3-small {
         @include section-card-small;
@@ -870,18 +907,28 @@
         grid-column: span 2;
       }
 
-      .ds-image.image-1, .ds-image.image-2, .ds-image.image-4, .ds-image.image-5 { display: none; }
-      .ds-image.image-3 { display: block; }
+      .ds-image.image-1,
+      .ds-image.image-2,
+      .ds-image.image-4,
+      .ds-image.image-5 {
+        display: none;
+      }
+
+      .ds-image.image-3 {
+        display: block;
+      }
     }
 
     @include at-content-cols-range(16, 20) {
-      --sections-col-count: 4;
-
       @for $i from 0 through 16 {
-        .col-4-position-#{$i} { order: $i; }
+        .col-4-position-#{$i} {
+          order: $i;
+        }
       }
 
-      .col-4-hidden { display: none; }
+      .col-4-hidden {
+        display: none;
+      }
 
       .col-4-small {
         @include section-card-small;
@@ -904,18 +951,28 @@
         grid-column: span 2;
       }
 
-      .ds-image.image-1, .ds-image.image-2, .ds-image.image-3, .ds-image.image-5 { display: none; }
-      .ds-image.image-4 { display: block; }
+      .ds-image.image-1,
+      .ds-image.image-2,
+      .ds-image.image-3,
+      .ds-image.image-5 {
+        display: none;
+      }
+
+      .ds-image.image-4 {
+        display: block;
+      }
     }
 
     @include at-content-cols(20) {
-      --sections-col-count: 5;
-
       @for $i from 0 through 16 {
-        .col-5-position-#{$i} { order: $i; }
+        .col-5-position-#{$i} {
+          order: $i;
+        }
       }
 
-      .col-5-hidden { display: none; }
+      .col-5-hidden {
+        display: none;
+      }
 
       .col-5-small {
         @include section-card-small;
@@ -938,8 +995,16 @@
         grid-column: span 2;
       }
 
-      .ds-image.image-1, .ds-image.image-2, .ds-image.image-3, .ds-image.image-4 { display: none; }
-      .ds-image.image-5 { display: block; }
+      .ds-image.image-1,
+      .ds-image.image-2,
+      .ds-image.image-3,
+      .ds-image.image-4 {
+        display: none;
+      }
+
+      .ds-image.image-5 {
+        display: block;
+      }
     }
   }
 

@@ -46,6 +46,35 @@ def _git_root(jj: str, path: str) -> str:
     ).stdout
 
 
+def _files_matching_diff_filter(lines, diff_filter):
+    """Given lines of "status\tsource\ttarget" rendered from jj diff entries,
+    return the paths diff_filter selects. A renamed file counts as its source
+    deleted and its target added, and a copied file as its target added."""
+    files = []
+    for line in lines:
+        op, source, target = line.split("\t")
+        if op == "modified":
+            if "M" in diff_filter:
+                files.append(source)
+        elif op == "added":
+            if "A" in diff_filter:
+                files.append(source)
+        elif op == "removed":
+            if "D" in diff_filter:
+                files.append(source)
+        elif op == "copied":
+            if "A" in diff_filter:
+                files.append(target)
+        elif op == "renamed":
+            if "A" in diff_filter:
+                files.append(target)
+            if "D" in diff_filter:
+                files.append(source)
+        else:
+            raise Exception(f"unexpected jj file status '{op}'")
+    return files
+
+
 class JjVersionError(Exception):
     """Raised when the installed jj version is too old."""
 
@@ -105,7 +134,7 @@ class JujutsuRepository(Repository):
         # Do-nothing command with an explanatory message visible in `jj op log`.
         self._run("log", "--limit=0", "--template", f'"snapshot: {reason}"')
 
-    def _resolve_to_change(self, revset: str) -> Optional[str]:
+    def _resolve_to_change(self, revset: str, full: bool = False) -> Optional[str]:
         change_id = self._run_read_only(
             "log",
             "--no-graph",
@@ -113,7 +142,7 @@ class JujutsuRepository(Repository):
             "--revisions",
             revset,
             "--template",
-            "change_id.short()",
+            "change_id" if full else "change_id.short()",
         ).rstrip()
         return change_id if change_id != "" else None
 
@@ -237,30 +266,7 @@ class JujutsuRepository(Repository):
             "--template",
             'diff.files().map(|f| surround("", "\n", separate("\t", f.status(), f.source().path(), f.target().path()))).join("")',
         )
-        changed = []
-        for line in out.splitlines():
-            op, source, target = line.split("\t")
-            if op == "modified":
-                if "M" in diff_filter:
-                    changed.append(source)
-            elif op == "added":
-                if "A" in diff_filter:
-                    changed.append(source)
-            elif op == "removed":
-                if "D" in diff_filter:
-                    changed.append(source)
-            elif op == "copied":
-                if "A" in diff_filter:
-                    changed.append(target)
-            elif op == "renamed":
-                if "A" in diff_filter:
-                    changed.append(target)
-                if "D" in diff_filter:
-                    changed.append(source)
-            else:
-                raise Exception(f"unexpected jj file status '{op}'")
-
-        return changed
+        return _files_matching_diff_filter(out.splitlines(), diff_filter)
 
     # Convert a line in a regexp-based ignore file (in this case,
     # .clang-format-ignore) to a jj fileset expression. Support the small number
@@ -324,15 +330,12 @@ class JujutsuRepository(Repository):
             upstream,
             "--to",
             "@",
-            "--summary",
+            "--template",
+            'separate("\t", status, source.path(), target.path()) ++ "\n"',
         ).splitlines()
-
-        outgoing = []
-        for line in lines:
-            op, file = line.split(" ", 1)
-            if op.upper() in diff_filter:
-                outgoing.append(mozpath.normsep(file))
-        return outgoing
+        return [
+            mozpath.normsep(f) for f in _files_matching_diff_filter(lines, diff_filter)
+        ]
 
     def add_remove_files(self, *paths: Union[str, Path], force: bool = False):
         if not paths:
@@ -352,7 +355,7 @@ class JujutsuRepository(Repository):
         files = [mozpath.normsep(p) for p in self._run("file", "list").splitlines()]
         return FileListFinder(files)
 
-    def _get_tracked_files(self, patterns):
+    def _get_tracked_files(self, patterns, untracked):
         fileset = " | ".join(f'root-glob:"{pattern}"' for pattern in patterns)
         files = self._run("file", "list", fileset).splitlines()
         return sorted(mozpath.normsep(p) for p in files)
@@ -376,7 +379,11 @@ class JujutsuRepository(Repository):
 
         self._run("restore", "--", str(path))
 
-    def commit(self, message, author=None, date=None, paths=None):
+    def commit(
+        self, message, author=None, date=None, paths=None, include_unstaged=False
+    ):
+        # jj always commits every change to a tracked file, so include_unstaged
+        # changes nothing
         run_kwargs = {}
         cmd = ["commit", "--message", message]
         if date:
@@ -420,7 +427,8 @@ class JujutsuRepository(Repository):
     def _resolve_try_branch(self):
         dest_branch = self.branch
         if not dest_branch:
-            # Replicate `jj git push -c` and create a new bookmark
+            # Name the branch like `jj git push -c` would, without creating a
+            # local bookmark that would outlive the push.
             template = (
                 self._run_read_only(
                     "config", "get", "templates.git_push_bookmark", return_codes=[0, 1]
@@ -436,7 +444,6 @@ class JujutsuRepository(Repository):
                 "--template",
                 template,
             ).strip()
-            self._run("bookmark", "create", dest_branch, "--revision", self.HEAD_REVSET)
 
         return dest_branch
 
@@ -547,14 +554,11 @@ class JujutsuRepository(Repository):
         `changed_files` may contain a dict of file paths and their contents,
         see `stage_changes`.
         """
-        opid = self._run(
-            "operation", "log", "--limit=1", "--no-graph", "--template", "id.short(16)"
-        ).rstrip()
+        change, cleanup = self.prepare_try_push(commit_message, changed_files)
         try:
-            change, _ = self.prepare_try_push(commit_message, changed_files)
             yield change
         finally:
-            self._run("operation", "restore", opid)
+            cleanup()
 
     def prepare_try_push(
         self, commit_message: str, changed_files: Optional[dict[str, str]] = None
@@ -568,8 +572,8 @@ class JujutsuRepository(Repository):
         see `stage_changes`.
 
         This function returns a tuple of the changeid of the new head and a
-        function that can be called to restore the repository to its original
-        state prior to this function having been run.
+        function that can be called to remove the head from the local
+        repository.
         """
         print("Pushing changes:")
         print(
@@ -584,15 +588,33 @@ class JujutsuRepository(Repository):
             end="",
         )
         self._snapshot("prepare_try_push")
-        # Redundant with the snapshot from the next command, but the semantics
+        # Redundant with the snapshot from `jj new` below, but the semantics
         # of this operation depend on a snapshot happening (and it will eat
         # working-copy changes if not!), so be extra explicit here in case it
         # becomes possible to default snapshotting off.
-        opid = self._run(
-            "operation", "log", "--limit=1", "--no-graph", "--template", "id.short(16)"
-        ).rstrip()
+        original = self._resolve_to_change("@", full=True)
+        head = None
+        cleaned_up = False
+
+        def cleanup():
+            nonlocal cleaned_up, head
+            if cleaned_up:
+                return
+            cleaned_up = True
+            if head is None:
+                head = self._resolve_to_change("@", full=True)
+                if head == original:
+                    return
+            self._run(
+                "--ignore-immutable",
+                "edit",
+                f"coalesce(present(change_id({original})) & change_id({head})- & mutable(), change_id({head}))",
+            )
+            self._run("--ignore-immutable", "abandon", f"change_id({head})")
+
         try:
             self._run("new", "--message", commit_message, self.HEAD_REVSET)
+            head = self._resolve_to_change("@", full=True)
             for path, content in (changed_files or {}).items():
                 p = self.path / Path(path)
                 p.parent.mkdir(parents=True, exist_ok=True)
@@ -603,36 +625,27 @@ class JujutsuRepository(Repository):
             # Update the jj commit with the changes we just made.
             self._snapshot("prepare_try_push")
 
-            # Tug any bookmarks from parent commit for pushing.
-            self._run(
-                "bookmark", "move", "--from", "heads(@- & bookmarks())", "--to", "@"
-            )
-
-            def cleanup():
-                self._run("operation", "restore", opid)
-
-            return self._resolve_to_change("@"), cleanup
+            return head, cleanup
         except:
             # cleanup is handled by the caller in the happy path to allow
             # it to log metrics. we also need to handle cleanup in the
             # exception case, where the caller won't have the cleanup handler
             # available. we lose metrics for this case, but they're not
             # crucial for this path.
-            self._run("operation", "restore", opid)
+            cleanup()
             raise
 
     def get_last_modified_time_for_file(self, path: Path) -> datetime:
         """Return last modified in VCS time for the specified file."""
-        escaped_path = str(path).replace("\\", "\\\\")
-        date = self._run(
-            "log",
-            "--no-graph",
-            "--limit=1",
-            "--template",
-            "committer.timestamp()",
-            f'"{escaped_path}"',
-        ).rstrip()
-        return datetime.strptime(date, "%Y-%m-%d %H:%M:%S.%f %z")
+        path = Path(path)
+        if path.is_absolute():
+            relpath = self._repo_root_relative_path(path)
+        else:
+            relpath = path.as_posix()
+        date = self._git._run(
+            "log", "-1", "--format=%ad", "--date=iso", self.head_rev, "--", relpath
+        ).strip()
+        return datetime.strptime(date, "%Y-%m-%d %H:%M:%S %z")
 
     def config_key_list_value_missing(self, key: str):
         output = self._run_read_only(

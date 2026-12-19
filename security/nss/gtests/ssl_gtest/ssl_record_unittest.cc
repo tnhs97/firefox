@@ -6,7 +6,12 @@
 
 #include "nss.h"
 #include "ssl.h"
+#include "sslerr.h"
 #include "sslimpl.h"
+
+extern "C" {
+#include "libssl_internals.h"
+}
 
 #include "databuffer.h"
 #include "gtest_utils.h"
@@ -625,6 +630,41 @@ INSTANTIATE_TEST_SUITE_P(
       return variant + version + "ZeroLength" + contentType + "Test";
     });
 
+// A zero-length record under a cipher suite with a MAC and no encryption is
+// rejected in TLS and dropped in DTLS, where it leaves the sequence number
+// free for the next record.
+TEST_P(TlsConnectGenericPre13, ZeroLengthRecordNullCipherWithMac) {
+  EnsureTlsSetup();
+  client_->EnableSingleCipher(TLS_RSA_WITH_NULL_SHA);
+  server_->EnableSingleCipher(TLS_RSA_WITH_NULL_SHA);
+  Connect();
+
+  DataBuffer buffer;
+  size_t idx = buffer.Write(0, ssl_ct_application_data, 1);
+  idx = buffer.Write(idx, 0xDEAD, 2);
+  if (variant_ == ssl_variant_datagram) {
+    // Epoch 1, sequence number 1: the client's next record.
+    idx = buffer.Write(idx, 1U, 2);
+    idx = buffer.Write(idx, 0U, 2);
+    idx = buffer.Write(idx, 1U, 4);
+  }
+  (void)buffer.Write(idx, 0U, 2);
+
+  if (variant_ == ssl_variant_datagram) {
+    client_->SendDirect(buffer);
+    SendReceive();
+    return;
+  }
+
+  ExpectAlert(server_, kTlsAlertBadRecordMac);
+  client_->SendDirect(buffer);
+  uint8_t buf[10];
+  EXPECT_GT(0, PR_Read(server_->ssl_fd(), buf, sizeof(buf)));
+  EXPECT_EQ(SSL_ERROR_BAD_MAC_READ, PORT_GetError());
+  EXPECT_GT(0, PR_Read(client_->ssl_fd(), buf, sizeof(buf)));
+  EXPECT_EQ(SSL_ERROR_BAD_MAC_ALERT, PORT_GetError());
+}
+
 /* Test correct handling of records with invalid content types.
  *
  * TLS:
@@ -821,6 +861,50 @@ TEST_P(TlsConnectTls13, UndefinedInnerContentType13) {
     server_->ReadBytes();
     ASSERT_EQ(received, server_->received_bytes());
   }
+}
+
+// Application data cannot be written before a handshake has been started.
+TEST_F(TlsConnectStreamTls13, WriteBeforeHandshakeStarted) {
+  EnsureTlsSetup();
+  auto recorder =
+      MakeTlsFilter<TlsRecordRecorder>(client_, ssl_ct_application_data);
+
+  static const uint8_t kData[] = {1, 2, 3};
+  EXPECT_EQ(-1, PR_Write(client_->ssl_fd(), kData, sizeof(kData)));
+  EXPECT_EQ(SSL_ERROR_HANDSHAKE_NOT_COMPLETED, PORT_GetError());
+  EXPECT_EQ(0U, recorder->count());
+}
+
+// Application data is only protected with 0-RTT or application traffic keys.
+// Writes under the cleartext or handshake epochs are refused even once the
+// connection is established.
+TEST_F(TlsConnectStreamTls13, RefuseApplicationDataUnderWrongEpoch) {
+  Connect();
+  auto recorder =
+      MakeTlsFilter<TlsRecordRecorder>(client_, ssl_ct_application_data);
+
+  static const uint8_t kData[] = {1, 2, 3};
+  static const uint16_t kEpochs[] = {TrafficKeyClearText, TrafficKeyHandshake};
+  for (auto epoch : kEpochs) {
+    EXPECT_EQ(SECSuccess,
+              SSLInt_AdvanceWriteEpochNum(client_->ssl_fd(), epoch));
+    EXPECT_EQ(-1, PR_Write(client_->ssl_fd(), kData, sizeof(kData)))
+        << "epoch " << epoch;
+    EXPECT_EQ(SSL_ERROR_HANDSHAKE_NOT_COMPLETED, PORT_GetError());
+  }
+  EXPECT_EQ(0U, recorder->count());
+
+  EXPECT_EQ(SECSuccess, SSLInt_AdvanceWriteEpochNum(client_->ssl_fd(),
+                                                    TrafficKeyApplicationData));
+  SendReceive();
+}
+
+// Before TLS 1.3, epoch 2 is just the second renegotiation and carries
+// application data as normal.
+TEST_F(TlsConnectStreamTls12, AllowApplicationDataUnderEpoch2) {
+  Connect();
+  EXPECT_EQ(SECSuccess, SSLInt_AdvanceWriteEpochNum(client_->ssl_fd(), 2));
+  SendReceive();
 }
 
 }  // namespace nss_test

@@ -12,14 +12,12 @@
 #include "XULButtonElement.h"
 #include "XULPopupElement.h"
 #include "mozilla/AnimationUtils.h"
-#include "mozilla/BasePrincipal.h"
 #include "mozilla/ClearOnShutdown.h"
 #include "mozilla/ComputedStyle.h"
 #include "mozilla/EventDispatcher.h"
 #include "mozilla/EventStateManager.h"
 #include "mozilla/LookAndFeel.h"
 #include "mozilla/MouseEvents.h"
-#include "mozilla/Preferences.h"
 #include "mozilla/PresShell.h"
 #include "mozilla/ReflowInput.h"
 #include "mozilla/ScrollContainerFrame.h"
@@ -40,29 +38,20 @@
 #include "nsExpirationTracker.h"
 #include "nsFrameManager.h"
 #include "nsGkAtoms.h"
-#include "nsIBaseWindow.h"
 #include "nsIContent.h"
 #include "nsIDOMXULSelectCntrlEl.h"
 #include "nsIDocShell.h"
-#include "nsIDocShellTreeOwner.h"
 #include "nsIFrameInlines.h"
 #include "nsIPopupContainer.h"
-#include "nsIReflowCallback.h"
-#include "nsIScreenManager.h"
 #include "nsISound.h"
 #include "nsLayoutUtils.h"
-#include "nsNameSpaceManager.h"
 #include "nsPIDOMWindow.h"
 #include "nsPIWindowRoot.h"
 #include "nsPresContext.h"
-#include "nsReadableUtils.h"
 #include "nsRect.h"
 #include "nsServiceManagerUtils.h"
-#include "nsStyleConsts.h"
-#include "nsStyleStructInlines.h"
 #include "nsTransitionManager.h"
 #include "nsUnicharUtils.h"
-#include "nsWidgetsCID.h"
 #include "nsXULPopupManager.h"
 
 using namespace mozilla;
@@ -209,15 +198,8 @@ bool nsMenuPopupFrame::IsNoAutoHide() const {
 }
 
 widget::PopupLevel nsMenuPopupFrame::GetPopupLevel() const {
-  // The popup level is determined as follows, in this order:
-  //   1. non-panels (menus and tooltips) are always topmost
-  //   2. any specified level attribute
-  //   3. if a titlebar attribute is set, use the 'floating' level
-  //   4. if this is a noautohide panel, use the 'parent' level
-  //   5. use the platform-specific default level
-
-  // If this is not a panel, this is always a top-most popup.
   if (mPopupType != PopupType::Panel) {
+    // If this is not a panel, this is always a top-most popup.
     return PopupLevel::Top;
   }
 
@@ -234,14 +216,8 @@ widget::PopupLevel nsMenuPopupFrame::GetPopupLevel() const {
       break;
   }
 
-  // If this panel is a noautohide panel, the default is the parent level.
-  if (IsNoAutoHide()) {
-    return PopupLevel::Parent;
-  }
-
-  // Otherwise, the result depends on the platform.
-  return StaticPrefs::ui_panel_default_level_parent() ? PopupLevel::Parent
-                                                      : PopupLevel::Top;
+  // Otherwise default to parent.
+  return PopupLevel::Parent;
 }
 
 void nsMenuPopupFrame::PrepareWidget(bool aForceRecreate) {
@@ -263,31 +239,7 @@ void nsMenuPopupFrame::PrepareWidget(bool aForceRecreate) {
 }
 
 already_AddRefed<nsIWidget> nsMenuPopupFrame::ComputeParentWidget() const {
-  auto popupLevel = GetPopupLevel();
-  // Panels which have a parent level need a parent widget. This allows them to
-  // always appear in front of the parent window but behind other windows that
-  // should be in front of it.
-  nsCOMPtr<nsIWidget> parentWidget;
-  if (popupLevel != PopupLevel::Top) {
-    nsCOMPtr<nsIDocShellTreeItem> dsti = PresContext()->GetDocShell();
-    if (!dsti) {
-      return nullptr;
-    }
-
-    nsCOMPtr<nsIDocShellTreeOwner> treeOwner;
-    dsti->GetTreeOwner(getter_AddRefs(treeOwner));
-    if (!treeOwner) {
-      return nullptr;
-    }
-
-    if (nsCOMPtr<nsIBaseWindow> baseWindow = do_QueryInterface(treeOwner)) {
-      parentWidget = baseWindow->GetMainWidget();
-    }
-  }
-  if (!parentWidget) {
-    parentWidget = GetParent()->GetNearestWidget();
-  }
-  return parentWidget.forget();
+  return do_AddRef(GetParent()->GetNearestWidget());
 }
 
 void nsMenuPopupFrame::CreateWidget() {
@@ -579,7 +531,7 @@ void nsMenuPopupFrame::Reflow(nsPresContext* aPresContext,
 
   aDesiredSize.SetBlockStartAscent(aDesiredSize.BSize(wm));
   aDesiredSize.SetOverflowAreasToDesiredBounds();
-  FinishAndStoreOverflow(&aDesiredSize, aReflowInput.mStyleDisplay);
+  FinishAndStoreOverflow(&aDesiredSize);
 }
 
 void nsMenuPopupFrame::EnsureActiveMenuListItemIsVisible() {
@@ -1791,16 +1743,16 @@ void nsMenuPopupFrame::PerformMove(const Rects& aRects) {
   }
 
   // If the popup is in the positioned state or if it is shown and the position
-  // or size changed, dispatch a popuppositioned event if the popup wants it.
+  // or size changed, dispatch a popuppositioned event.
   if (mPopupState == ePopupPositioning ||
       (mPopupState == ePopupShown &&
        !aRects.mUsedRect.IsEqualEdges(mUsedScreenRect)) ||
       (mPopupState == ePopupShown &&
        aRects.mAlignmentOffset != mAlignmentOffset)) {
     mUsedScreenRect = aRects.mUsedRect;
-    if (!HasAnyStateBits(NS_FRAME_FIRST_REFLOW) && !mPendingPositionedEvent) {
-      mPendingPositionedEvent =
-          nsXULPopupPositionedEvent::DispatchIfNeeded(mContent->AsElement());
+    if (!mPendingPositionedEvent) {
+      mPendingPositionedEvent = true;
+      nsXULPopupPositionedEvent::Dispatch(mContent->AsElement());
     }
   }
 
@@ -2117,10 +2069,23 @@ XULButtonElement* nsMenuPopupFrame::FindMenuWithShortcut(
 
   sLastKeyTime = keyTime;
 
-  auto* item =
-      PopupElement().FindMenuWithShortcut(incrementalString, aDoAction);
+  auto* item = PopupElement().FindMenuWithShortcut(
+      incrementalString, aDoAction,
+      dom::XULMenuParentElement::FindIn::AccessKeyOrLabelOrValue);
   if (item) {
     return item;
+  }
+
+  if (isMenu) {
+    if (const char16_t asciiKey =
+            dom::XULMenuParentElement::GetAlternativeASCIIAccessKeyForMnemonic(
+                aKeyEvent)) {
+      if ((item = PopupElement().FindMenuWithShortcut(
+               nsDependentSubstring(&asciiKey, 1), aDoAction,
+               dom::XULMenuParentElement::FindIn::AccessKey))) {
+        return item;
+      }
+    }
   }
 
   // If we don't match anything, rollback the last typing
@@ -2602,11 +2567,13 @@ void nsMenuPopupFrame::PaintWindow(nsIWidget* aWidget) {
 
 void nsMenuPopupFrame::DidCompositeWindow(
     mozilla::layers::TransactionId aTransactionId,
-    const TimeStamp& aCompositeStart, const TimeStamp& aCompositeEnd) {
+    const mozilla::layers::CompositeTimings& aTimings) {
   RefPtr rootPc = PresContext()->GetRootPresContext();
   if (!rootPc) {
     return;
   }
   nsAutoScriptBlocker scriptBlocker;
-  rootPc->NotifyDidPaintForSubtree(aTransactionId, aCompositeEnd);
+  rootPc->NotifyDidPaintForSubtree(aTransactionId, aTimings.mCompositeEnd);
+  rootPc->NotifyPaintTimingPresentedForSubtree(aTransactionId,
+                                               aTimings.mPresentationTime);
 }

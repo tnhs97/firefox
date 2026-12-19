@@ -149,17 +149,17 @@ toolbar .toolbarbutton-1 {
   list-style-image: url("chrome://devtools/skin/images/tool-profiler.svg");
 }
 
-#profiler-button-button:not(.profiler-active) > image {
+#profiler-button-button:not(.profiler-active) > .toolbarbutton-icon {
   transform: scaleX(-1);
 }
 
-#profiler-button-button.profiler-active > image {
+#profiler-button-button.profiler-active > .toolbarbutton-icon {
   fill: var(--profiler-button-image-fill-active);
   fill-opacity: 1;
   background-color: color-mix(in srgb, var(--profiler-button-image-fill-active) 20%, transparent);
 }
 
-#profiler-button-button.profiler-active:hover > image {
+#profiler-button-button.profiler-active:hover > .toolbarbutton-icon {
   background-color: color-mix(in srgb, var(--profiler-button-image-fill-active) 13%, transparent);
 }
 
@@ -216,6 +216,7 @@ toolbar .toolbarbutton-1 {
   list-style-image: url("chrome://browser/skin/flame.svg");
 }
 
+#reset-pbm-toolbar-button > .toolbarbutton-animatable-box,
 #fire-button > .toolbarbutton-animatable-box {
   display: none;
 }
@@ -228,17 +229,16 @@ toolbar .toolbarbutton-1 {
    the Nova icon, so the Proton icon stays static. */
 @media not (forced-colors) {
   @media -moz-pref("browser.nova.enabled") {
-    #fire-button[cui-areatype="toolbar"]:not([overflowedItem]) {
-      --fire-button-flame-frames: 19;
-      --fire-button-flare-start-color: light-dark(var(--color-orange-40), var(--color-orange-30));
-      --fire-button-flare-end-color: light-dark(var(--color-red-40), var(--color-red-30));
-      --fire-button-settled-start-color: light-dark(var(--color-orange-50), var(--color-orange-20));
-      --fire-button-settled-end-color: light-dark(var(--color-red-50), var(--color-red-20));
+    :is(#reset-pbm-toolbar-button, #fire-button)[cui-areatype="toolbar"]:not([overflowedItem]) {
+      --toolbarbutton-flame-frames: 19;
+      --toolbarbutton-flame-flare-start-color: light-dark(var(--color-orange-40), var(--color-orange-30));
+      --toolbarbutton-flame-flare-end-color: light-dark(var(--color-red-40), var(--color-red-30));
+      --toolbarbutton-flame-settled-start-color: light-dark(var(--color-orange-50), var(--color-orange-20));
+      --toolbarbutton-flame-settled-end-color: light-dark(var(--color-red-50), var(--color-red-20));
       position: relative;
 
       > .toolbarbutton-animatable-box {
         display: block;
-        /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
         top: calc(50% - 10px);
         inset-inline-start: calc(50% - var(--icon-size-small) / 2);
         width: var(--icon-size-small);
@@ -246,23 +246,31 @@ toolbar .toolbarbutton-1 {
         height: 18px;
         visibility: hidden;
 
-        > .fire-button-flame {
+        > .toolbarbutton-flame {
           position: absolute;
           inset: 0;
           mask: url("chrome://browser/skin/flame-hover-animation.svg") 0 0 / auto 18px no-repeat;
           opacity: 0;
         }
 
-        > .fire-button-flame-rest {
+        > .toolbarbutton-flame-rest {
           background-color: var(--toolbarbutton-icon-fill);
         }
 
-        > .fire-button-flame-flare {
-          background-image: linear-gradient(128.515deg, var(--fire-button-flare-start-color) 27.693%, var(--fire-button-flare-end-color) 76.239%);
+        > .toolbarbutton-flame-flare {
+          background-image: linear-gradient(
+            128.515deg,
+            var(--toolbarbutton-flame-flare-start-color) 27.693%,
+            var(--toolbarbutton-flame-flare-end-color) 76.239%
+          );
         }
 
-        > .fire-button-flame-settled {
-          background-image: linear-gradient(130.27deg, var(--fire-button-settled-start-color) 27.287%, var(--fire-button-settled-end-color) 74.4%);
+        > .toolbarbutton-flame-settled {
+          background-image: linear-gradient(
+            130.27deg,
+            var(--toolbarbutton-flame-settled-start-color) 27.287%,
+            var(--toolbarbutton-flame-settled-end-color) 74.4%
+          );
           opacity: 1;
         }
       }
@@ -279,22 +287,22 @@ toolbar .toolbarbutton-1 {
 
       @media (prefers-reduced-motion: no-preference) {
         &:not([disabled]):hover > .toolbarbutton-animatable-box {
-          > .fire-button-flame-rest {
+          > .toolbarbutton-flame-rest {
             animation:
-              fire-button-flame-shape 800ms steps(var(--fire-button-flame-frames)),
-              fire-button-flame-hide-after-grow 800ms;
+              toolbarbutton-flame-shape 800ms steps(var(--toolbarbutton-flame-frames)),
+              toolbarbutton-flame-hide-after-grow 800ms;
           }
 
-          > .fire-button-flame-flare {
+          > .toolbarbutton-flame-flare {
             animation:
-              fire-button-flame-shape 800ms steps(var(--fire-button-flame-frames)),
-              fire-button-flame-flare 800ms;
+              toolbarbutton-flame-shape 800ms steps(var(--toolbarbutton-flame-frames)),
+              toolbarbutton-flame-flare 800ms;
           }
 
-          > .fire-button-flame-settled {
+          > .toolbarbutton-flame-settled {
             animation:
-              fire-button-flame-shape 800ms steps(var(--fire-button-flame-frames)),
-              fire-button-flame-fade-in 800ms;
+              toolbarbutton-flame-shape 800ms steps(var(--toolbarbutton-flame-frames)),
+              toolbarbutton-flame-fade-in 800ms;
           }
         }
       }
@@ -307,16 +315,16 @@ toolbar .toolbarbutton-1 {
    over the one below it, which stays opaque until it is covered and then
    switches off, so the hover background never shows through the flame. The
    flare switches off when its animation ends and its base opacity applies. */
-@keyframes fire-button-flame-shape {
+@keyframes toolbarbutton-flame-shape {
   from {
     mask-position: 0 0;
   }
   to {
-    mask-position: calc(var(--fire-button-flame-frames) * -16px) 0;
+    mask-position: calc(var(--toolbarbutton-flame-frames) * -16px) 0;
   }
 }
 
-@keyframes fire-button-flame-hide-after-grow {
+@keyframes toolbarbutton-flame-hide-after-grow {
   from {
     opacity: 1;
     animation-timing-function: step-end;
@@ -327,7 +335,7 @@ toolbar .toolbarbutton-1 {
   }
 }
 
-@keyframes fire-button-flame-flare {
+@keyframes toolbarbutton-flame-flare {
   from {
     opacity: 0;
     animation-timing-function: cubic-bezier(0.25, 1, 0.42, 1);
@@ -338,7 +346,7 @@ toolbar .toolbarbutton-1 {
   }
 }
 
-@keyframes fire-button-flame-fade-in {
+@keyframes toolbarbutton-flame-fade-in {
   from,
   25% {
     opacity: 0;
@@ -354,7 +362,9 @@ toolbar .toolbarbutton-1 {
 
   /* While running, tint the icon and display a colored dot. */
   &[remote-control-running] {
-    --toolbarbutton-icon-fill: var(--icon-color-success);
+    @media not (forced-colors) {
+      --toolbarbutton-icon-fill: var(--icon-color-success);
+    }
 
     /* Same dot styling as the .toolbarbutton-badge.feature-callout rule in
      * toolbarbuttons.css, duplicated here because this badge is keyed off an
@@ -367,9 +377,7 @@ toolbar .toolbarbutton-1 {
       border: none;
       padding: 0;
       display: block;
-      /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
       margin: -7px 0 0 !important;
-      /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
       margin-inline-end: -6px !important;
       background: url("chrome://global/skin/icons/badge-blue.svg");
     }
@@ -515,7 +523,7 @@ toolbar .toolbarbutton-1 {
   &:is([overflowedItem="true"], [cui-areatype="panel"]) {
     list-style-image: url("chrome://browser/content/ipprotection/assets/states/ipprotection-off.svg");
 
-    .ipprotection-icon-stack > .toolbarbutton-icon,
+    .ipprotection-icon-stack .toolbarbutton-icon-image,
     .ipprotection-icon-layer {
       width: var(--icon-size-small);
     }
@@ -563,7 +571,7 @@ toolbar .toolbarbutton-1 {
    * This approach prevents flickers between initial state changes.
    */
   &:not([overflowedItem="true"], [cui-areatype="panel"]) {
-    .ipprotection-icon-stack > .toolbarbutton-icon,
+    .ipprotection-icon-stack .toolbarbutton-icon-image,
     .ipprotection-icon-layer {
       width: var(--size-image-small);
     }
@@ -606,6 +614,19 @@ toolbar .toolbarbutton-1 {
     &.ipprotection-included .ipprotection-icon-layer[data-state="included"],
     &.ipprotection-paused .ipprotection-icon-layer[data-state="paused"] {
       opacity: 1;
+    }
+
+    /* The active state's layer stands in for the hidden icon, so it has to
+     * shrink with it when the button is pressed. */
+    & .ipprotection-icon-layer {
+      transition: scale var(--toolbarbutton-motion-duration-release) var(--toolbarbutton-motion-easing);
+    }
+
+    @media not (prefers-reduced-motion) {
+      toolbar &:not([disabled]):hover:active .ipprotection-icon-layer {
+        scale: var(--toolbarbutton-motion-scale);
+        transition: scale var(--toolbarbutton-motion-duration-press) var(--toolbarbutton-motion-easing);
+      }
     }
 
     /* Icon Inactive State */
@@ -687,9 +708,7 @@ toolbar .toolbarbutton-1 {
   &[monitor-attention] > .toolbarbutton-badge-stack > .toolbarbutton-badge {
     display: block;
     box-shadow: none;
-    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
     margin-top: -7px !important;
-    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
     margin-inline-end: -6px !important;
     min-width: var(--icon-size-xsmall);
     min-height: var(--icon-size-xsmall);

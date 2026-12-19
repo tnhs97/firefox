@@ -1,5 +1,4 @@
 [DEFAULT]
-tags = "condprof"
 prefs = [
   "formhelper.autozoom.force-disable.test-only=true",
   "network.http.referer.sendFromRefresh=false",
@@ -686,6 +685,8 @@ skip-if = [
   "http2",
   "http3",
 ]
+
+["test_speculation_rules_console_warnings.html"]
 
 ["test_structuredclone_backref.html"]
 

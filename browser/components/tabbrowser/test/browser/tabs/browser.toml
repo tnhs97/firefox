@@ -50,10 +50,14 @@ run-if = [
 ]
 skip-if = ["verify-standalone"]
 
+["browser_blank_load_clears_typed_value.js"]
+
 ["browser_blank_tab_label.js"]
 tags = "vertical-tabs"
 
 ["browser_bug580956.js"]
+
+["browser_bug585785.js"]
 
 ["browser_bug_1387976_restore_lazy_tab_browser_muted_state.js"]
 tags = "vertical-tabs"
@@ -400,6 +404,8 @@ tags = "vertical-tabs"
 ["browser_relatedTabs_reset.js"]
 tags = "vertical-tabs"
 
+["browser_reload_closes_permission_popup.js"]
+
 ["browser_reload_deleted_file.js"]
 tags = "vertical-tabs"
 
@@ -450,6 +456,8 @@ tags = "vertical-tabs"
 tags = "vertical-tabs"
 
 ["browser_switchtab_when_minimized.js"]
+
+["browser_tabCloseOverflowPosition.js"]
 
 ["browser_tabCloseProbes.js"]
 tags = "vertical-tabs"
@@ -526,6 +534,8 @@ tags = "vertical-tabs"
 ["browser_tab_groups_a11y.js"]
 tags = "vertical-tabs"
 
+["browser_tab_groups_fitts.js"]
+
 ["browser_tab_groups_insertAfterCurrent.js"]
 tags = "vertical-tabs"
 
@@ -570,6 +580,8 @@ tags = "vertical-tabs"
 ["browser_tab_move_to_new_window_reload.js"]
 tags = "vertical-tabs"
 
+["browser_tab_moved_while_opening.js"]
+
 ["browser_tab_note_preview.js"]
 skip-if = [
   "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && display == 'x11' && opt && a11y_checks", # Bug 2020468
@@ -585,6 +597,8 @@ skip-if = [
 ]
 
 ["browser_tab_scroll_into_view_vertical.js"]
+
+["browser_tab_sharing_indicator.js"]
 
 ["browser_tab_splitview.js"]
 
@@ -610,6 +624,8 @@ support-files = ["file_withicon.html"]
 ["browser_tab_splitview_initial_width.js"]
 
 ["browser_tab_splitview_keyboard_focus.js"]
+
+["browser_tab_splitview_keyboard_shortcuts.js"]
 
 ["browser_tab_splitview_resize.js"]
 
@@ -680,6 +696,9 @@ skip-if = [
 support-files = ["startup-delayed-redirect.sjs"]
 
 ["browser_vertical_tab_animations.js"]
+tags = "vertical-tabs"
+
+["browser_vertical_tab_group_animations.js"]
 tags = "vertical-tabs"
 
 ["browser_viewSourceInTabOnViewSource.js"]

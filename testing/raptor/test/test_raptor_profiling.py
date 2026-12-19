@@ -4,7 +4,6 @@
 
 import gzip
 import json
-import os
 import sys
 import tarfile
 import zipfile
@@ -15,8 +14,8 @@ from unittest import mock
 import mozunit
 import pytest
 
-here = os.path.abspath(os.path.dirname(__file__))
-raptor_dir = os.path.join(os.path.dirname(here), "raptor")
+here = Path(__file__).absolute().parent
+raptor_dir = str(here.parent / "raptor")
 sys.path.insert(0, raptor_dir)
 
 import raptor_profiling
@@ -76,22 +75,22 @@ def bt_config(result_dir, **kwargs):
         (
             {"name": "amazon"},
             "cold",
-            os.path.join("amazon-pageload-cold", "browser-cycle-1.json.gz"),
+            str(Path("amazon-pageload-cold", "browser-cycle-1.json.gz")),
         ),
         (
             {"name": "amazon", "type": "pageload"},
             "warm",
-            os.path.join("amazon-pageload-warm", "page-cycle-1.json.gz"),
+            str(Path("amazon-pageload-warm", "page-cycle-1.json.gz")),
         ),
         (
             {"name": "sp3", "type": "benchmark"},
             "benchmark",
-            os.path.join("sp3-benchmark", "iteration-1.json.gz"),
+            str(Path("sp3-benchmark", "iteration-1.json.gz")),
         ),
         (
             {"name": "sc", "type": "scenario"},
             "cold",
-            os.path.join("sc-scenario", "iteration-1.json.gz"),
+            str(Path("sc-scenario", "iteration-1.json.gz")),
         ),
     ],
 )
@@ -105,7 +104,7 @@ def test_profile_archive_path_suffix_replaces_extension():
     """Check that a suffix replaces the collected profile's extension."""
     profile_info = {"path": "/a/b/geckoProfile-3.json.gz", "type": "warm"}
     assert _profile_archive_path({"name": "t"}, profile_info, ".json") == (
-        os.path.join("t-pageload-warm", "page-cycle-3.json")
+        str(Path("t-pageload-warm", "page-cycle-3.json"))
     )
 
 
@@ -116,27 +115,27 @@ def test_profile_archive_paths_without_collisions():
         {"path": "/r/a/data/geckoProfile-2.json.gz", "type": "warm"},
     ]
     assert _profile_archive_paths({"name": "t"}, profiles, [".json", None]) == [
-        os.path.join("t-pageload-warm", "page-cycle-1.json"),
-        os.path.join("t-pageload-warm", "page-cycle-2.json.gz"),
+        str(Path("t-pageload-warm", "page-cycle-1.json")),
+        str(Path("t-pageload-warm", "page-cycle-2.json.gz")),
     ]
 
 
 def test_profile_archive_paths_collisions_use_alias_and_dedup():
     """Check that colliding archive paths get an alias folder, numbered when repeated."""
     profiles = [
-        {"path": os.path.join("r", "siteA", "data", "geckoProfile-1.json.gz")},
-        {"path": os.path.join("r", "siteB", "data", "geckoProfile-1.json.gz")},
-        {"path": os.path.join("s", "siteA", "data", "geckoProfile-1.json.gz")},
-        {"path": os.path.join("t", "siteA", "data", "geckoProfile-1.json.gz")},
+        {"path": str(Path("r", "siteA", "data", "geckoProfile-1.json.gz"))},
+        {"path": str(Path("r", "siteB", "data", "geckoProfile-1.json.gz"))},
+        {"path": str(Path("s", "siteA", "data", "geckoProfile-1.json.gz"))},
+        {"path": str(Path("t", "siteA", "data", "geckoProfile-1.json.gz"))},
     ]
     for p in profiles:
         p["type"] = "benchmark"
     folder = "t-benchmark"
     assert _profile_archive_paths({"name": "t", "type": "benchmark"}, profiles) == [
-        os.path.join(folder, "siteA", "iteration-1.json.gz"),
-        os.path.join(folder, "siteB", "iteration-1.json.gz"),
-        os.path.join(folder, "siteA-2", "iteration-1.json.gz"),
-        os.path.join(folder, "siteA-3", "iteration-1.json.gz"),
+        str(Path(folder, "siteA", "iteration-1.json.gz")),
+        str(Path(folder, "siteB", "iteration-1.json.gz")),
+        str(Path(folder, "siteA-2", "iteration-1.json.gz")),
+        str(Path(folder, "siteA-3", "iteration-1.json.gz")),
     ]
 
 
@@ -165,15 +164,17 @@ def test_init_creates_temp_dir_and_clean_removes_it(make_profiler):
 
 def test_collect_profiles_from_tarball(tmp_path, make_profiler):
     """Check that profiles listed in the fixture's browsertime.json are collected."""
-    with tarfile.open(os.path.join(here, "geckoProfileTest.tar")) as f:
+    with tarfile.open(str(Path(here, "geckoProfileTest.tar"))) as f:
         f.extractall(path=tmp_path)
     result_dir = tmp_path / "amazon"
     profiler = make_profiler(bt_config(result_dir), {"name": "amazon"})
     assert profiler.collect_profiles() == [
         {
-            "path": os.path.join(
-                str(result_dir),
-                "pages/www_amazon_com/s/query-2f96b7ee/data/geckoProfile-1.json.gz",
+            "path": str(
+                Path(
+                    str(result_dir),
+                    "pages/www_amazon_com/s/query-2f96b7ee/data/geckoProfile-1.json.gz",
+                )
             ),
             "type": "warm",
         }
@@ -197,7 +198,7 @@ def test_collect_profiles_test_type(
     write_browsertime_json(tmp_path / "browsertime.json", ["p-1.json.gz"])
     profiler = make_profiler(bt_config(tmp_path, **raptor_extra), test_config)
     assert profiler.collect_profiles() == [
-        {"path": os.path.join(str(tmp_path), "p-1.json.gz"), "type": expected_type}
+        {"path": str(Path(str(tmp_path), "p-1.json.gz")), "type": expected_type}
     ]
 
 
@@ -212,7 +213,7 @@ def test_collect_profiles_extra_profiler_run_uses_profiling_dir(
     profiler = make_profiler(bt_config(tmp_path), extra_profiler_run=True)
     assert profiler.collect_profiles() == [
         {
-            "path": os.path.join(str(tmp_path), "profiling", "extra.json.gz"),
+            "path": str(Path(str(tmp_path), "profiling", "extra.json.gz")),
             "type": "warm",
         }
     ]
@@ -250,9 +251,9 @@ def test_collect_profiles_chimera(tmp_path, make_profiler):
     profiler = make_profiler(bt_config(tmp_path, chimera=True))
     root = str(tmp_path)
     assert profiler.collect_profiles() == [
-        {"path": os.path.join(root, "c-1.json.gz"), "type": "cold"},
-        {"path": os.path.join(root, "w-1.json.gz"), "type": "warm"},
-        {"path": os.path.join(root, "w-2.json.gz"), "type": "warm"},
+        {"path": str(Path(root, "c-1.json.gz")), "type": "cold"},
+        {"path": str(Path(root, "w-1.json.gz")), "type": "warm"},
+        {"path": str(Path(root, "w-2.json.gz")), "type": "warm"},
     ]
 
 
@@ -297,7 +298,7 @@ def test_collect_profiles_webext_temp_dir(make_profiler):
     Path(profiler.temp_profile_dir, "profile-1.json").touch()
     assert profiler.collect_profiles() == [
         {
-            "path": os.path.join(profiler.temp_profile_dir, "profile-1.json"),
+            "path": str(Path(profiler.temp_profile_dir, "profile-1.json")),
             "type": "benchmark",
         }
     ]
@@ -370,8 +371,10 @@ def test_source_path_mappings_are_passed_to_profiler_edit(tmp_path, toolchain_di
     assert profiler_edit_runs == [{"mappings": source_path_mappings}] * len(profiles)
 
 
-def make_post_process_profiler(make_profiler, test_config=None):
-    profiler = make_profiler({"run_local": True}, test_config or {"name": "sp3"})
+def make_post_process_profiler(make_profiler, test_config=None, raptor_config=None):
+    profiler = make_profiler(
+        {"run_local": True, **(raptor_config or {})}, test_config or {"name": "sp3"}
+    )
     profiler.profile = profiler.upload_dir / "profile_unprocessed.jslb.gz"
     profiler.profile.write_bytes(b"x")
     return profiler
@@ -439,6 +442,115 @@ def test_post_process_profiles_uses_fetches_dir_and_windows_node(
     ) as run, mock.patch("raptor_profiling.platform.system", return_value="Windows"):
         profiler.post_process_profiles()
     assert run.call_args.args[0][0] == str(toolchain_dir / "node" / "node.exe")
+
+
+@pytest.mark.parametrize(
+    "repository,source_url",
+    [
+        (
+            "https://github.com/mozilla-firefox/firefox",
+            "https://github.com/mozilla-firefox/firefox/commit/abc123",
+        ),
+        (
+            "https://hg.mozilla.org/mozilla-central",
+            "https://hg.mozilla.org/mozilla-central/rev/abc123",
+        ),
+    ],
+)
+def test_build_info_args_firefox(repository, source_url):
+    """Check that Firefox's build ID and commit URL come from application.ini."""
+    info = {
+        "application_buildid": "20261209093000",
+        "application_repository": repository,
+        "application_changeset": "abc123",
+    }
+    with mock.patch("raptor_profiling.mozversion.get_version", return_value=info):
+        args = raptor_profiling._build_info_args("firefox", "/path/to/firefox")
+    assert args == [
+        "--set-build-id",
+        "20261209093000",
+        "--set-source-url",
+        source_url,
+    ]
+
+
+def test_build_info_args_firefox_without_source_info():
+    """Check that a build without a source repository only gets a build ID."""
+    info = {"application_buildid": "20261209093000"}
+    with mock.patch("raptor_profiling.mozversion.get_version", return_value=info):
+        args = raptor_profiling._build_info_args("firefox", "/path/to/firefox")
+    assert args == ["--set-build-id", "20261209093000"]
+
+
+def test_build_info_args_firefox_mozversion_failure():
+    """Check that unreadable build info is left out instead of failing."""
+    with mock.patch(
+        "raptor_profiling.mozversion.get_version", side_effect=OSError("boom")
+    ):
+        args = raptor_profiling._build_info_args("firefox", "/path/to/firefox")
+    assert args == []
+
+
+@pytest.mark.parametrize(
+    "binary_path",
+    [
+        ("Default", "chrome.exe"),
+        ("Chromium.app", "Contents", "MacOS", "chromium"),
+    ],
+)
+def test_build_info_args_custom_car(tmp_path, binary_path):
+    """Check that custom-car gets the commit URL of its Chromium revision."""
+    binary = tmp_path.joinpath("chromium", *binary_path)
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    (tmp_path / "chromium" / "chromium_revision.txt").write_text("def456\n")
+    args = raptor_profiling._build_info_args("custom-car", str(binary))
+    assert args == [
+        "--set-source-url",
+        "https://chromium.googlesource.com/chromium/src/+/def456",
+    ]
+
+
+def test_build_info_args_custom_car_without_revision(tmp_path):
+    """Check that a custom-car artifact without a revision file gets nothing,
+    even if a revision file exists outside the artifact."""
+    binary = tmp_path / "chromium" / "Default" / "chrome.exe"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    (tmp_path / "chromium_revision.txt").write_text("unrelated\n")
+    args = raptor_profiling._build_info_args("custom-car", str(binary))
+    assert args == []
+
+
+def test_build_info_args_custom_car_unreadable_revision(tmp_path):
+    """Check that an unreadable revision file is left out instead of failing."""
+    binary = tmp_path / "chromium" / "Default" / "chrome.exe"
+    binary.parent.mkdir(parents=True)
+    binary.touch()
+    (tmp_path / "chromium" / "chromium_revision.txt").write_bytes(b"\xff\xfe\n")
+    args = raptor_profiling._build_info_args("custom-car", str(binary))
+    assert args == []
+
+
+def test_post_process_profiles_passes_build_info(toolchain_dir, make_profiler):
+    """Check that every profiler-edit run gets the build info of the profiled
+    binary, even if a profiler replaced it with a wrapper, as samply does."""
+    profiler = make_post_process_profiler(
+        make_profiler, raptor_config={"app": "firefox", "binary": "/path/to/firefox"}
+    )
+    profiler.raptor_config["binary"] = "/tmp/samply_wrapper"
+    info = {"application_buildid": "20261209093000"}
+    with mock.patch(
+        "raptor_profiling.subprocess.run", side_effect=fake_run
+    ) as run, mock.patch(
+        "raptor_profiling.mozversion.get_version", return_value=info
+    ) as get_version:
+        profiler.post_process_profiles()
+    get_version.assert_called_once_with(binary="/path/to/firefox")
+    cmds = [c.args[0] for c in run.call_args_list]
+    assert len(cmds) == 3
+    for cmd in cmds:
+        assert cmd[cmd.index("--set-build-id") + 1] == "20261209093000"
 
 
 @pytest.mark.parametrize(

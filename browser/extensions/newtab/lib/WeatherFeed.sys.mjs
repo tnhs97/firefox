@@ -14,6 +14,10 @@ ChromeUtils.defineESModuleGetters(lazy, {
     "moz-src:///browser/components/urlbar/private/GeolocationUtils.sys.mjs",
   MerinoClient: "moz-src:///browser/components/urlbar/MerinoClient.sys.mjs",
   PersistentCache: "resource://newtab/lib/PersistentCache.sys.mjs",
+  merinoClientResult:
+    "resource://newtab/lib/Widgets/WidgetsMerinoResult.sys.mjs",
+  recordWidgetsMerinoResult:
+    "resource://newtab/lib/Widgets/WidgetsMerinoResult.sys.mjs",
   Region: "resource://gre/modules/Region.sys.mjs",
 });
 
@@ -21,18 +25,43 @@ import {
   actionTypes as at,
   actionCreators as ac,
 } from "resource://newtab/common/Actions.mjs";
+import {
+  WIDGET_REGISTRY,
+  resolveWidgetSize,
+} from "resource://newtab/common/WidgetsRegistry.mjs";
+
+const WEATHER_WIDGET = WIDGET_REGISTRY.find(widget => widget.id === "weather");
 
 const CACHE_KEY = "weather_feed";
 const WEATHER_UPDATE_TIME = 10 * 60 * 1000; // 10 minutes
 const MERINO_PROVIDER = ["accuweather"];
 const RETRY_DELAY_MS = 60 * 1000; // 1 minute in ms.
 const MERINO_CLIENT_KEY = "HNT_WEATHER_FEED";
+// A MerinoClient aborts its in-flight request when it starts another, so the
+// location requests get their own clients and can't abort a weather report.
+const MERINO_LOCATION_SEARCH_CLIENT_KEY = "HNT_WEATHER_LOCATION_SEARCH";
+const MERINO_LOCATION_DETECT_CLIENT_KEY = "HNT_WEATHER_LOCATION_DETECT";
 
 const PREF_WEATHER_QUERY = "weather.query";
-const PREF_SHOW_WEATHER = "showWeather";
 const PREF_SYSTEM_SHOW_WEATHER = "system.showWeather";
-const PREF_NOVA_ENABLED = "nova.enabled";
 const PREF_WIDGETS_WEATHER_ENABLED = "widgets.weather.enabled";
+
+/**
+ * Gets the geolocation and how its Merino request ended.
+ *
+ * @returns {Promise<{geolocation: ?object, status?: ?string, httpStatus?: ?number}>}
+ */
+async function geolocationWithStatus() {
+  /**
+   * @backward-compat { version 164 }
+   * GeolocationUtils has no geolocationWithStatus() before 164, and nothing is
+   * counted there.
+   */
+  if (!lazy.GeolocationUtils.geolocationWithStatus) {
+    return { geolocation: await lazy.GeolocationUtils.geolocation() };
+  }
+  return lazy.GeolocationUtils.geolocationWithStatus();
+}
 
 /**
  * A feature that periodically fetches weather suggestions from Merino for HNT.
@@ -44,6 +73,9 @@ export class WeatherFeed {
   constructor() {
     this.loaded = false;
     this.merino = null;
+    this.merinoLocationSearch = null;
+    this.merinoLocationDetect = null;
+    this.merinoTimeoutMs = 7000;
     this.suggestions = [];
     this.hourlyForecasts = [];
     this.lastUpdated = null;
@@ -73,10 +105,7 @@ export class WeatherFeed {
 
   isEnabled() {
     const { values } = this.store.getState().Prefs;
-    // @nova-cleanup(remove-conditional): Remove PREF_NOVA_ENABLED conditional; replace userValue with values[PREF_WIDGETS_WEATHER_ENABLED] directly
-    const userValue = values[PREF_NOVA_ENABLED]
-      ? values[PREF_WIDGETS_WEATHER_ENABLED]
-      : values[PREF_SHOW_WEATHER];
+    const userValue = values[PREF_WIDGETS_WEATHER_ENABLED];
     const systemValue = values[PREF_SYSTEM_SHOW_WEATHER];
     const experimentValue =
       values.trainhopConfig?.widgetWeather?.visible ||
@@ -97,6 +126,8 @@ export class WeatherFeed {
     this.clearTimeout(this.fetchTimer);
     this.clearTimeout(this.retryTimer);
     this.merino = null;
+    this.merinoLocationSearch = null;
+    this.merinoLocationDetect = null;
     this.suggestions = null;
     this.hourlyForecasts = null;
     this.fetchTimer = 0;
@@ -187,18 +218,26 @@ export class WeatherFeed {
   }
 
   async fetchLocationAutocomplete() {
-    if (!this.merino) {
-      this.merino = await this.MerinoClient(MERINO_CLIENT_KEY);
+    if (!this.merinoLocationSearch) {
+      this.merinoLocationSearch = await this.MerinoClient(
+        MERINO_LOCATION_SEARCH_CLIENT_KEY
+      );
     }
 
     const query = this.store.getState().Weather.locationSearchString;
     let data;
 
-    data = await this.merino.autoCompleteWeatherLocation({
+    const client = this.merinoLocationSearch;
+    data = await client.autoCompleteWeatherLocation({
       query,
       source: "newtab",
-      timeoutMs: 7000,
+      timeoutMs: this.merinoTimeoutMs,
     });
+    lazy.recordWidgetsMerinoResult(
+      "weather_location_search",
+      lazy.merinoClientResult(client),
+      !!data?.locations?.length
+    );
 
     // Send an empty list when nothing matches so the previous query's
     // suggestions don't stay visible.
@@ -215,8 +254,6 @@ export class WeatherFeed {
       case PREF_WEATHER_QUERY:
         await this.fetch();
         break;
-      // @nova-cleanup(remove-conditional): Remove case PREF_SHOW_WEATHER; keep only PREF_WIDGETS_WEATHER_ENABLED
-      case PREF_SHOW_WEATHER:
       case PREF_WIDGETS_WEATHER_ENABLED:
       case PREF_SYSTEM_SHOW_WEATHER:
       case "trainhopConfig": {
@@ -228,8 +265,6 @@ export class WeatherFeed {
         }
         break;
       }
-      case "weather.display":
-      case "widgets.system.weatherForecast.enabled":
       case "widgets.system.weather.enabled":
       case "widgets.weather.size": {
         if (!this.hourlyForecasts?.length) {
@@ -284,9 +319,6 @@ export class WeatherFeed {
             country: action.data.country,
           });
         }
-
-        // Remove static weather data once location has been set
-        this.store.dispatch(ac.SetPref("weather.staticData.enabled", false));
         break;
       }
       case at.WEATHER_USER_OPT_IN_LOCATION: {
@@ -350,26 +382,28 @@ export class WeatherFeed {
             prefValues["system.showWeatherOptIn"] ||
             (prefValues.trainhopConfig?.widgetWeather?.weatherOptInEnabled ??
               prefValues.trainhopConfig?.weather?.weatherOptInEnabled);
-          // @nova-cleanup(remove-conditional): Remove the PREF_NOVA_ENABLED guard
-          // once the legacy widget is gone; the opt-in fetch gate should then apply
-          // unconditionally. The guard exists because the legacy widget renders its
-          // opt-in dialog only over a fetched suggestion, so gating its fetch would
-          // suppress the dialog.
-          if (
-            prefValues[PREF_NOVA_ENABLED] &&
-            optInRequired &&
-            !prefValues["weather.optInAccepted"]
-          ) {
+          if (optInRequired && !prefValues["weather.optInAccepted"]) {
             return { suggestions: [], hourlyForecasts: [] };
           }
-          const geolocation = await lazy.GeolocationUtils.geolocation();
+          const { geolocation, ...geolocationResult } =
+            await geolocationWithStatus();
           if (!geolocation) {
+            lazy.recordWidgetsMerinoResult(
+              "weather_geolocation",
+              geolocationResult,
+              false
+            );
             return { suggestions: [], hourlyForecasts: [] };
           }
           country = geolocation.country_code;
           region =
             geolocation.region_code || geolocation.region || geolocation.city;
           city = geolocation.city || geolocation.region;
+          lazy.recordWidgetsMerinoResult(
+            "weather_geolocation",
+            geolocationResult,
+            !!(country && region && city)
+          );
           if (!country || !region || !city) {
             return { suggestions: [], hourlyForecasts: [] };
           }
@@ -377,52 +411,72 @@ export class WeatherFeed {
 
         const { values } = this.store.getState().Prefs;
 
-        // Hourly forecasts are only needed for medium/large widget sizes. The
-        // condition checks all the ways the forecast widget can be enabled:
-        //   - Nova path: weather.display is "detailed" AND the forecast feature
-        //     is system-enabled (via pref or trainhopConfig)
-        //   - Pre-Nova / trainhop path: the basic weather widget is enabled
-        //     directly via system pref or trainhopConfig
-        // The size guard short-circuits for "small" (sidebar) regardless of the
-        // other flags, since that variant never shows hourly data.
+        // Hourly forecasts are only needed for medium/large widget sizes, when
+        // the weather widget can be shown. These are the sources
+        // isWidgetAddable() accepts, without its region gate: WeatherFeed
+        // doesn't refetch when the region resolves, so the hourly data has to
+        // be ready before the widget appears. The small (sidebar) widget never
+        // shows hourly data.
         const weatherForecastWidgetEnabled =
-          values["widgets.weather.size"] !== "small" &&
-          ((values["weather.display"] === "detailed" &&
-            (values["widgets.system.weatherForecast.enabled"] ||
-              values.trainhopConfig?.widgets?.weatherForecastEnabled)) ||
-            values["widgets.system.weather.enabled"] ||
+          resolveWidgetSize(WEATHER_WIDGET, values) !== "small" &&
+          (values["widgets.system.weather.enabled"] ||
             values.trainhopConfig?.widgets?.weatherEnabled ||
-            values.trainhopConfig?.widgetWeather?.visible);
+            values.trainhopConfig?.widgetWeather?.visible ||
+            values.trainhopConfig?.widgetsSettings?.weatherVisible);
 
+        const client = this.merino;
+        const reportPromise = client.fetchWeatherReport({
+          source: "newtab",
+          locationName,
+          city,
+          region,
+          country,
+          timeoutMs: this.merinoTimeoutMs,
+        });
+        // Read the report's status as soon as it's done, before another fetch
+        // on this client can reset it. The hourly forecast doesn't change it.
+        reportPromise.then(
+          () =>
+            lazy.recordWidgetsMerinoResult(
+              "weather_report",
+              lazy.merinoClientResult(client)
+            ),
+          () => {}
+        );
         const [reportResult, hourlyResult] = await Promise.all([
-          this.merino.fetchWeatherReport({
-            source: "newtab",
-            locationName,
-            city,
-            region,
-            country,
-            timeoutMs: 7000,
-          }),
+          reportPromise,
           weatherForecastWidgetEnabled
             ? // When locationName is set, city/region/country are unresolved
               // from geolocation and need to be populated in the fetch URL.
               // Fall back to this.locationData so the hourly endpoint can
               // resolve the selected location.
-              this.merino
+              client
                 .fetchHourlyForecasts({
                   source: "newtab",
                   locationName,
                   city: city || this.locationData?.city,
                   region: region || this.locationData?.adminName?.id,
                   country: country || this.locationData?.country?.id,
+                  timeoutMs: this.merinoTimeoutMs,
                 })
                 .catch(() => null)
             : Promise.resolve(null),
         ]);
 
+        let hourlyForecasts = hourlyResult;
+        /**
+         * @backward-compat { version 164 }
+         * Before 164 the forecasts come back as an array (or null), and nothing
+         * is counted.
+         */
+        if (hourlyResult && !Array.isArray(hourlyResult)) {
+          lazy.recordWidgetsMerinoResult("weather_forecast", hourlyResult);
+          hourlyForecasts = hourlyResult.data;
+        }
+
         return {
           suggestions: reportResult ? [reportResult] : [],
-          hourlyForecasts: hourlyResult ?? [],
+          hourlyForecasts: hourlyForecasts ?? [],
         };
       } catch (e) {
         // If we get an error, we try again in 1 minute,
@@ -446,27 +500,40 @@ export class WeatherFeed {
   }
 
   async _fetchNormalizedLocation() {
-    const geolocation = await lazy.GeolocationUtils.geolocation();
+    const { geolocation, ...geolocationResult } = await geolocationWithStatus();
     if (!geolocation) {
+      lazy.recordWidgetsMerinoResult(
+        "weather_geolocation",
+        geolocationResult,
+        false
+      );
       return null;
     }
 
     // "region" might be able to be city if geolocation.city is null
     const city = geolocation.city || geolocation.region;
+    lazy.recordWidgetsMerinoResult(
+      "weather_geolocation",
+      geolocationResult,
+      !!city
+    );
     if (!city) {
       return null;
     }
 
-    if (!this.merino) {
-      this.merino = await this.MerinoClient(MERINO_CLIENT_KEY);
+    if (!this.merinoLocationDetect) {
+      this.merinoLocationDetect = await this.MerinoClient(
+        MERINO_LOCATION_DETECT_CLIENT_KEY
+      );
     }
 
     try {
+      const client = this.merinoLocationDetect;
       // We use the given city name look up to get the normalized merino response
-      const locationData = await this.merino.fetch({
+      const locationData = await client.fetch({
         query: city,
         providers: MERINO_PROVIDER,
-        timeoutMs: 7000,
+        timeoutMs: this.merinoTimeoutMs,
         otherParams: {
           request_type: "location",
           source: "newtab",
@@ -474,6 +541,11 @@ export class WeatherFeed {
       });
 
       const response = locationData?.[0]?.locations?.[0];
+      lazy.recordWidgetsMerinoResult(
+        "weather_location_detect",
+        lazy.merinoClientResult(client),
+        !!response
+      );
       return response;
     } catch (err) {
       console.error("WeatherFeed failed to get normalized location");

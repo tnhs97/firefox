@@ -42,11 +42,12 @@ ChromeUtils.defineESModuleGetters(lazy, {
   CustomIconManager:
     // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
     "moz-src:///browser/components/shell/CustomIconManager.sys.mjs",
-  // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
   CustomizableUI:
+    // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
     "moz-src:///browser/components/customizableui/CustomizableUI.sys.mjs",
   ExperimentAPI: "resource://nimbus/ExperimentAPI.sys.mjs",
   FxAccounts: "resource://gre/modules/FxAccounts.sys.mjs",
+  // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
   GenAI: "moz-src:///browser/components/genai/GenAI.sys.mjs",
   ICON_CATALOG:
     // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
@@ -54,12 +55,14 @@ ChromeUtils.defineESModuleGetters(lazy, {
   IPProtection:
     // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
     "moz-src:///browser/components/ipprotection/IPProtection.sys.mjs",
-  MessagingSystemAllowlists:
-    "resource://messaging-system/lib/MessagingSystemAllowlists.sys.mjs",
   MigrationUtils:
+    // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
     "moz-src:///browser/components/migration/MigrationUtils.sys.mjs",
   ON_SERVICE_ENABLED_NOTIFICATION:
     "resource://gre/modules/FxAccountsCommon.sys.mjs",
+  OnDeviceModelManager:
+    // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
+    "moz-src:///browser/components/preferences/OnDeviceModelManager.sys.mjs",
   PlacesTransactions: "resource://gre/modules/PlacesTransactions.sys.mjs",
   // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
   PlacesUIUtils: "moz-src:///browser/components/places/PlacesUIUtils.sys.mjs",
@@ -70,10 +73,11 @@ ChromeUtils.defineESModuleGetters(lazy, {
   // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
   Referrals: "moz-src:///browser/components/referrals/Referrals.sys.mjs",
   ResetProfile: "resource://gre/modules/ResetProfile.sys.mjs",
-  // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
   SelectableProfileService:
+    // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
     "resource:///modules/profiles/SelectableProfileService.sys.mjs",
   SessionStore:
+    // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
   SharingUtils: "moz-src:///browser/components/sharing/SharingUtils.sys.mjs",
@@ -82,8 +86,10 @@ ChromeUtils.defineESModuleGetters(lazy, {
   // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
   TaskbarTabs: "moz-src:///browser/components/taskbartabs/TaskbarTabs.sys.mjs",
   UIState: "resource://services-sync/UIState.sys.mjs",
+  // eslint-disable-next-line mozilla/no-browser-refs-in-toolkit
   UITour: "moz-src:///browser/components/uitour/UITour.sys.mjs",
-  LaunchOnLogin: "resource://gre/modules/LaunchOnLogin.sys.mjs",
+  LaunchOnLogin:
+    "moz-src:///toolkit/modules/launchonlogin/LaunchOnLogin.sys.mjs",
 });
 
 export const SpecialMessageActions = {
@@ -432,7 +438,9 @@ export const SpecialMessageActions = {
       "browser.migrate.content-modal.about-welcome-behavior",
       "browser.migrate.content-modal.import-all.enabled",
       "browser.migrate.preferences-entrypoint.enabled",
+      "browser.ml.chat.enabled",
       "browser.ml.chat.provider",
+      "browser.ml.chat.openSidebarOnProviderChange",
       "browser.shell.checkDefaultBrowser",
       "browser.shell.setDefaultGuidanceNotifications",
       "browser.startup.homepage",
@@ -474,31 +482,12 @@ export const SpecialMessageActions = {
     // Prefs that keep the first non-default value written to them, rewrites ignored.
     const writeOncePrefs = ["termsofuse.firstAcceptedDate"];
 
-    // allowedPrefs above is the in-tree baseline. It can be extended off-train
-    // via Remote Settings, but not for onImpression prefs, which stay
-    // deliberately restricted to prefs reviewed in-tree, and not for the prefs
-    // in MessagingSystemBlocklists.sys.mjs, which are filtered out before they
-    // reach this getter. MessagingSystemAllowlists.sys.mjs documents how the
-    // two in-tree lists and the collection resolve against each other. This
-    // check is synchronous and does not wait on the Remote Settings collection
-    // to load (see MessagingSystemAllowlists.ensureInit). Callers that dispatch
-    // SET_PREF outside of ASRouter's own message routing, namely about:welcome
-    // and Spotlight, do not await ASRouter's init sequence, so a pref granted
-    // only through Remote Settings may not be recognized yet if it fires before
-    // the collection has loaded for this session. If that happens the pref is
-    // simply namespaced like any other unlisted pref rather than being set
-    // under its real name. Note this case is unlikely outside of automated
-    // scenarios since user action is required to fire a SET_PREF action in
-    // these scenarios (onImpression prefs are not extendable via this method).
-    const allowedPrefsSet = onImpression
-      ? new Set(allowedSetOnImpressionPrefs)
-      : new Set([
-          ...allowedPrefs,
-          ...lazy.MessagingSystemAllowlists.getAllowedPrefs(),
-        ]);
+    const allowedPrefsList = onImpression
+      ? allowedSetOnImpressionPrefs
+      : allowedPrefs;
 
     if (
-      !allowedPrefsSet.has(pref.name) &&
+      !allowedPrefsList.includes(pref.name) &&
       !pref.name.startsWith("messaging-system-action.")
     ) {
       pref.name = `messaging-system-action.${pref.name}`;
@@ -1336,6 +1325,39 @@ export const SpecialMessageActions = {
           throw new Error("Profile reset is not supported for this profile.");
         }
         await lazy.ResetProfile.openConfirmationDialog(window);
+        break;
+      }
+      case "SUPPRESS_CHAT_SIDEBAR": {
+        await Services.prefs.setBoolPref(
+          "browser.ml.chat.openSidebarOnProviderChange",
+          false
+        );
+        break;
+      }
+      case "SET_SIDEBAR_CHAT_PROVIDER": {
+        // Ensure the sidebar is open
+        if (!window.SidebarController.launcherVisible) {
+          await window.SidebarController.handleToolbarButtonClick();
+        }
+
+        await Services.prefs.setStringPref(
+          "browser.ml.chat.provider",
+          action.data.value
+        );
+        break;
+      }
+      case "SET_AI_CONTROL_DEFAULT": {
+        if (Services.prefs.prefIsLocked("browser.ai.control.default")) {
+          throw new Error(
+            `Special message action SET_AI_CONTROL_DEFAULT is unsupported while the browser.ai.control.default pref is locked.`
+          );
+        }
+        // "available" also re-enables features the user blocked individually
+        // in about:preferences. Fine for onboarding, but be aware of this before
+        // using this action elsewhere.
+        await lazy.OnDeviceModelManager.updateAiControlDefault(
+          action.data?.state
+        );
         break;
       }
       default:

@@ -3,6 +3,7 @@ http://creativecommons.org/publicdomain/zero/1.0/ */
 
 package org.mozilla.geckoview.test_runner;
 
+import android.annotation.SuppressLint;
 import android.app.Service;
 import android.content.Intent;
 import android.os.Bundle;
@@ -10,7 +11,6 @@ import android.os.IBinder;
 import android.util.Log;
 import androidx.annotation.Nullable;
 import java.util.HashMap;
-import java.util.Objects;
 import org.mozilla.geckoview.ContentBlocking;
 import org.mozilla.geckoview.GeckoResult;
 import org.mozilla.geckoview.GeckoRuntime;
@@ -48,6 +48,8 @@ public class XpcshellTestRunnerService extends Service {
     return sRuntime.getWebExtensionController();
   }
 
+  // The logged extras are test harness output that CI logcat should always show.
+  @SuppressLint("LogConditional")
   @Override
   public synchronized int onStartCommand(Intent intent, int flags, int startId) {
     if (sRuntime != null) {
@@ -84,10 +86,7 @@ public class XpcshellTestRunnerService extends Service {
                 new ContentBlocking.Settings.Builder()
                     .safeBrowsingProviders(google, googleLegacy)
                     .build())
-            .lowMemoryDetection(false) // Avoid unpredictability in tests
-            .appZygoteProcessEnabled(
-                Objects.equals(
-                    System.getenv("MOZ_ANDROID_CONTENT_SERVICE_ISOLATED_WITH_ZYGOTE"), "1"));
+            .lowMemoryDetection(false); // Avoid unpredictability in tests
 
     sRuntime = GeckoRuntime.create(this, runtimeSettingsBuilder.build());
 

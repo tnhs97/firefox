@@ -327,7 +327,7 @@ def gen_successors(successors):
     return (params, initializers, getters)
 
 
-def gen_lir_class(
+def gen_lir_class(  # noqa: PLR0913
     name,
     result_type,
     successors,
@@ -422,6 +422,9 @@ class {class_name} : public {parent_class}<{num_defs}, {num_operands}, {num_temp
 
 def mir_type_to_lir_type(mir_type):
     assert mir_type and mir_type != "None"
+    assert mir_type not in ("CacheId", "NoFloat", "ValueOrObject"), (
+        f"the LIR type of a {mir_type} operand depends on its input"
+    )
 
     if mir_type in ("Value", "any"):
         return "BoxedValue"
@@ -558,7 +561,7 @@ def gen_lir_ops(yaml_path, mir_yaml_path):
             num_temp_boxes = op.get("lir_temp_boxes", 0)
             assert isinstance(num_temps64, int)
 
-            call_instruction = op.get("possibly_calls", None)
+            call_instruction = op.get("probably_calls", None)
             assert isinstance(call_instruction, (type(None), bool))
 
             mir_op = True

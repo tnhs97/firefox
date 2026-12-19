@@ -248,6 +248,14 @@ struct opAppendProcessingInstructionToDocument {
         mDataLength(aDataLength) {};
 };
 
+struct opFinishTemplatePatching {
+  nsIContent** mFragment;
+
+  explicit opFinishTemplatePatching(nsIContentHandle* aFragment) {
+    mFragment = static_cast<nsIContent**>(aFragment);
+  }
+};
+
 struct opAppendCommentToDocument {
   char16_t* mBuffer;
   int32_t mLength;
@@ -399,14 +407,6 @@ struct opDoneAddingChildren {
   nsIContent** mElement;
 
   explicit opDoneAddingChildren(nsIContentHandle* aElement) {
-    mElement = static_cast<nsIContent**>(aElement);
-  };
-};
-
-struct opDoneCreatingElement {
-  nsIContent** mElement;
-
-  explicit opDoneCreatingElement(nsIContentHandle* aElement) {
     mElement = static_cast<nsIContent**>(aElement);
   };
 };
@@ -592,14 +592,15 @@ typedef mozilla::Variant<
     opSetFormElement, opAppendText, opFosterParentText, opAppendComment,
     opAppendCommentToDocument, opAppendDoctypeToDocument,
     opAppendProcessingInstruction, opAppendProcessingInstructionToDocument,
-    opGetDocumentFragmentForTemplate, opSetDocumentFragmentForTemplate,
-    opGetShadowRootFromHost, opGetFosterParent,
+    opFinishTemplatePatching, opGetDocumentFragmentForTemplate,
+    opSetDocumentFragmentForTemplate, opGetShadowRootFromHost,
+    opGetFosterParent,
     // Gecko-specific on-pop ops
     opMarkAsBroken, opRunScriptThatMayDocumentWriteOrBlock,
     opRunScriptThatCannotDocumentWriteOrBlock, opPreventScriptExecution,
-    opDoneAddingChildren, opDoneCreatingElement, opUpdateCharsetSource,
-    opCharsetSwitchTo, opUpdateStyleSheet, opProcessOfflineManifest,
-    opMarkMalformedIfScript, opStreamEnded, opSetStyleLineNumber,
+    opDoneAddingChildren, opUpdateCharsetSource, opCharsetSwitchTo,
+    opUpdateStyleSheet, opProcessOfflineManifest, opMarkMalformedIfScript,
+    opStreamEnded, opSetStyleLineNumber,
     opSetScriptLineAndColumnNumberAndFreeze, opSvgLoad,
     opMaybeComplainAboutCharset, opMaybeComplainAboutDeepTree, opAddClass,
     opAddViewSourceHref, opAddViewSourceBase, opAddErrorType, opAddLineNumberId,
@@ -613,6 +614,29 @@ class nsHtml5TreeOperation final {
   using Encoding = mozilla::Encoding;
 
  public:
+  // A resolved insertion location: append to mParent, or insert before
+  // mBefore when it is non-null.
+  struct PatchingLocation {
+    nsIContent* mParent = nullptr;
+    nsIContent* mBefore = nullptr;
+  };
+
+  // The content fragment of a patching <template for> redirects parser
+  // insertions to the insertion target, before the end marker while it is
+  // still in place. The root that aBuilder's own fragment parse inserts
+  // into is not redirected: content parsed into a template's content
+  // fragment from a nested parse belongs to that fragment, even while an
+  // outer parse is patching through the same template.
+  static PatchingLocation ResolvePatchingLocation(
+      nsIContent* aParent, nsHtml5DocumentBuilder* aBuilder);
+
+  // Appends aNode at aLocation, which must already be resolved with
+  // ResolvePatchingLocation(). A <template for> starts patching here
+  // instead of being inserted.
+  static nsresult AppendAtLocation(nsIContent* aNode,
+                                   const PatchingLocation& aLocation,
+                                   nsHtml5DocumentBuilder* aBuilder);
+
   static nsresult AppendTextToTextNode(const char16_t* aBuffer,
                                        uint32_t aLength,
                                        mozilla::dom::Text* aTextNode,
@@ -687,7 +711,7 @@ class nsHtml5TreeOperation final {
       nsHtml5DocumentBuilder* aBuilder,
       mozilla::dom::HTMLContentCreatorFunction aCreator,
       nsINode* aIntendedParent,
-      mozilla::Maybe<RefPtr<mozilla::dom::CustomElementRegistry>>
+      const mozilla::Maybe<RefPtr<mozilla::dom::CustomElementRegistry>>&
           aContextRegistry);
 
   static nsIContent* CreateSVGElement(
@@ -732,6 +756,9 @@ class nsHtml5TreeOperation final {
   // appended to the stack parent instead.
   static nsIContent* GetFosterParentForInsertBefore(nsIContent* aTable);
 
+  static void FinishTemplatePatching(nsIContent* aFragment,
+                                     nsHtml5DocumentBuilder* aBuilder);
+
   static nsresult AppendProcessingInstruction(nsIContent* aParent,
                                               const nsAString& aTarget,
                                               const nsAString& aData,
@@ -751,8 +778,6 @@ class nsHtml5TreeOperation final {
   static void PreventScriptExecution(nsIContent* aNode);
 
   static void DoneAddingChildren(nsIContent* aNode);
-
-  static void DoneCreatingElement(nsIContent* aNode);
 
   static void SvgLoad(nsIContent* aNode);
 
@@ -776,6 +801,12 @@ class nsHtml5TreeOperation final {
   }
 
   inline bool IsMarkAsBroken() { return mOperation.is<opMarkAsBroken>(); }
+
+  inline bool CanYieldParserAfterwards() const {
+    // To follow the spec, we should never yield between setting
+    // the form and inserting an element.
+    return !mOperation.is<opSetFormElement>();
+  }
 
   inline void SetSnapshot(nsAHtml5TreeBuilderState* aSnapshot, int32_t aLine) {
     MOZ_ASSERT(

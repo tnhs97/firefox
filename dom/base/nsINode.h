@@ -11,6 +11,7 @@
 
 #include "js/TypeDecls.h"  // for Handle, Value, JSObject, JSContext
 #include "mozilla/DoublyLinkedList.h"
+#include "mozilla/FunctionRef.h"
 #include "mozilla/UniquePtr.h"
 #include "mozilla/dom/BindingDeclarations.h"
 #include "mozilla/dom/DOMString.h"
@@ -85,6 +86,7 @@ class AccessibleNode;
 template <typename T>
 class AncestorsOfTypeIterator;
 struct BoxQuadOptions;
+struct ClosestCommonInclusiveAncestorSelectionData;
 struct ConvertCoordinateOptions;
 class CustomElementRegistry;
 class DocGroup;
@@ -109,6 +111,7 @@ class MutationObservers;
 template <typename T>
 class Optional;
 class OwningNodeOrString;
+class Selection;
 class SelectionNodeCache;
 template <typename>
 class Sequence;
@@ -116,8 +119,11 @@ class ShadowRoot;
 class SVGUseElement;
 class Text;
 class TextOrElementOrDocument;
+class TrustedHTMLOrString;
 struct DOMPointInit;
 struct GetRootNodeOptions;
+struct SetHTMLOptions;
+struct SetHTMLUnsafeOptions;
 enum class AllowRangeCrossShadowBoundary : bool;  // defined in AbstractRange.h
 enum class CallerType : uint32_t;
 struct AriaNotificationOptions;
@@ -170,6 +176,25 @@ enum : uint32_t {
   // Remaining bits are node type specific.
   NODE_TYPE_SPECIFIC_BITS_OFFSET = 12
 };
+
+// Observer bits, kept in the low bits of nsINode::mSubtreeRootAndObserverBits.
+// Each bit is set if an observer on the node may want a callback in its group,
+// see nsINode::ObserverBitsForCallbacks(). Nodes are aligned to pointer size,
+// so the low bits of a pointer to a node are free. 64-bit builds have one more
+// free bit.
+#define NODE_OBSERVERS_MAY_WANT_ATTRIBUTES (1 << 0)
+#define NODE_OBSERVERS_MAY_WANT_CHARACTER_DATA_WILL_CHANGE (1 << 1)
+#ifdef HAVE_64BIT_BUILD
+#  define NODE_OBSERVERS_MAY_WANT_CHILD_INSERTIONS (1 << 2)
+#  define NODE_OBSERVER_BITS_MASK                         \
+    (NODE_OBSERVERS_MAY_WANT_ATTRIBUTES |                 \
+     NODE_OBSERVERS_MAY_WANT_CHARACTER_DATA_WILL_CHANGE | \
+     NODE_OBSERVERS_MAY_WANT_CHILD_INSERTIONS)
+#else
+#  define NODE_OBSERVER_BITS_MASK         \
+    (NODE_OBSERVERS_MAY_WANT_ATTRIBUTES | \
+     NODE_OBSERVERS_MAY_WANT_CHARACTER_DATA_WILL_CHANGE)
+#endif
 
 // Style system flags that persist to the DOM node. These can be set from the
 // style traversal, potentially off the main thread.
@@ -812,7 +837,7 @@ class nsINode : public mozilla::dom::EventTarget {
   template <TreeKind aKind>
   [[nodiscard]] const mozilla::dom::HTMLSlotElement*
   GetAsHTMLSlotElementIfFilled() const {
-    return const_cast<nsINode*>(this)->GetAsHTMLSlotElementIfFilled();
+    return const_cast<nsINode*>(this)->GetAsHTMLSlotElementIfFilled<aKind>();
   }
 
   /*
@@ -1566,7 +1591,7 @@ class nsINode : public mozilla::dom::EventTarget {
 #ifdef DEBUG
     AssertSubtreeRootIsInSync();
 #endif
-    return mSubtreeRoot;
+    return SubtreeRootPointer();
   }
 
   /*
@@ -1622,6 +1647,7 @@ class nsINode : public mozilla::dom::EventTarget {
 
       s->mMutationObservers.pushBack(aMutationObserver);
       ForgetObserverChain();
+      AddMutationObserverCallbackBits(aMutationObserver);
     }
   }
 
@@ -1640,11 +1666,61 @@ class nsINode : public mozilla::dom::EventTarget {
         !s->mMutationObservers.contains(aMutationObserver)) {
       s->mMutationObservers.pushBack(aMutationObserver);
       ForgetObserverChain();
+      AddMutationObserverCallbackBits(aMutationObserver);
     }
   }
 
   void AddMutationObserverUnlessExists(
       nsMultiMutationObserver* aMultiMutationObserver);
+
+  /**
+   * An observer registered on this node must call this after
+   * SetEnabledCallbacks() enables callbacks which were disabled before.
+   * Otherwise notifications can skip the observer.
+   */
+  void AddMutationObserverCallbackBits(nsIMutationObserver* aObserver) {
+    mSubtreeRootAndObserverBits |=
+        ObserverBitsForCallbacks(aObserver->EnabledCallbacks());
+    ++sMutationObserverCallbackBitsGeneration;
+  }
+
+  /**
+   * Returns false if no observer registered on this node has aCallback
+   * enabled. Returns true if one may have it.
+   */
+  bool MutationObserversMayWant(uint32_t aCallback) const {
+    const uintptr_t bits = ObserverBitsForCallbacks(aCallback);
+    return !bits || (mSubtreeRootAndObserverBits & bits);
+  }
+
+  /**
+   * Sets the observer bits from aCallbacks, the union of the enabled callbacks
+   * of all observers on this node, unless they changed since aGeneration.
+   */
+  void SetMutationObserverCallbackBits(uint32_t aCallbacks,
+                                       uint32_t aGeneration) {
+    if (aGeneration != sMutationObserverCallbackBitsGeneration) {
+      return;
+    }
+    const uintptr_t newValue =
+        (mSubtreeRootAndObserverBits & ~uintptr_t(NODE_OBSERVER_BITS_MASK)) |
+        ObserverBitsForCallbacks(aCallbacks);
+    // Do not write if nothing changes. Every walk calls this.
+    if (newValue != mSubtreeRootAndObserverBits) {
+      mSubtreeRootAndObserverBits = newValue;
+    }
+  }
+
+  // Changes each time observer bits are added on any node.
+  static uint32_t MutationObserverCallbackBitsGeneration() {
+    return sMutationObserverCallbackBitsGeneration;
+  }
+
+  /**
+   * Changes each time a child is added to or removed from any node.
+   */
+  static uint64_t ChildListGeneration() { return sChildListGeneration; }
+
   /**
    * Same as AddMutationObserver, but for nsIAnimationObservers.  This
    * additionally records on the document that animation observers have
@@ -1810,23 +1886,6 @@ class nsINode : public mozilla::dom::EventTarget {
    */
   virtual nsresult Clone(mozilla::dom::NodeInfo*, nsINode** aResult) const = 0;
 
-  // A callback that gets called when we are forcefully unbound from a node (due
-  // to the node going away). You shouldn't take a strong ref to the node from
-  // the callback.
-  using UnbindCallback = void (*)(nsISupports*, nsINode*);
-  // We should keep alive these objects.
-  struct BoundObject {
-    nsCOMPtr<nsISupports> mObject;
-    UnbindCallback mDtor = nullptr;
-
-    BoundObject(nsISupports* aObject, UnbindCallback aDtor)
-        : mObject(aObject), mDtor(aDtor) {}
-
-    bool operator==(nsISupports* aOther) const {
-      return mObject.get() == aOther;
-    }
-  };
-
   // This class can be extended by subclasses that wish to store more
   // information in the slots.
   class nsSlots {
@@ -1870,18 +1929,19 @@ class nsINode : public mozilla::dom::EventTarget {
     nsNodeWeakReference* MOZ_NON_OWNING_REF mWeakReference;
 
     /** A list of objects that we should keep alive. See Bind/UnbindObject. */
-    nsTArray<BoundObject> mBoundObjects;
+    nsTArray<nsCOMPtr<nsISupports>> mBoundObjects;
 
     /**
-     * A set of ranges which are in the selection and which have this node as
-     * their endpoints' closest common inclusive ancestor
-     * (https://dom.spec.whatwg.org/#concept-tree-inclusive-ancestor).  This is
-     * a UniquePtr instead of just a LinkedList, because that prevents us from
-     * pushing DOMSlots up to the next allocation bucket size, at the cost of
-     * some complexity.
+     * The ranges which are in a selection and which have this node as their
+     * endpoints' closest common inclusive ancestor
+     * (https://dom.spec.whatwg.org/#concept-tree-inclusive-ancestor), and the
+     * Selections they are in.  This is a UniquePtr, because that prevents us
+     * from pushing DOMSlots up to the next allocation bucket size, at the cost
+     * of some complexity.
      */
-    mozilla::UniquePtr<mozilla::LinkedList<mozilla::dom::AbstractRange>>
-        mClosestCommonInclusiveAncestorRanges;
+    mozilla::UniquePtr<
+        mozilla::dom::ClosestCommonInclusiveAncestorSelectionData>
+        mClosestCommonInclusiveAncestorSelectionData;
   };
 
   /**
@@ -2011,9 +2071,9 @@ class nsINode : public mozilla::dom::EventTarget {
    * a <slot> (and the shadow host is not a part of a shadow).
    */
   mozilla::dom::ShadowRoot* GetContainingShadow() const {
-    return IsInShadowTree()
-               ? reinterpret_cast<mozilla::dom::ShadowRoot*>(mSubtreeRoot)
-               : nullptr;
+    return IsInShadowTree() ? reinterpret_cast<mozilla::dom::ShadowRoot*>(
+                                  SubtreeRootPointer())
+                            : nullptr;
   }
 
   /**
@@ -2172,9 +2232,13 @@ class nsINode : public mozilla::dom::EventTarget {
    * @param aCache A cache which contains all fully selected nodes for each
    *               selection. If present, this provides a fast path to check if
    *               a node is fully selected.
+   * @param aSelectionFilter If present, only Selections for which this returns
+   *                         true are considered.
    */
   bool IsSelected(uint32_t aStartOffset, uint32_t aEndOffset,
-                  mozilla::dom::SelectionNodeCache* aCache = nullptr) const;
+                  mozilla::dom::SelectionNodeCache* aCache = nullptr,
+                  mozilla::FunctionRef<bool(const mozilla::dom::Selection&)>
+                      aSelectionFilter = nullptr) const;
 
 #ifdef DEBUG
   void AssertIsRootElementSlow(bool) const;
@@ -2931,13 +2995,14 @@ class nsINode : public mozilla::dom::EventTarget {
 
   void SetSubtreeRootPointer(nsINode* aSubtreeRoot) {
     MOZ_ASSERT(aSubtreeRoot, "aSubtreeRoot can never be null!");
-    mSubtreeRoot = aSubtreeRoot;
+    mSubtreeRootAndObserverBits =
+        reinterpret_cast<uintptr_t>(aSubtreeRoot) |
+        (mSubtreeRootAndObserverBits & NODE_OBSERVER_BITS_MASK);
   }
 
  public:
-  // Makes nsINode object keep aObject alive. If a callback is provided, it's
-  // called before deleting the node.
-  void BindObject(nsISupports* aObject, UnbindCallback = nullptr);
+  // Makes nsINode object keep aObject alive.
+  void BindObject(nsISupports* aObject);
   // After calling UnbindObject nsINode, object doesn't keep aObject alive
   // anymore.
   void UnbindObject(nsISupports* aObject);
@@ -3053,6 +3118,29 @@ class nsINode : public mozilla::dom::EventTarget {
                                 ErrorResult& aRv);
   MOZ_CAN_RUN_SCRIPT void ReplaceWith(
       const Sequence<OwningNodeOrString>& aNodes, ErrorResult& aRv);
+
+  void BeforeHTML(const nsAString& aHTML,
+                  const mozilla::dom::SetHTMLOptions& aOptions,
+                  ErrorResult& aRv);
+  void AfterHTML(const nsAString& aHTML,
+                 const mozilla::dom::SetHTMLOptions& aOptions,
+                 ErrorResult& aRv);
+  void ReplaceWithHTML(const nsAString& aHTML,
+                       const mozilla::dom::SetHTMLOptions& aOptions,
+                       ErrorResult& aRv);
+
+  MOZ_CAN_RUN_SCRIPT void BeforeHTMLUnsafe(
+      const mozilla::dom::TrustedHTMLOrString& aHTML,
+      const mozilla::dom::SetHTMLUnsafeOptions& aOptions,
+      nsIPrincipal* aSubjectPrincipal, ErrorResult& aRv);
+  MOZ_CAN_RUN_SCRIPT void AfterHTMLUnsafe(
+      const mozilla::dom::TrustedHTMLOrString& aHTML,
+      const mozilla::dom::SetHTMLUnsafeOptions& aOptions,
+      nsIPrincipal* aSubjectPrincipal, ErrorResult& aRv);
+  MOZ_CAN_RUN_SCRIPT void ReplaceWithHTMLUnsafe(
+      const mozilla::dom::TrustedHTMLOrString& aHTML,
+      const mozilla::dom::SetHTMLUnsafeOptions& aOptions,
+      nsIPrincipal* aSubjectPrincipal, ErrorResult& aRv);
   /**
    * Remove this node from its parent, if any.
    */
@@ -3104,33 +3192,35 @@ class nsINode : public mozilla::dom::EventTarget {
       ErrorResult& aRv);
 
   /**
-   * See nsSlots::mClosestCommonInclusiveAncestorRanges.
+   * See nsSlots::mClosestCommonInclusiveAncestorSelectionData.
    */
-  const mozilla::LinkedList<mozilla::dom::AbstractRange>*
-  GetExistingClosestCommonInclusiveAncestorRanges() const {
+  const mozilla::dom::ClosestCommonInclusiveAncestorSelectionData*
+  GetExistingClosestCommonInclusiveAncestorSelectionData() const {
     if (!HasSlots()) {
       return nullptr;
     }
-    return GetExistingSlots()->mClosestCommonInclusiveAncestorRanges.get();
+    return GetExistingSlots()
+        ->mClosestCommonInclusiveAncestorSelectionData.get();
   }
 
   /**
-   * See nsSlots::mClosestCommonInclusiveAncestorRanges.
+   * See nsSlots::mClosestCommonInclusiveAncestorSelectionData.
    */
-  mozilla::LinkedList<mozilla::dom::AbstractRange>*
-  GetExistingClosestCommonInclusiveAncestorRanges() {
+  mozilla::dom::ClosestCommonInclusiveAncestorSelectionData*
+  GetExistingClosestCommonInclusiveAncestorSelectionData() {
     if (!HasSlots()) {
       return nullptr;
     }
-    return GetExistingSlots()->mClosestCommonInclusiveAncestorRanges.get();
+    return GetExistingSlots()
+        ->mClosestCommonInclusiveAncestorSelectionData.get();
   }
 
   /**
-   * See nsSlots::mClosestCommonInclusiveAncestorRanges.
+   * See nsSlots::mClosestCommonInclusiveAncestorSelectionData.
    */
-  mozilla::UniquePtr<mozilla::LinkedList<mozilla::dom::AbstractRange>>&
-  GetClosestCommonInclusiveAncestorRangesPtr() {
-    return Slots()->mClosestCommonInclusiveAncestorRanges;
+  mozilla::UniquePtr<mozilla::dom::ClosestCommonInclusiveAncestorSelectionData>&
+  GetClosestCommonInclusiveAncestorSelectionDataPtr() {
+    return Slots()->mClosestCommonInclusiveAncestorSelectionData;
   }
 
   nsIWeakReference* GetExistingWeakReference() {
@@ -3290,10 +3380,17 @@ class nsINode : public mozilla::dom::EventTarget {
   nsCOMPtr<nsIContent> mNextSibling;
   nsIContent* MOZ_NON_OWNING_REF mPreviousOrLastSibling;
 
-  // Pointer to the root of our subtree.
+  // Pointer to the root of our subtree, with the observer bits (see
+  // NODE_OBSERVER_BITS_MASK) in the low bits.
   // This reference is non-owning and safe, since it either points to the
   // object itself, or to an ancestor (which keeps us alive).
-  nsINode* MOZ_NON_OWNING_REF mSubtreeRoot;
+  // Style threads read it, but DOM mutations do not occur during styling.
+  uintptr_t mSubtreeRootAndObserverBits;
+
+  nsINode* SubtreeRootPointer() const {
+    return reinterpret_cast<nsINode*>(mSubtreeRootAndObserverBits &
+                                      ~uintptr_t(NODE_OBSERVER_BITS_MASK));
+  }
 
   // Pointer to our primary frame.  Might be null.
   nsIFrame* mPrimaryFrame = nullptr;
@@ -3325,6 +3422,31 @@ class nsINode : public mozilla::dom::EventTarget {
   // See ObserverChainSkipTo.
   static const nsINode* sObserverChainStart;
   static nsINode* sObserverChainSkipTo;
+
+ public:
+  static constexpr uintptr_t ObserverBitsForCallbacks(uint32_t aCallbacks) {
+    uintptr_t bits = 0;
+    if (aCallbacks & (nsIMutationObserver::kAttributeWillChange |
+                      nsIMutationObserver::kAttributeChanged |
+                      nsIMutationObserver::kAttributeSetToCurrentValue)) {
+      bits |= NODE_OBSERVERS_MAY_WANT_ATTRIBUTES;
+    }
+    if (aCallbacks & nsIMutationObserver::kCharacterDataWillChange) {
+      bits |= NODE_OBSERVERS_MAY_WANT_CHARACTER_DATA_WILL_CHANGE;
+    }
+#ifdef HAVE_64BIT_BUILD
+    if (aCallbacks & (nsIMutationObserver::kContentAppended |
+                      nsIMutationObserver::kContentInserted)) {
+      bits |= NODE_OBSERVERS_MAY_WANT_CHILD_INSERTIONS;
+    }
+#endif
+    return bits;
+  }
+
+ private:
+  // See MutationObserverCallbackBitsGeneration().
+  static uint32_t sMutationObserverCallbackBitsGeneration;
+  static uint64_t sChildListGeneration;
 };
 
 NON_VIRTUAL_ADDREF_RELEASE(nsINode)

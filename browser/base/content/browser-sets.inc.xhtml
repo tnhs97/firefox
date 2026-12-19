@@ -32,6 +32,9 @@
     <command id="cmd_help_importFromAnotherBrowser" />
     <command id="cmd_close" />
     <command id="cmd_closeWindow" />
+#if defined(XP_MACOSX)
+    <command id="cmd_closeAllWindows" />
+#endif
     <command id="cmd_returnToOpener" />
     <command id="cmd_minimizeWindow" />
     <command id="cmd_maximizeWindow" />
@@ -80,6 +83,7 @@
     </command>
     <command id="Browser:DuplicateTab" />
     <command id="Browser:CopyTabURL" />
+    <command id="Browser:UnloadTab" />
     <command id="Profiles:CreateProfile" />
     <command id="Profiles:ManageProfiles" />
     <command id="Profiles:LaunchProfile" />
@@ -91,6 +95,8 @@
     <command id="Browser:ShowAllTabs" />
     <command id="Browser:AddTabSplitView" />
     <command id="Browser:SeparateTabSplitView" />
+    <command id="Browser:ReverseTabsSplitView" />
+    <command id="Browser:CloseTabsSplitView" />
     <command id="cmd_fullZoomReduce" />
     <command id="cmd_fullZoomEnlarge" />
     <command id="cmd_fullZoomReset" />
@@ -122,7 +128,7 @@
     <command id="History:SearchHistory" />
     <command id="Browser:SearchTabs" />
 
-    <!-- The keys for these commands are registered dynamically by gGfxUtils
+    <!-- The keys for these commands are registered dynamically by GfxUtils
          when gfx.webrender.debug.enable-capture is set. -->
     <command id="wrCaptureCmd"/>
     <command id="wrToggleCaptureSequenceCmd"/>
@@ -195,6 +201,9 @@
     <key id="printKb" data-l10n-id="print-shortcut" command="cmd_print"  modifiers="accel"/>
     <key id="key_close" data-l10n-id="close-shortcut" command="cmd_close" modifiers="accel" reserved="true"/>
     <key id="key_closeWindow" data-l10n-id="close-shortcut" command="cmd_closeWindow" modifiers="accel,shift" reserved="true"/>
+#if defined(XP_MACOSX)
+    <key id="key_closeAllWindows" data-l10n-id="close-shortcut" command="cmd_closeAllWindows" modifiers="accel,alt" reserved="true"/>
+#endif
     <key id="key_toggleMute" data-l10n-id="mute-toggle-shortcut" command="cmd_toggleMute" modifiers="control"/>
     <key id="key_undo"
          data-l10n-id="text-action-undo-shortcut"
@@ -386,8 +395,11 @@
 
     <key id="key_addTabSplitView" command="Browser:AddTabSplitView"/>
     <key id="key_separateTabSplitView" command="Browser:SeparateTabSplitView"/>
+    <key id="key_reverseTabsSplitView" command="Browser:ReverseTabsSplitView"/>
+    <key id="key_closeTabsSplitView" command="Browser:CloseTabsSplitView"/>
     <key id="key_duplicateTab" command="Browser:DuplicateTab"/>
     <key id="key_copyTabURL" command="Browser:CopyTabURL"/>
+    <key id="key_unloadTab" command="Browser:UnloadTab"/>
 
 #ifdef XP_GNOME
 #define NUM_SELECT_TAB_MODIFIER alt

@@ -48,7 +48,6 @@ class CustomizeMenuBannerMenuItemProviderTest {
 
     @Before
     fun setUp() {
-        every { settings.isMenuCustomizationScreenEnabled } returns true
         every { settings.shouldShowMenuBanner } returns false
         every { settings.isDefaultBrowser } returns false
         every { settings.shouldShowCustomizeMenuBanner } answers { isBannerEnabled }
@@ -111,8 +110,8 @@ class CustomizeMenuBannerMenuItemProviderTest {
     }
 
     @Test
-    fun `GIVEN a menu other than the one of a browser tab WHEN providing the item THEN offer nothing nor count a view`() {
-        listOf(MenuTarget.Preview, MenuTarget.Home, MenuTarget.CustomTab("id")).forEach { target ->
+    fun `GIVEN a menu other than the one of a browser tab or of the home screen WHEN providing the item THEN offer nothing nor count a view`() {
+        listOf(MenuTarget.Preview, MenuTarget.CustomTab("id")).forEach { target ->
             assertFalse(createProvider(target = target).isOffered)
         }
         assertEquals(0, viewCount)
@@ -121,7 +120,34 @@ class CustomizeMenuBannerMenuItemProviderTest {
     }
 
     @Test
-    fun `GIVEN no browser menu is being built WHEN providing the item THEN offer nothing nor count a view`() {
+    fun `GIVEN an eligible banner WHEN opening the home menu THEN offer it, count a view and report it shown`() {
+        assertTrue(createProvider(target = MenuTarget.Home).isOffered)
+
+        assertEquals(1, viewCount)
+        assertEquals(1, shownEvents)
+    }
+
+    @Test
+    fun `GIVEN an eligible banner WHEN opening home and browser menus THEN share the views limit between them`() {
+        repeat(MAX_CUSTOMIZE_MENU_BANNER_VIEWS) { index ->
+            val target = if (index % 2 == 0) MenuTarget.Home else MenuTarget.BrowserTab
+            assertTrue(createProvider(target = target).isOffered)
+        }
+
+        assertFalse(createProvider(target = MenuTarget.Home).isOffered)
+        assertFalse(createProvider(target = MenuTarget.BrowserTab).isOffered)
+        assertEquals(MAX_CUSTOMIZE_MENU_BANNER_VIEWS, viewCount)
+    }
+
+    @Test
+    fun `GIVEN the banner was dismissed in the browser menu WHEN opening the home menu THEN don't offer it`() {
+        createProvider().onEvent(MenuAction.CustomizeMenuBannerDismissed, menu)
+
+        assertFalse(createProvider(target = MenuTarget.Home).isOffered)
+    }
+
+    @Test
+    fun `GIVEN no menu session WHEN providing the item THEN offer nothing nor count a view`() {
         val provider =
             CustomizeMenuBannerMenuItemProvider(
                 settings = settings,
@@ -154,12 +180,12 @@ class CustomizeMenuBannerMenuItemProviderTest {
     }
 
     @Test
-    fun `GIVEN an eligible banner WHEN opening menus THEN count the first 3 views and hide it on the 4th`() {
-        repeat(MAX_CUSTOMIZE_MENU_BANNER_VIEWS) { assertTrue(open(defaultMenuInfo)) }
+    fun `GIVEN an eligible banner WHEN opening menus THEN count the first 5 views and hide it on the 6th`() {
+        repeat(5) { assertTrue(open(defaultMenuInfo)) }
 
         assertFalse(open(defaultMenuInfo))
-        assertEquals(MAX_CUSTOMIZE_MENU_BANNER_VIEWS, viewCount)
-        assertEquals(MAX_CUSTOMIZE_MENU_BANNER_VIEWS, shownEvents)
+        assertEquals(5, viewCount)
+        assertEquals(5, shownEvents)
     }
 
     @Test
@@ -250,24 +276,16 @@ class CustomizeMenuBannerMenuItemProviderTest {
     }
 
     @Test
-    fun `GIVEN the banner feature flag is off WHEN opening a menu THEN don't offer the banner nor count a view`() {
+    fun `GIVEN the banner is disabled WHEN opening a menu THEN don't offer the banner nor count a view`() {
         assertFalse(open(defaultMenuInfo, isBannerFeatureEnabled = false))
         assertEquals(0, viewCount)
         assertEquals(0, shownEvents)
     }
 
     @Test
-    fun `GIVEN the banner feature flag is off WHEN opening a customized menu THEN keep the banner for when the flag is on`() {
+    fun `GIVEN the banner is disabled WHEN opening a customized menu THEN keep the banner for when it is enabled`() {
         assertFalse(open(customizedMenuInfo, customizedToolsItems, isBannerFeatureEnabled = false))
         assertTrue(isBannerEnabled)
-    }
-
-    @Test
-    fun `GIVEN menu customization is disabled WHEN opening a menu THEN don't offer the banner`() {
-        every { settings.isMenuCustomizationScreenEnabled } returns false
-
-        assertFalse(open(defaultMenuInfo))
-        assertEquals(0, viewCount)
     }
 
     @Test

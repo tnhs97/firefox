@@ -8,8 +8,7 @@ import subprocess
 import sys
 from subprocess import CalledProcessError, check_output
 
-here = os.path.dirname(os.path.realpath(__file__))
-topsrcdir = os.path.join(here, os.pardir, os.pardir)
+topsrcdir = check_output(["git", "rev-parse", "--show-toplevel"], text=True).strip()
 
 EXTRA_PATHS = (
     "python/mach",
@@ -17,6 +16,7 @@ EXTRA_PATHS = (
     "python/mozversioncontrol",
     "testing/mozbase/mozfile",
     "third_party/python/jsmin",
+    "third_party/python/packaging",
 )
 sys.path[:0] = [os.path.join(topsrcdir, p) for p in EXTRA_PATHS]
 
@@ -71,7 +71,7 @@ def git():
             ["git", "diff", "--staged", "--diff-filter=d", "--name-only", "HEAD"],
             text=True,
         ).split()
-        # TODO we should detect if we are in a "add -p" mode and show a warning
+        # TODO bug 1764663: we should detect if we are in a "add -p" mode and show a warning
         return run_js_format(hooktype, changedFiles)
 
     except CalledProcessError:

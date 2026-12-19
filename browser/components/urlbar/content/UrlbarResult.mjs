@@ -22,7 +22,7 @@ const { XPCOMUtils } =
 
 const lazy = XPCOMUtils?.declareLazy({
   JsonSchemaValidator:
-    "resource://gre/modules/components-utils/JsonSchemaValidator.sys.mjs",
+    "moz-src:///toolkit/components/utils/JsonSchemaValidator.sys.mjs",
   UrlbarUtils: "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
 });
 
@@ -390,7 +390,7 @@ export class UrlbarResult {
    * The group label to show above the result's row, as a `{ id, args }` l10n
    * object, overriding the label the view picks.
    *
-   * @type {object}
+   * @type {{ id: string, args?: L10nArgs }}
    */
   get rowLabel() {
     return this.#rowLabel;

@@ -76,6 +76,7 @@ Each `.yml` file must have at least one linter defined in it. Here are the suppo
 - exclude_extensions - A list of file extensions to be excluded (optional)
 - setup - A function that sets up external dependencies (optional)
 - support-files - A list of glob patterns matching configuration files (optional)
+- fix-on-support-files - If set to `true`, a modified support file also runs the linter on the entire tree with `--fix` (optional)
 - find-dotfiles - If set to `true`, run on dot files (.\*) (optional)
 - split-dirs - How to split each directory before dividing the paths into jobs. A number
   splits that many levels deep, and `auto` splits only the directories heavier than an
@@ -206,8 +207,8 @@ When generating the list of results, the following values are available.
     "linter", "Name of the linter that flagged this error", ""
     "path", "Path to the file containing the error", ""
     "message", "Text describing the error", ""
-    "lineno", "Line number that contains the error", ""
-    "column", "Column containing the error", ""
+    "lineno", "Line number that contains the error. Omit or use 0 for issues that apply to the whole file", "Yes"
+    "column", "Column containing the error. Omit or use None when the issue isn't tied to a specific column", "Yes"
     "level", "Severity of the error, either 'warning' or 'error' (default 'error')", "Yes"
     "hint", "Suggestion for fixing the error", "Yes"
     "source", "Source code context of the error", "Yes"

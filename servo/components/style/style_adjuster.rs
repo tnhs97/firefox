@@ -23,6 +23,7 @@ use crate::values::computed::position::{
     PositionTryFallbacksTryTactic, PositionTryFallbacksTryTacticKeyword, TryTacticAdjustment,
 };
 use crate::values::specified::align::AlignFlags;
+use crate::values::specified::box_::{DisplayInside, DisplayOutside};
 
 /// A struct that implements all the adjustment methods.
 ///
@@ -162,7 +163,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
     #[cfg(feature = "gecko")]
     fn adjust_for_webkit_line_clamp(&mut self) {
         use crate::properties::longhands::_moz_box_orient::computed_value::T as BoxOrient;
-        use crate::values::specified::box_::{DisplayInside, DisplayOutside};
+        use crate::values::specified::box_::DisplayOutside;
         let box_style = self.style.get_box();
         let line_clamp = box_style.get_line_clamp();
         if line_clamp.is_none() {
@@ -208,6 +209,34 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         }
 
         element.is_some_and(|e| e.skip_item_display_fixup())
+    }
+
+    /// Implement the `display` value adjustments from MathML Core.
+    /// <https://w3c.github.io/mathml-core/#new-display-math-value>
+    ///
+    /// TODO: Implement the remaining adjustments once the spec becomes clear.
+    /// <https://github.com/w3c/mathml-core/issues/350>
+    fn adjust_for_mathml_display<E>(&mut self, element: Option<E>)
+    where
+        E: TElement,
+    {
+        let display = *self.style.get_box().get_display();
+        if display.inside() != DisplayInside::Math {
+            return;
+        }
+        if element.is_some_and(|element| self.style.pseudo.is_none() && element.is_mathml_element())
+        {
+            return;
+        }
+        let outside = display.outside();
+        debug_assert!(matches!(
+            outside,
+            DisplayOutside::Block | DisplayOutside::Inline
+        ));
+        debug_assert!(!display.is_list_item());
+        self.style
+            .mutate_box()
+            .set_display(Display::from3(outside, DisplayInside::Flow, false));
     }
 
     /// Apply the blockification rules based on the table in CSS 2.2 section 9.7.
@@ -615,6 +644,8 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         {
             return false;
         }
+        // NOTE: When changing conditions based on parent_display, make sure to update
+        // need_to_unconditionally_recascade_for_reset_change, for the flag to actually make it.
         let parent_display = *self.style.get_parent_box().get_display();
         if self
             .style
@@ -638,8 +669,14 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
             // level container display type, they could also escape from the
             // line break suppression flag while they shouldn't. However, it is
             // generally fine as far as they can't break the line inside them.
+            // <br> and <wbr> are line breaks themselves, and never form ruby
+            // containers regardless of their display value.
             Display::RubyBaseContainer | Display::RubyTextContainer
-                if element.is_none_or(|e| e.is_html_element()) =>
+                if element.is_none_or(|e| {
+                    e.is_html_element()
+                        && e.local_name() != &**local_name!("br")
+                        && e.local_name() != &**local_name!("wbr")
+                }) =>
             {
                 false
             },
@@ -1087,6 +1124,7 @@ impl<'a, 'b: 'a> StyleAdjuster<'a, 'b> {
         self.adjust_for_writing_mode(layout_parent_style);
         #[cfg(feature = "gecko")]
         self.adjust_for_ruby(element);
+        self.adjust_for_mathml_display(element);
         self.adjust_for_appearance(element);
         #[cfg(feature = "gecko")]
         self.adjust_for_marker_pseudo(author_or_user_specified_properties);

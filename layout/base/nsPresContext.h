@@ -92,6 +92,7 @@ class LayerManager;
 namespace dom {
 class Document;
 class Element;
+class PaintTimingInfo;
 class PerformanceMainThread;
 enum class PrefersColorSchemeOverride : uint8_t;
 }  // namespace dom
@@ -964,6 +965,14 @@ class nsPresContext : public nsISupports,
       const mozilla::TimeStamp& aTimeStamp = mozilla::TimeStamp());
   void NotifyRevokingDidPaint(TransactionId aTransactionId);
 
+  // Lets the paint-timed performance entries of this subtree that were painted
+  // in aTransactionId, or an earlier transaction, be queued.
+  // aPresentationTime is null when it is unknown. An invalid aTransactionId
+  // covers everything painted so far.
+  void NotifyPaintTimingPresentedForSubtree(
+      TransactionId aTransactionId,
+      const mozilla::TimeStamp& aPresentationTime);
+
   // Tells the parent to stop painting the previous document of this browser.
   // Deferred for an inbound view transition, see Document::Reveal.
   void SendReadyToReplaceRetainedPaint();
@@ -973,6 +982,12 @@ class nsPresContext : public nsISupports,
   bool IsReadyToReplaceRetainedPaintDeferred() const {
     return mReadyToReplaceRetainedPaintDeferred;
   }
+  bool IsReadyToReplaceRetainedPaintWaitingForComposite() const {
+    return mReadyToReplaceRetainedPaintTransactionId.isSome();
+  }
+  // Sends a pending ReadyToReplaceRetainedPaint after a timeout, in case the
+  // awaited frame is never composited.
+  void EnsureReadyToReplaceRetainedPaintTimer();
   void SendReadyToReplaceRetainedPaintAfterNextComposite();
   void FlushDeferredReadyToReplaceRetainedPaint();
   // TODO: Convert this to MOZ_CAN_RUN_SCRIPT (bug 1415230)
@@ -1077,6 +1092,7 @@ class nsPresContext : public nsISupports,
   bool HadNonBlankPaint() const { return mHadNonBlankPaint; }
   bool HadFirstContentfulPaint() const { return mHadFirstContentfulPaint; }
   bool HasStoppedGeneratingLCP() const;
+  bool ShouldNotifyContentfulPaint() const;
   void NotifyNonBlankPaint();
   void NotifyContentfulPaint();
   void NotifyPaintStatusReset();
@@ -1177,8 +1193,8 @@ class nsPresContext : public nsISupports,
     }
   }
 
-  mozilla::TimeStamp GetMarkPaintTimingStart() const {
-    return mMarkPaintTimingStart;
+  mozilla::dom::PaintTimingInfo* GetPaintTimingInfo() const {
+    return mPaintTimingInfo;
   }
 
   // Are we using normalized ruby-positioning metrics? This will fetch and
@@ -1276,7 +1292,7 @@ class nsPresContext : public nsISupports,
   AutoTArray<TransactionInvalidations, 4> mTransactions;
 
   // text performance metrics
-  mozilla::UniquePtr<gfxTextPerfMetrics> mTextPerf;
+  RefPtr<gfxTextPerfMetrics> mTextPerf;
 
   mozilla::UniquePtr<gfxMissingFontRecorder> mMissingFonts;
 
@@ -1323,7 +1339,8 @@ class nsPresContext : public nsISupports,
   mozilla::TimeStamp mReflowStartTime;
 
   // Defined in https://w3c.github.io/paint-timing/#mark-paint-timing step 2.
-  mozilla::TimeStamp mMarkPaintTimingStart;
+  // Replaced on every contentful paint inside a refresh tick.
+  RefPtr<mozilla::dom::PaintTimingInfo> mPaintTimingInfo;
 
   Maybe<TransactionId> mFirstContentfulPaintTransactionId;
 
@@ -1331,6 +1348,9 @@ class nsPresContext : public nsISupports,
   // has been composited. The refresh driver can have older transactions in
   // flight.
   Maybe<TransactionId> mReadyToReplaceRetainedPaintTransactionId;
+
+  // See EnsureReadyToReplaceRetainedPaintTimer.
+  nsCOMPtr<nsITimer> mReadyToReplaceRetainedPaintTimer;
 
   mozilla::UniquePtr<mozilla::MediaFeatureChange>
       mPendingMediaFeatureValuesChange;

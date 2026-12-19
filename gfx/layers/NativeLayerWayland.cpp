@@ -21,6 +21,7 @@
 #include "mozilla/layers/NativeLayerWayland.h"
 
 #include <dlfcn.h>
+#include <libdrm/drm_fourcc.h>
 
 #include <algorithm>
 #include <utility>
@@ -161,12 +162,12 @@ void NativeLayerRootWayland::Init() {
     RefPtr<DMABufFormats> formats = WaylandDisplayGet()->GetDMABufFormats();
     DRMFormat* format = nullptr;
     if (formats) {
-      if (!(format = formats->GetFormat(GBM_FORMAT_ARGB8888,
+      if (!(format = formats->GetFormat(DRM_FORMAT_ARGB8888,
                                         /* aScanoutFormat */ true))) {
         LOGVERBOSE(
             "NativeLayerRootWayland::Init() missing scanout format, use global "
             "one");
-        format = formats->GetFormat(GBM_FORMAT_ARGB8888,
+        format = formats->GetFormat(DRM_FORMAT_ARGB8888,
                                     /* aScanoutFormat */ false);
       }
     }
@@ -174,7 +175,7 @@ void NativeLayerRootWayland::Init() {
       LOGVERBOSE(
           "NativeLayerRootWayland::Init() fallback to format without "
           "modifiers");
-      format = new DRMFormat(GBM_FORMAT_ARGB8888);
+      format = new DRMFormat(DRM_FORMAT_ARGB8888);
     }
     SetDRMFormat(format);
   }
@@ -262,14 +263,14 @@ void NativeLayerRootWayland::Init() {
       StaticPrefs::widget_dmabuf_feedback_enabled_AtStartup()) {
     mRootSurface->EnableDMABufFormatsLocked(lock, [this, self = RefPtr{this}](
                                                       DMABufFormats* aFormats) {
-      if (DRMFormat* format = aFormats->GetFormat(GBM_FORMAT_ARGB8888,
+      if (DRMFormat* format = aFormats->GetFormat(DRM_FORMAT_ARGB8888,
                                                   /* aScanoutFormat */ true)) {
         LOG("NativeLayerRootWayland DMABuf format refresh: we have scanout "
             "format.");
         SetDRMFormat(format);
         return;
       }
-      if (DRMFormat* format = aFormats->GetFormat(GBM_FORMAT_ARGB8888,
+      if (DRMFormat* format = aFormats->GetFormat(DRM_FORMAT_ARGB8888,
                                                   /* aScanoutFormat */ false)) {
         LOG("NativeLayerRootWayland DMABuf format refresh: missing scanout "
             "format, use generic one.");
@@ -287,6 +288,7 @@ void NativeLayerRootWayland::Shutdown() {
   LOG("NativeLayerRootWayland::Shutdown()");
   AssertIsOnMainThread();
 
+  SetLayers({});
   UpdateLayersOnMainThread();
 
   {
@@ -454,6 +456,9 @@ void NativeLayerRootWayland::SetLayers(
     layer->MarkClear();
     newLayers.AppendElement(std::move(layer));
   }
+  for (const RefPtr<NativeLayerWayland>& layer : mRemovedSublayers) {
+    layer->MarkClear();
+  }
 
   if (newLayers == mSublayers) {
     return;
@@ -473,6 +478,12 @@ void NativeLayerRootWayland::SetLayers(
     layer->MarkAdded();
   }
 
+  // Layers added back before their deferred unmap are restored.
+  mRemovedSublayers.RemoveElementsBy([](const auto& aLayer) {
+    MOZ_DIAGNOSTIC_ASSERT(!aLayer->IsRemoved());
+    return aLayer->IsNew();
+  });
+
   for (const RefPtr<NativeLayerWayland>& layer : mSublayers) {
     if (layer->IsRemoved()) {
       LOG("  Unmap removed child layer [%p]", layer.get());
@@ -487,6 +498,11 @@ void NativeLayerRootWayland::SetLayers(
   if (mRootSurface->IsMapped()) {
     for (const RefPtr<NativeLayerWayland>& layer : newLayers) {
       if (layer->IsNew()) {
+        if (layer->IsMapped()) {
+          LOG("  Restore removed child layer [%p]", layer.get());
+          layer->MapRestored();
+          continue;
+        }
         LOG("  Map new child layer [%p]", layer.get());
         if (!layer->Map(lock)) {
           continue;
@@ -1079,6 +1095,14 @@ bool NativeLayerWayland::Map(WaylandSurfaceLock& aParentWaylandSurfaceLock) {
   mState.mMutatedPlacement = true;
   mState.mIsRendered = false;
   return true;
+}
+
+void NativeLayerWayland::MapRestored() {
+  // Map may still be pending for non-opaque layers, Unmap must not be.
+  MOZ_DIAGNOSTIC_ASSERT(mNeedsMainThreadUpdate != MainThreadUpdate::Unmap);
+  mState.mMutatedStackingOrder = true;
+  mState.mMutatedVisibility = true;
+  mState.mMutatedPlacement = true;
 }
 
 void NativeLayerWayland::SetColorProperties(

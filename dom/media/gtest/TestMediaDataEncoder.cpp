@@ -1195,6 +1195,77 @@ TEST(AppleVTEncoderTest, ReadsBackIOSurfaceWithoutPixelFormat)
             kCVPixelFormatType_32BGRA);
 }
 
+static already_AddRefed<AppleVTEncoder> CreateInitializedAppleVTEncoder(
+    TaskQueue* aTaskQueue, const gfx::IntSize& aSize) {
+  const EncoderConfig config(
+      CodecType::H264, aSize, Usage::Record,
+      EncoderConfig::SampleFormat(ImagePixelFormat::BGRA), FRAME_RATE,
+      KEYFRAME_INTERVAL, BIT_RATE, 0, 0, BIT_RATE_MODE,
+      HardwarePreference::None, ScalabilityMode::None,
+      AsVariant(kH264SpecificAVCC));
+  RefPtr<AppleVTEncoder> encoder = new AppleVTEncoder(config, aTaskQueue);
+  if (WaitFor(encoder->Init()).isErr()) {
+    WaitForShutdown(encoder);
+    return nullptr;
+  }
+  return encoder.forget();
+}
+
+// VideoToolbox can report an error on the task queue before
+// VTCompressionSessionEncodeFrame returns. The error must reject the encode.
+TEST(AppleVTEncoderTest, RejectsEncodeOnErrorReportedWhileEncoding)
+{
+  const gfx::IntSize size(640, 480);
+  constexpr int32_t kCornerMarkerSize = 80;
+  UniquePtr<RawBgrxFrame> pattern =
+      CreateCornerPattern(size, kCornerMarkerSize);
+  ASSERT_TRUE(pattern);
+  RefPtr<TaskQueue> taskQueue = TaskQueue::Create(
+      GetMediaThreadPool(MediaThreadType::PLATFORM_ENCODER), __func__);
+  RefPtr<AppleVTEncoder> encoder =
+      CreateInitializedAppleVTEncoder(taskQueue, size);
+  auto cleanup = MakeScopeExit([&] {
+    if (encoder) {
+      WaitForShutdown(encoder);
+      encoder = nullptr;
+    }
+    taskQueue->BeginShutdown();
+    taskQueue->AwaitShutdownAndIdle();
+  });
+  ASSERT_TRUE(encoder);
+  RefPtr<MutateOnUnmapDataSourceSurface> surface;
+  RefPtr<MediaData> frame = CreateSourceSurfaceFrame(*pattern, &surface);
+  ASSERT_TRUE(frame);
+
+  auto result = WaitFor(InvokeAsync(taskQueue, __func__, [&] {
+    encoder->OutputFrame(kVTVideoEncoderMalfunctionErr, 0, nullptr, nullptr);
+    nsTArray<RefPtr<MediaData>> samples;
+    samples.AppendElement(frame);
+    return encoder->ProcessEncode(std::move(samples));
+  }));
+  EXPECT_TRUE(result.isErr());
+}
+
+TEST(AppleVTEncoderTest, RejectsDrainAfterError)
+{
+  RefPtr<TaskQueue> taskQueue = TaskQueue::Create(
+      GetMediaThreadPool(MediaThreadType::PLATFORM_ENCODER), __func__);
+  RefPtr<AppleVTEncoder> encoder =
+      CreateInitializedAppleVTEncoder(taskQueue, gfx::IntSize(640, 480));
+  auto cleanup = MakeScopeExit([&] {
+    if (encoder) {
+      WaitForShutdown(encoder);
+      encoder = nullptr;
+    }
+    taskQueue->BeginShutdown();
+    taskQueue->AwaitShutdownAndIdle();
+  });
+  ASSERT_TRUE(encoder);
+
+  encoder->OutputFrame(kVTVideoEncoderMalfunctionErr, 0, nullptr, nullptr);
+  EXPECT_TRUE(WaitFor(encoder->Drain()).isErr());
+}
+
 }  // namespace mozilla
 #endif
 
@@ -1927,6 +1998,41 @@ TEST_F(MediaDataEncoderTest, SmallDownsampledInput) {
 
   EXPECT_GT(output.Length(), 0u)
       << "small downsampled input was dropped instead of consumed";
+
+  WaitForShutdown(e);
+}
+
+TEST_F(MediaDataEncoderTest, DownsampledInputConsumesFrameAfterFullOutput) {
+  ScopedPrefSetter encoderEnabled("media.ffmpeg.encoder.enabled", true);
+
+  // Above libopus's highest rate, 48 kHz, so FFmpegAudioEncoder downsamples to
+  // it.
+  constexpr uint32_t kInputRate = 88200;
+  // Speex copies input in blocks of this many frames (buffer_size in
+  // resample.c), and stops once its output buffer is full. At this ratio, the
+  // last output frame of a first call one frame longer than a block comes from
+  // the first block, so the last input frame is alone in the next block.
+  constexpr size_t kSpeexBlockFrames = 160;
+  constexpr size_t kInputFrames = kSpeexBlockFrames + 1;
+  constexpr uint32_t kChannels = 2;
+  RefPtr<MediaDataEncoder> e =
+      CreateAudioEncoder(CodecType::Opus, kChannels, kInputRate,
+                         128000 /* bitrate */, BitrateMode::Constant);
+  if (!e) {
+    return;
+  }
+  EXPECT_TRUE(EnsureInit(e));
+
+  AlignedAudioBuffer data(kInputFrames * kChannels);
+  ASSERT_TRUE(!!data);
+  nsTArray<RefPtr<MediaData>> batch;
+  batch.AppendElement(
+      MakeRefPtr<AudioData>(0, media::TimeUnit::Zero(kInputRate),
+                            std::move(data), kChannels, kInputRate));
+
+  // Encode asserts that the resampler consumes every input frame.
+  EXPECT_TRUE(WaitFor(e->Encode(std::move(batch))).isOk());
+  EXPECT_TRUE(WaitFor(e->Drain()).isOk());
 
   WaitForShutdown(e);
 }

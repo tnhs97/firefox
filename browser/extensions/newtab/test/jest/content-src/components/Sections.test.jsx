@@ -15,7 +15,7 @@ import { Provider } from "react-redux";
 import React from "react";
 
 // Enzyme's shallow()/mount() have no RTL equivalent that renders a connected
-// child (CollapsibleSection, Card, TopSites all use react-redux connect), so
+// child (Card, TopSites all use react-redux connect), so
 // every render is wrapped in a real redux Provider. mountSectionWithProps
 // renders the unconnected <Section> (dispatch passed as a prop, mirroring the
 // legacy test) and mountSectionIntlWithProps renders the connected <SectionIntl>.
@@ -162,6 +162,7 @@ describe("<Section>", () => {
       },
       rowsPref: "section.rows",
       maxRows: 4,
+      contextMenuOptions: ["CheckBookmark"],
       Prefs: { values: { "section.rows": 2 } },
     };
     wrapper = mountSectionIntlWithProps(FAKE_SECTION);
@@ -216,21 +217,21 @@ describe("<Section>", () => {
     });
   });
 
-  describe("Nova highlights", () => {
+  describe("highlights", () => {
     const fakeSite = { url: "https://example.com", hostname: "example" };
-    function renderNovaHighlights(rows, initialized = true) {
+    function renderHighlights(rows, initialized = true) {
       return mountSectionWithProps({
         ...FAKE_SECTION,
         id: "highlights",
         rows,
         initialized,
         dispatch: jest.fn(),
-        Prefs: { values: { "section.rows": 2, "nova.enabled": true } },
+        Prefs: { values: { "section.rows": 2 } },
       });
     }
 
     it("should render 4 cards per row and mark the ones narrower widths hide", () => {
-      wrapper = renderNovaHighlights(new Array(10).fill(fakeSite));
+      wrapper = renderHighlights(new Array(10).fill(fakeSite));
       const cards = wrapper.container.querySelectorAll(".section-list > li");
       expect(cards).toHaveLength(8);
       expect(cards[3].className).not.toContain("nova-hide");
@@ -240,12 +241,12 @@ describe("<Section>", () => {
     });
 
     it("should only show placeholders until initialized", () => {
-      wrapper = renderNovaHighlights([], false);
+      wrapper = renderHighlights([], false);
       expect(
         wrapper.container.querySelectorAll(".card-outer.placeholder")
       ).toHaveLength(8);
 
-      wrapper = renderNovaHighlights([fakeSite]);
+      wrapper = renderHighlights([fakeSite]);
       expect(
         wrapper.container.querySelectorAll(".section-list > li")
       ).toHaveLength(1);
@@ -295,6 +296,7 @@ describe("<Section>", () => {
       maxRows: 1,
       rows: [{ guid: 1 }, { guid: 2 }],
       shouldSendImpressionStats: true,
+      contextMenuOptions: ["CheckBookmark"],
 
       document: {
         visibilityState: "visible",

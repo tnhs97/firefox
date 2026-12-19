@@ -94,7 +94,6 @@ editor/libeditor/tests/browserscope/lib/richtext/.*
 editor/libeditor/tests/browserscope/lib/richtext2/.*
 extensions/spellcheck/hunspell/src/.*
 gfx/angle/.*
-gfx/cairo/.*
 gfx/graphite2/.*
 gfx/harfbuzz/.*
 gfx/ots/src/.*
@@ -188,7 +187,6 @@ testing/gtest/gmock/.*
 testing/gtest/gtest/.*
 testing/talos/talos/tests/dromaeo/.*
 testing/talos/talos/tests/kraken/.*
-testing/talos/talos/tests/v8_7/.*
 testing/web-platform/tests/resources/webidl2/.*
 testing/web-platform/tests/tools/third_party/.*
 third_party/.*

@@ -293,7 +293,7 @@ def record_telemetry_settings(
 TELEMETRY_DESCRIPTION_PREAMBLE = """
 Mozilla collects data to improve the developer experience.
 To learn more about the data we intend to collect, read here:
-  https://firefox-source-docs.mozilla.org/build/buildsystem/telemetry.html
+  https://source.firefox.dev/docs/build/buildsystem/telemetry.html
 If you have questions, please ask in #build on Matrix:
   https://chat.mozilla.org/#/room/#build:mozilla.org
 """.strip()
@@ -338,14 +338,11 @@ def prompt_telemetry_message_contributor():
             return choice == "y"
 
 
-def initialize_telemetry_setting(settings, topsrcdir: str):
+def initialize_telemetry_setting(settings, topsrcdir: Path):
     """Enables telemetry for employees or prompts the user."""
     # If the user doesn't care about telemetry for this invocation, then
     # don't make requests to Bugzilla and/or prompt for whether the
     # user wants to opt-in.
-
-    if topsrcdir is not None:
-        topsrcdir = Path(topsrcdir)
 
     if os.environ.get("DISABLE_TELEMETRY") == "1":
         return

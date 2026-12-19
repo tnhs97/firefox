@@ -414,6 +414,7 @@ trait PrivateMatchMethods: TElement {
         new_styles: &mut ResolvedElementStyles,
         important_rules_changed: bool,
         before_change_style: Option<&Arc<ComputedValues>>,
+        old_primary_style: Option<&ComputedValues>,
     ) {
         use crate::context::UpdateAnimationsTasks;
         use crate::properties::style_structs::UI;
@@ -467,6 +468,16 @@ trait PrivateMatchMethods: TElement {
             {
                 tasks.insert(UpdateAnimationsTasks::DISPLAY_CHANGED_FROM_NONE);
             }
+            // Elements whose display computes to none need their in-progress animations and
+            // transitions cancelled, see the end of UpdateAnimations() / UpdateTransitions().
+            if crate::pref!("layout.css.display-animations.enabled")
+                && new_styles
+                    .primary_style()
+                    .is_display_property_changed_to_none(old_primary_style)
+            {
+                tasks.insert(UpdateAnimationsTasks::CSS_ANIMATIONS);
+                tasks.insert(UpdateAnimationsTasks::CSS_TRANSITIONS);
+            }
         }
 
         if !tasks.is_empty() {
@@ -499,6 +510,7 @@ trait PrivateMatchMethods: TElement {
 
         // If we have modified animation or transitions, we recascade style for this node.
         if style_changed {
+            let rule_tree = context.shared.stylist.rule_tree();
             let primary_style = new_resolved_styles.primary_style();
             let mut rule_node = primary_style.rules().clone();
             let declarations = context.shared.animations.get_all_declarations(
@@ -506,15 +518,13 @@ trait PrivateMatchMethods: TElement {
                 context.shared.current_time_for_animations,
                 self.as_node().owner_doc().shared_lock(),
             );
-            Self::replace_single_rule_node(
-                &context.shared,
+            rule_tree.replace_single_rule_at_level(
                 CascadeLevel::new(CascadeOrigin::Transitions),
                 LayerOrder::root(),
                 declarations.transitions.as_ref().map(|a| a.borrow_arc()),
                 &mut rule_node,
             );
-            Self::replace_single_rule_node(
-                &context.shared,
+            rule_tree.replace_single_rule_at_level(
                 CascadeLevel::new(CascadeOrigin::Animations),
                 LayerOrder::root(),
                 declarations.animations.as_ref().map(|a| a.borrow_arc()),
@@ -568,10 +578,12 @@ trait PrivateMatchMethods: TElement {
         let style = match new_resolved_styles.pseudos.get(&pseudo_element) {
             Some(style) => Arc::clone(style),
             None => {
-                context
-                    .shared
-                    .animations
-                    .cancel_all_animations_for_key(&key);
+                if self.may_have_animations() {
+                    context
+                        .shared
+                        .animations
+                        .cancel_all_animations_for_key(&key);
+                }
                 return;
             },
         };
@@ -584,6 +596,9 @@ trait PrivateMatchMethods: TElement {
             Some(pseudo_element.clone()),
         );
 
+        if !self.may_have_animations() {
+            return;
+        }
         let declarations = context.shared.animations.get_all_declarations(
             &key,
             context.shared.current_time_for_animations,
@@ -593,16 +608,15 @@ trait PrivateMatchMethods: TElement {
             return;
         }
 
+        let rule_tree = context.shared.stylist.rule_tree();
         let mut rule_node = style.rules().clone();
-        Self::replace_single_rule_node(
-            &context.shared,
+        rule_tree.replace_single_rule_at_level(
             CascadeLevel::new(CascadeOrigin::Transitions),
             LayerOrder::root(),
             declarations.transitions.as_ref().map(|a| a.borrow_arc()),
             &mut rule_node,
         );
-        Self::replace_single_rule_node(
-            &context.shared,
+        rule_tree.replace_single_rule_at_level(
             CascadeLevel::new(CascadeOrigin::Animations),
             LayerOrder::root(),
             declarations.animations.as_ref().map(|a| a.borrow_arc()),
@@ -645,6 +659,7 @@ trait PrivateMatchMethods: TElement {
         pseudo_element: Option<PseudoElement>,
     ) -> bool {
         use crate::animation::{AnimationSetKey, AnimationState};
+        use crate::properties::longhands::animation_fill_mode::computed_value::single_value::T as AnimationFillMode;
 
         // We need to call this before accessing the `ElementAnimationSet` from the
         // map because this call will do a RwLock::read().
@@ -661,6 +676,11 @@ trait PrivateMatchMethods: TElement {
             new_values,
             pseudo_element,
         );
+
+        if !needs_animations_update && !might_need_transitions_update && !self.may_have_animations()
+        {
+            return false;
+        }
 
         let mut after_change_style = None;
         if might_need_transitions_update {
@@ -708,9 +728,16 @@ trait PrivateMatchMethods: TElement {
             .transitions
             .retain(|transition| transition.state != AnimationState::Finished);
 
-        animation_set
-            .animations
-            .retain(|animation| animation.state != AnimationState::Finished);
+        // Finished animations still need to be kept around if they are filling
+        // forwards, since their end values keep applying to the element
+        // (animation-fill-mode: forwards / both). Otherwise they can be dropped.
+        animation_set.animations.retain(|animation| {
+            animation.state != AnimationState::Finished
+                || matches!(
+                    animation.fill_mode,
+                    AnimationFillMode::Forwards | AnimationFillMode::Both
+                )
+        });
 
         // If the ElementAnimationSet is empty, and don't store it in order to
         // save memory and to avoid extra processing later.
@@ -834,11 +861,20 @@ fn need_to_unconditionally_recascade_for_reset_change(
         if old_display.is_contents() || new_display.is_contents() {
             return true;
         }
-        // Line break suppression may also be affected if the display
-        // type changes from ruby to non-ruby.
+        // Even if SHOULD_SUPPRESS_LINEBREAK doesn't change, whether children get it can depend on
+        // our display, see StyleAdjuster::should_suppress_linebreak.
         #[cfg(feature = "gecko")]
-        if old_display.is_ruby_type() != new_display.is_ruby_type() {
-            return true;
+        {
+            if old_display.is_ruby_type() != new_display.is_ruby_type() {
+                return true;
+            }
+            if new_values
+                .flags
+                .contains(ComputedValueFlags::SHOULD_SUPPRESS_LINEBREAK)
+                && old_display.is_line_participant() != new_display.is_line_participant()
+            {
+                return true;
+            }
         }
     }
 
@@ -964,6 +1000,7 @@ pub trait MatchMethods: TElement {
                 &mut new_styles,
                 important_rules_changed,
                 before_change_style.as_ref(),
+                data.styles.primary.as_deref(),
             );
             #[cfg(feature = "servo")]
             self.process_animations(

@@ -95,9 +95,6 @@ DefaultJitOptions::DefaultJitOptions() {
   // Toggles whether the iterator indices optimization is globally disabled.
   SET_DEFAULT(disableIteratorIndices, false);
 
-  // Toggles whether instruction reordering is globally disabled.
-  SET_DEFAULT(disableInstructionReordering, false);
-
   // Toggles whether atomizing loads used as property keys is globally disabled.
   SET_DEFAULT(disableMarkLoadsUsedAsPropertyKeys, false);
 
@@ -250,7 +247,7 @@ DefaultJitOptions::DefaultJitOptions() {
 
   // How many invocations are needed before regexps are compiled to
   // native code.
-  SET_DEFAULT(regexpWarmUpThreshold, 10);
+  SET_DEFAULT(regexpWarmUpThreshold, 0);
 
   // Number of exception bailouts (resuming into catch/finally block) before
   // we invalidate and forbid Ion compilation.
@@ -317,9 +314,6 @@ DefaultJitOptions::DefaultJitOptions() {
 #else
   SET_DEFAULT(writeProtectCode, true);
 #endif
-
-  // This is set to its actual value in InitializeJit.
-  SET_DEFAULT(supportsUnalignedAccesses, false);
 
   // To access local (non-argument) slots, it's more efficient to use the frame
   // pointer (FP) instead of the stack pointer (SP) as base register on x86 and
@@ -400,8 +394,7 @@ DefaultJitOptions::DefaultJitOptions() {
   // V8 uses this for differential fuzzing to handle stack overflows.
   // We address the same problem in StackLimitCheck::HasOverflowed.
   SET_DEFAULT(correctness_fuzzer_suppressions, false);
-  // This is set in InitializeJit based on supportsUnalignedAccesses.
-  SET_DEFAULT(enable_regexp_unaligned_accesses, false);
+  SET_DEFAULT(enable_regexp_unaligned_accesses, true);
   // This is used to guard an old prototype implementation of possessive
   // quantifiers, which never got past the point of adding parser support.
   SET_DEFAULT(regexp_possessive_quantifier, false);

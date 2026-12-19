@@ -3,7 +3,7 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 # Adding a new metric? We have docs for that!
-# https://firefox-source-docs.mozilla.org/toolkit/components/glean/user/new_definitions_file.html
+# https://source.firefox.dev/docs/toolkit/components/glean/user/new_definitions_file.html
 
 ---
 $schema: moz://mozilla.org/schemas/glean/metrics/2-0-0
@@ -343,11 +343,14 @@ smart_window:
     type: event
     description: |
       The user opens a generated page from its chat card, the first time
-      from the choose card or again from the completed card.
+      from the choose card or again from the completed card, or from the
+      infobar shown once a page requested from a tab menu is ready.
     bugs:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2069135
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2072805
     data_reviews:
       - https://phabricator.services.mozilla.com/D329058
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2072805
     data_sensitivity:
       - interaction
     notification_emails: *emails
@@ -362,7 +365,8 @@ smart_window:
         type: string
         description: >
           The card the open came from: "choose" for the first open,
-          "complete" for a later open from the finished card.
+          "complete" for a later open from the finished card, or
+          "notification" for the infobar, which has no chat_id.
 
   aitab_view:
     type: event
@@ -535,7 +539,11 @@ smart_window:
   search_handoff:
     type: event
     description: |
-      A search toolcall is made due to assistant requiring more information to respond to a prompt
+      The assistant hands a search off to the browser's default search engine.
+      This happens when search_the_web cannot reach its search provider (the
+      smart_window.tool_call event for that search_the_web call carries
+      "execution_failed"), or when the model requests run_search directly (a
+      smart_window.tool_call event with tool_name "run_search").
     bugs:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2024869
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2093742
@@ -562,9 +570,8 @@ smart_window:
         type: string
         description: >
           Why the search was handed off. "search_failed" means the search
-          provider behind search_the_web failed. "repeat_search" means the
-          model called search_the_web again in the same turn. "model_request"
-          means the model asked for run_search directly.
+          provider behind search_the_web failed. "model_request" was recorded
+          when the model asked for run_search directly, which it no longer can.
 
   tool_call:
     type: event
@@ -604,8 +611,10 @@ smart_window:
         type: string
         description: >
           Canonical tool-call error code, or empty on success.
-          "duplicate_search" and "memories_disabled" identify calls blocked
-          before execution. "invalid_arguments" means the arguments could not
+          "duplicate_search", "search_limit_reached" and "memories_disabled"
+          identify calls blocked before execution. "search_limit_reached" means
+          search_the_web had already reached its search provider as many times
+          as one response allows. "invalid_arguments" means the arguments could not
           be parsed or prepared. "skipped" means the call was not executed
           because another tool was selected to finish the turn. "aborted"
           means the call was not started because the response was stopped.
@@ -782,8 +791,10 @@ smart_window:
       Cancelled and failed attempts and retries are excluded.
     bugs:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2073261
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2073265
     data_reviews:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2073261
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2073265
     data_sensitivity:
       - interaction
     notification_emails: *emails
@@ -803,18 +814,91 @@ smart_window:
         description: >
           The time from the original response request start to turn completion,
           including engine and prompt preparation.
-      output_tokens:
+      output_tokens: &output_tokens
         type: quantity
         unit: count
         description: >
           The sum of backend completion tokens across chat model responses in the
           turn, including tool follow-up responses but excluding direct tool
           answer streams. Omitted if any chat model response lacks completion-token usage.
-      tool_call_count:
+      tool_call_count: &tool_call_count
         type: quantity
         unit: count
         description: >
           The number of model-requested tool executions attempted during the chat turn.
+      model_request_count: &model_request_count
+        type: quantity
+        unit: count
+        description: >
+          The number of requests issued by the chat model loop, including
+          follow-ups after tool execution. Excludes requests made inside tools.
+
+  largest_reply_text_update_gap:
+    type: event
+    description: >
+      The largest gap between consecutive reply text updates applied by the
+      chat view within a single model stream. Records one maximum across the
+      streams of a completed turn observed in one chat view, provided at least
+      one stream has two or more visible text updates.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2073262
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2073265
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2073262
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2073265
+    data_sensitivity:
+      - interaction
+    notification_emails: *emails
+    expires: never
+    extra_keys:
+      location: *location
+      chat_id: *chat_id
+      message_seq: *message_seq
+      request_id: *request_id
+      model: *model
+      turn_index: *turn_index
+      context_message_count: *context_message_count
+      context_length: *context_length
+      duration:
+        type: quantity
+        unit: ms
+        description: The largest gap between consecutive text updates within a model stream.
+      output_tokens: *output_tokens
+      tool_call_count: *tool_call_count
+      model_request_count: *model_request_count
+
+  accumulated_time_to_first_chunk:
+    type: event
+    description: >
+      The sum of client-side waits for the first output chunk of each chat model
+      request in a successfully completed turn.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2073265
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2073265
+    data_sensitivity:
+      - interaction
+    notification_emails: *emails
+    expires: never
+    extra_keys:
+      location: *location
+      chat_id: *chat_id
+      message_seq: *message_seq
+      request_id: *request_id
+      model: *model
+      turn_index: *turn_index
+      context_message_count: *context_message_count
+      context_length: *context_length
+      duration:
+        type: quantity
+        unit: ms
+        description: >
+          The sum of the waits from preparing each request's conversation
+          snapshot until Smart Window receives the first chunk containing
+          generated text or a fully assembled tool call.
+      output_tokens: *output_tokens
+      tool_call_count: *tool_call_count
+      model_request_count: *model_request_count
 
   client_error:
     type: event
@@ -871,9 +955,7 @@ smart_window:
 
       Only the snippets-based flow is reported. A flow whose retrieval fails
       is still recorded, with its error category, before the turn hands off
-      to the Google handoff. The flow is not recorded when a repeat call
-      escalates to the Google handoff, which retrieves nothing of its own and
-      is covered by smart_window.search_handoff.
+      to the Google handoff, which is covered by smart_window.search_handoff.
 
       These durations cover the tool call only. The event is recorded when the
       flow returns its snippets to the assistant, before any of it has been
@@ -1235,8 +1317,10 @@ smart_window:
       recorded, never memory, history, chat or journey content.
     bugs:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2091519
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2101092
     data_reviews:
       - https://phabricator.services.mozilla.com/D341594
+      - https://phabricator.services.mozilla.com/D348636
     data_sensitivity:
       - technical
     notification_emails:
@@ -1291,6 +1375,13 @@ smart_window:
           memories that already have a journey are not processed. When the
           run stopped early on an error, only the batches reached are
           counted. Absent when no journey was generated to save.
+      journeys_with_followups:
+        type: quantity
+        unit: journeys
+        description: >
+          Number of saved journeys that have at least one suggested follow-up
+          query. Only prompt versions that ask for follow-ups produce them.
+          Absent when no journey was generated to save.
       journeys_eligible_after:
         type: quantity
         unit: count
@@ -2657,7 +2748,7 @@ smart_window:
       trigger: &trigger
         type: string
         description: >
-          How the action was triggered: tab_mention, description, or unsupported.
+          How the action was triggered: tab_mention or description.
       tabs_open:
         type: quantity
         unit: count
@@ -2821,8 +2912,9 @@ smart_window:
       action:
         type: string
         description: >
-          The action taken: resume, card_click (the surface area of the card),
-          open_tabs, snooze, or dismiss.
+          The action taken: card_click (including keyboard activation), open_tabs,
+          snooze, or dismiss. Older versions also recorded resume for the
+          separate Resume button, which has been removed.
       position:
         type: quantity
         description: >
@@ -3288,9 +3380,12 @@ smart_window:
           upstream_rate_limit, fastly_rate_limit, request_blocked,
           invalid_model, invalid_request, global_budget_exceeded,
           guest_budget_exceeded, max_guests_reached,
-          auth_error, content_extraction_error,
+          auth_error, content_extraction_error, page_timeout,
           canceled, interrupted, model_error, prompt_load_error or
           unknown_error.
+          timeout means the run or its model request timed out.
+          page_timeout means every watched page timed out during loading
+          or content extraction on both attempts.
           Only present when success is false. Never a free-form message.
       outcome:
         type: boolean
@@ -4271,10 +4366,12 @@ smart_window:
     type: event
     description: |
       Recorded when generation of a new AI Tab page starts.
-    bugs: &aitab_bugs
+    bugs:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2069132
-    data_reviews: &aitab_data_reviews
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2085182
+    data_reviews:
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2069132
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2085182
     data_sensitivity:
       - interaction
     notification_emails: *emails
@@ -4290,7 +4387,7 @@ smart_window:
         type: string
         description: >
           How the generation was requested: tab_list, tab_group, fxms,
-          chat, or chat_followup
+          toolbar, chat, chat_followup, or digest
       raw_content_len: &aitab_raw_content_len
         type: quantity
         unit: characters
@@ -4307,8 +4404,10 @@ smart_window:
     type: event
     description: |
       Recorded when a modification of an existing AI Tab page starts.
-    bugs: *aitab_bugs
-    data_reviews: *aitab_data_reviews
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2069132
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2069132
     data_sensitivity:
       - interaction
     notification_emails: *emails
@@ -4329,9 +4428,13 @@ smart_window:
     bugs: &aitab_complete_bugs
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2069132
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2088273
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2088277
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2104471
     data_reviews: &aitab_complete_data_reviews
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2069132
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2088273
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2088277
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2104471
     data_sensitivity:
       - interaction
     notification_emails: *emails
@@ -4346,9 +4449,15 @@ smart_window:
         description: >
           Canonical error code, or absent on success: no_content, canceled,
           page_load_failed, page_not_found, page_not_editable,
-          conversation_unavailable, pages_unreadable, nothing_to_change,
-          history_limit, empty_response, invalid_json, content_related,
-          invalid_format, or generation_failed
+          conversation_unavailable, pages_unreadable, pages_access_denied,
+          nothing_to_change, history_limit, empty_response, invalid_json,
+          content_related, invalid_format, generation_failed, or save_failed
+      retry_reason:
+        type: string
+        description: >
+          Why the model was asked to correct its first reply: invalid_json or
+          invalid_format. Absent when the model was not asked. With
+          is_success, it shows if the correction gave a valid page.
       components_used:
         type: string
         description: >
@@ -4370,12 +4479,14 @@ smart_window:
         unit: characters
         description: >
           Number of characters sent to the model outside of the prompt
-          template (page content, focus and modification instructions)
+          template (page content, focus, modification instructions and the
+          correction request, if there was one)
       num_chars_out:
         type: quantity
         unit: characters
         description: >
-          Number of characters returned by the model
+          Number of characters returned by the model. When the model was
+          asked to correct its first reply, the sum of the two replies.
       seconds_elapsed:
         type: quantity
         unit: seconds

@@ -237,9 +237,9 @@ class BenchmarkSupport(PageloadSupport):
         return subtests, vals
 
     def parseUnknown(self, test):
-        # Attempt to flatten whatever we've been given
-        # Dictionary keys will be joined by dashes, arrays represent
-        # represent "iterations"
+        # Each entry of the first measurement is an iteration; its top-level
+        # keys become subtests and their values are merged as replicates.
+        # Nested data is not flattened.
         _subtests = {}
 
         if not isinstance(test["measurements"], dict):
@@ -296,9 +296,6 @@ class BenchmarkSupport(PageloadSupport):
             if value is None:
                 return [i for i, j in vals]
             return [i for i, j in vals if j == value]
-
-        if testname.startswith("raptor-v8_7"):
-            return 100 * filters.geometric_mean(_filter(vals))
 
         if testname in ("speedometer3", "speedometer-experimental"):
             score = None
@@ -403,9 +400,6 @@ class BenchmarkSupport(PageloadSupport):
             # pylint --py3k W1619
             return 60 * 1000 / filters.geometric_mean(results) / correctionFactor
 
-        if testname.startswith("raptor-kraken") or "sunspider" in testname:
-            return sum(_filter(vals))
-
         if "unity-webgl" in testname or "webaudio" in testname:
             # webaudio_score and unity_webgl_score: self reported as 'Geometric Mean'
             return filters.mean(_filter(vals, "Geometric Mean"))
@@ -472,7 +466,7 @@ class BenchmarkSupport(PageloadSupport):
             if unit in ["KB", "mAh", "mWh"]:
                 return sum(_filter(vals))
 
-            raise NotImplementedError(f"Unit {unit} not suported")
+            raise NotImplementedError(f"Unit {unit} not supported")
 
         if len(vals) > 1:
             # pylint: disable=W1633
@@ -542,9 +536,8 @@ class BenchmarkSupport(PageloadSupport):
         elif test["name"].startswith("ve-"):
             subtests, vals = self.parseWebCodecsOutput(test)
         else:
-            # Attempt to parse the unknown benchmark by flattening the
-            # given data and merging all the arrays of non-iterable
-            # data that fall under the same key.
+            # Parse the unknown benchmark by merging the values of each
+            # top-level key across iterations.
             # XXX Note that this is not fully implemented for the summary
             # of the metric or test as we don't have a use case for that yet.
             subtests, vals = self.parseUnknown(test)

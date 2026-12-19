@@ -43,6 +43,9 @@
       "chrome://browser/content/aiwindow/components/ai-grouped-chip-container.mjs": [
         "../../../browser/components/aiwindow/ui/components/ai-grouped-chip-container/ai-grouped-chip-container.mjs"
       ],
+      "chrome://browser/content/aiwindow/components/ai-research-card.mjs": [
+        "../../../browser/components/aiwindow/ui/components/ai-research-card/ai-research-card.mjs"
+      ],
       "chrome://browser/content/aiwindow/components/ai-sff-form-review.mjs": [
         "../../../browser/components/aiwindow/ui/components/ai-sff-form-review/ai-sff-form-review.mjs"
       ],
@@ -81,6 +84,9 @@
       ],
       "chrome://browser/content/aiwindow/components/aitab-page-actions.mjs": [
         "../../../browser/components/aiwindow/ui/components/aitab-page/aitab-page-actions/aitab-page-actions.mjs"
+      ],
+      "chrome://browser/content/aiwindow/components/aitab-page.mjs": [
+        "../../../browser/components/aiwindow/ui/components/aitab-page/aitab-page.mjs"
       ],
       "chrome://browser/content/aiwindow/components/aitab-table.mjs": [
         "../../../browser/components/aiwindow/ui/components/aitab-page/aitab-table/aitab-table.mjs"
@@ -130,17 +136,41 @@
       "chrome://browser/content/aiwindow/components/monitor-icon.mjs": [
         "../../../browser/components/aiwindow/ui/components/monitors-display/monitor-icon.mjs"
       ],
+      "chrome://browser/content/aiwindow/components/monitor-schedule.mjs": [
+        "../../../browser/components/aiwindow/ui/components/agent-monitor-item/monitor-schedule.mjs"
+      ],
       "chrome://browser/content/aiwindow/components/monitor-status-chip.mjs": [
         "../../../browser/components/aiwindow/ui/components/monitors-display/monitor-status-chip.mjs"
       ],
       "chrome://browser/content/aiwindow/components/monitors-display.mjs": [
         "../../../browser/components/aiwindow/ui/components/monitors-display/monitors-display.mjs"
       ],
+      "chrome://browser/content/aiwindow/components/research-display.mjs": [
+        "../../../browser/components/aiwindow/ui/components/research-display/research-display.mjs"
+      ],
+      "chrome://browser/content/aiwindow/components/research-report-item.mjs": [
+        "../../../browser/components/aiwindow/ui/components/research-report-item/research-report-item.mjs"
+      ],
       "chrome://browser/content/aiwindow/components/smartwindow-chip.mjs": [
         "../../../browser/components/aiwindow/ui/components/smartwindow-chip/smartwindow-chip.mjs"
       ],
+      "chrome://browser/content/aiwindow/components/smartwindow-confirmation-card.mjs": [
+        "../../../browser/components/aiwindow/ui/components/smartwindow-confirmation-card/smartwindow-confirmation-card.mjs"
+      ],
+      "chrome://browser/content/aiwindow/components/smartwindow-confirmation-modal.mjs": [
+        "../../../browser/components/aiwindow/ui/components/smartwindow-confirmation-modal/smartwindow-confirmation-modal.mjs"
+      ],
+      "chrome://browser/content/aiwindow/components/smartwindow-digest-create-menu.mjs": [
+        "../../../browser/components/aiwindow/ui/components/smartwindow-digest-create-menu/smartwindow-digest-create-menu.mjs"
+      ],
+      "chrome://browser/content/aiwindow/components/smartwindow-digest-delete-modal.mjs": [
+        "../../../browser/components/aiwindow/ui/components/smartwindow-digest-delete-modal/smartwindow-digest-delete-modal.mjs"
+      ],
       "chrome://browser/content/aiwindow/components/smartwindow-digest-form.mjs": [
         "../../../browser/components/aiwindow/ui/components/smartwindow-digest-form/smartwindow-digest-form.mjs"
+      ],
+      "chrome://browser/content/aiwindow/components/smartwindow-digest-modal.mjs": [
+        "../../../browser/components/aiwindow/ui/components/smartwindow-digest-modal/smartwindow-digest-modal.mjs"
       ],
       "chrome://browser/content/aiwindow/components/smartwindow-digest-prompt.mjs": [
         "../../../browser/components/aiwindow/ui/components/smartwindow-digest-prompt/smartwindow-digest-prompt.mjs"
@@ -154,8 +184,8 @@
       "chrome://browser/content/aiwindow/components/smartwindow-group-tabs.mjs": [
         "../../../browser/components/aiwindow/ui/components/smartwindow-group-tabs/smartwindow-group-tabs.mjs"
       ],
-      "chrome://browser/content/aiwindow/components/smartwindow-history-menu.mjs": [
-        "../../../browser/components/aiwindow/ui/components/smartwindow-history-menu/smartwindow-history-menu.mjs"
+      "chrome://browser/content/aiwindow/components/smartwindow-more-menu.mjs": [
+        "../../../browser/components/aiwindow/ui/components/smartwindow-more-menu/smartwindow-more-menu.mjs"
       ],
       "chrome://browser/content/aiwindow/components/smartwindow-onboarding.mjs": [
         "../../../browser/components/aiwindow/ui/components/smartwindow-onboarding/smartwindow-onboarding.mjs"
@@ -355,9 +385,6 @@
       "chrome://browser/content/preferences/FocusHistory.mjs": [
         "../../../browser/components/preferences/FocusHistory.mjs"
       ],
-      "chrome://browser/content/preferences/OnDeviceModelManager.mjs": [
-        "../../../browser/components/preferences/OnDeviceModelManager.mjs"
-      ],
       "chrome://browser/content/preferences/config/LegacyPaneMappings.mjs": [
         "../../../browser/components/preferences/config/LegacyPaneMappings.mjs"
       ],
@@ -375,6 +402,24 @@
       ],
       "chrome://browser/content/preferences/config/notification-permissions.mjs": [
         "../../../browser/components/preferences/config/notification-permissions.mjs"
+      ],
+      "chrome://browser/content/preferences/settings/aiFeatures.mjs": [
+        "../../../browser/components/preferences/settings/aiFeatures.mjs"
+      ],
+      "chrome://browser/content/preferences/settings/default-browser-state.mjs": [
+        "../../../browser/components/preferences/settings/default-browser-state.mjs"
+      ],
+      "chrome://browser/content/preferences/settings/passwords.mjs": [
+        "../../../browser/components/preferences/settings/passwords.mjs"
+      ],
+      "chrome://browser/content/preferences/settings/permissions.mjs": [
+        "../../../browser/components/preferences/settings/permissions.mjs"
+      ],
+      "chrome://browser/content/preferences/settings/privateBrowsing.mjs": [
+        "../../../browser/components/preferences/settings/privateBrowsing.mjs"
+      ],
+      "chrome://browser/content/preferences/widgets/extension-message.mjs": [
+        "../../../browser/components/preferences/widgets/extension-message/extension-message.mjs"
       ],
       "chrome://browser/content/preferences/widgets/nav-notice.mjs": [
         "../../../browser/components/preferences/widgets/nav-notice/nav-notice.mjs"
@@ -406,9 +451,6 @@
       "chrome://browser/content/preferences/widgets/update-state.mjs": [
         "../../../browser/components/preferences/widgets/update-state/update-state.mjs"
       ],
-      "chrome://browser/content/profiles/avatar.mjs": [
-        "../../../browser/components/profiles/content/avatar.mjs"
-      ],
       "chrome://browser/content/profiles/edit-profile-card.mjs": [
         "../../../browser/components/profiles/content/edit-profile-card.mjs"
       ],
@@ -417,9 +459,6 @@
       ],
       "chrome://browser/content/profiles/profile-card.mjs": [
         "../../../browser/components/profiles/content/profile-card.mjs"
-      ],
-      "chrome://browser/content/profiles/profiles-theme-card.mjs": [
-        "../../../browser/components/profiles/content/profiles-theme-card.mjs"
       ],
       "chrome://browser/content/screenshots/fileHelpers.mjs": [
         "../../../browser/components/screenshots/fileHelpers.mjs"
@@ -453,6 +492,9 @@
       ],
       "chrome://browser/content/sidebar/sidebar-pins-promo.mjs": [
         "../../../browser/components/sidebar/sidebar-pins-promo.mjs"
+      ],
+      "chrome://browser/content/sidebar/sidebar-tab-group.mjs": [
+        "../../../browser/components/sidebar/sidebar-tab-group.mjs"
       ],
       "chrome://browser/content/sidebar/sidebar-tab-list.mjs": [
         "../../../browser/components/sidebar/sidebar-tab-list.mjs"
@@ -588,6 +630,9 @@
       ],
       "chrome://browser/content/widgets/widget-composer.mjs": [
         "../../../browser/components/widgets/content/widget-composer.mjs"
+      ],
+      "chrome://browser/content/widgets/widget-error-message.mjs": [
+        "../../../browser/components/widgets/content/widget-error-message.mjs"
       ],
       "chrome://browser/content/widgets/widget-placeholder.mjs": [
         "../../../browser/components/widgets/content/widget-placeholder.mjs"
@@ -823,9 +868,6 @@
       "chrome://global/content/ml/StopWords.sys.mjs": [
         "../../../toolkit/components/ml/content/nlp/StopWords.sys.mjs"
       ],
-      "chrome://global/content/ml/backends/LlamaCppPipeline.mjs": [
-        "../../../toolkit/components/ml/content/backends/LlamaCppPipeline.mjs"
-      ],
       "chrome://global/content/ml/backends/ONNXPipeline.mjs": [
         "../../../toolkit/components/ml/content/backends/ONNXPipeline.mjs"
       ],
@@ -855,6 +897,9 @@
       ],
       "chrome://global/content/net-error-card.mjs": [
         "../../../toolkit/content/net-error-card.mjs"
+      ],
+      "chrome://global/content/neterror/aboutNetErrorAppConfig.mjs": [
+        "../../../toolkit/content/neterror/aboutNetErrorAppConfig.mjs"
       ],
       "chrome://global/content/preferences/AsyncSetting.mjs": [
         "../../../toolkit/content/preferences/AsyncSetting.mjs"
@@ -1576,6 +1621,9 @@
       "resource:///actors/WebRTCChild.sys.mjs": [
         "../../../browser/actors/WebRTCChild.sys.mjs"
       ],
+      "resource:///actors/WebRTCParent.sys.mjs": [
+        "../../../browser/actors/WebRTCParent.sys.mjs"
+      ],
       "resource:///modules/AboutHomeStartupCache.sys.mjs": [
         "../../../browser/components/newtab/AboutHomeStartupCache.sys.mjs"
       ],
@@ -1677,9 +1725,6 @@
       ],
       "resource:///modules/Sanitizer.sys.mjs": [
         "../../../browser/modules/Sanitizer.sys.mjs"
-      ],
-      "resource:///modules/SelectionChangedMenulist.sys.mjs": [
-        "../../../browser/modules/SelectionChangedMenulist.sys.mjs"
       ],
       "resource:///modules/SiteDataManager.sys.mjs": [
         "../../../browser/modules/SiteDataManager.sys.mjs"
@@ -2182,9 +2227,6 @@
       "resource://devtools/client/accessibility/components/KeyboardCheck.js": [
         "../../../devtools/client/accessibility/components/KeyboardCheck.js"
       ],
-      "resource://devtools/client/accessibility/components/LearnMoreLink.js": [
-        "../../../devtools/client/accessibility/components/LearnMoreLink.js"
-      ],
       "resource://devtools/client/accessibility/components/MainFrame.js": [
         "../../../devtools/client/accessibility/components/MainFrame.js"
       ],
@@ -2499,6 +2541,9 @@
       ],
       "resource://devtools/client/framework/components/MeatballMenu.js": [
         "../../../devtools/client/framework/components/MeatballMenu.js"
+      ],
+      "resource://devtools/client/framework/components/OnboardingPage.js": [
+        "../../../devtools/client/framework/components/OnboardingPage.js"
       ],
       "resource://devtools/client/framework/components/ToolboxTab.js": [
         "../../../devtools/client/framework/components/ToolboxTab.js"
@@ -3295,6 +3340,9 @@
       "resource://devtools/client/memory/dominator-tree-lazy-children.js": [
         "../../../devtools/client/memory/dominator-tree-lazy-children.js"
       ],
+      "resource://devtools/client/memory/l10n.js": [
+        "../../../devtools/client/memory/l10n.js"
+      ],
       "resource://devtools/client/memory/models.js": [
         "../../../devtools/client/memory/models.js"
       ],
@@ -4021,6 +4069,9 @@
       "resource://devtools/client/shared/classnames.js": [
         "../../../devtools/client/shared/classnames.js"
       ],
+      "resource://devtools/client/shared/components-l10n.js": [
+        "../../../devtools/client/shared/components-l10n.js"
+      ],
       "resource://devtools/client/shared/components/Accordion.js": [
         "../../../devtools/client/shared/components/Accordion.js"
       ],
@@ -4174,6 +4225,9 @@
       "resource://devtools/client/shared/components/throttling/actions.js": [
         "../../../devtools/client/shared/components/throttling/actions.js"
       ],
+      "resource://devtools/client/shared/components/throttling/l10n.js": [
+        "../../../devtools/client/shared/components/throttling/l10n.js"
+      ],
       "resource://devtools/client/shared/components/throttling/profiles.js": [
         "../../../devtools/client/shared/components/throttling/profiles.js"
       ],
@@ -4230,6 +4284,9 @@
       ],
       "resource://devtools/client/shared/inplace-editor-utils/autocomplete-color-function.mjs": [
         "../../../devtools/client/shared/inplace-editor-utils/autocomplete-color-function.mjs"
+      ],
+      "resource://devtools/client/shared/inplace-editor-utils/autocomplete-conic-gradient-function.mjs": [
+        "../../../devtools/client/shared/inplace-editor-utils/autocomplete-conic-gradient-function.mjs"
       ],
       "resource://devtools/client/shared/inplace-editor-utils/autocomplete-linear-gradient-function.mjs": [
         "../../../devtools/client/shared/inplace-editor-utils/autocomplete-linear-gradient-function.mjs"
@@ -5833,9 +5890,6 @@
       "resource://gre/modules/ContentDispatchChooser.sys.mjs": [
         "../../../toolkit/mozapps/handling/ContentDispatchChooser.sys.mjs"
       ],
-      "resource://gre/modules/CrashMonitor.sys.mjs": [
-        "../../../toolkit/components/crashmonitor/CrashMonitor.sys.mjs"
-      ],
       "resource://gre/modules/CrashService.sys.mjs": [
         "../../../toolkit/components/crashes/CrashService.sys.mjs"
       ],
@@ -6151,6 +6205,9 @@
       "resource://gre/modules/GeckoViewPictureInPicture.sys.mjs": [
         "../../../mobile/shared/modules/geckoview/GeckoViewPictureInPicture.sys.mjs"
       ],
+      "resource://gre/modules/GeckoViewProgress.sys.mjs": [
+        "../../../mobile/shared/modules/geckoview/GeckoViewProgress.sys.mjs"
+      ],
       "resource://gre/modules/GeckoViewSessionStore.sys.mjs": [
         "../../../mobile/shared/modules/geckoview/GeckoViewSessionStore.sys.mjs"
       ],
@@ -6222,9 +6279,6 @@
       ],
       "resource://gre/modules/KeywordUtils.sys.mjs": [
         "../../../toolkit/modules/KeywordUtils.sys.mjs"
-      ],
-      "resource://gre/modules/LaunchOnLogin.sys.mjs": [
-        "../../../toolkit/modules/launchonlogin/LaunchOnLogin.sys.mjs"
       ],
       "resource://gre/modules/LightweightThemeConsumer.sys.mjs": [
         "../../../toolkit/modules/LightweightThemeConsumer.sys.mjs"
@@ -6430,14 +6484,8 @@
       "resource://gre/modules/RustSharedRemoteSettingsService.sys.mjs": [
         "../../../toolkit/modules/RustSharedRemoteSettingsService.sys.mjs"
       ],
-      "resource://gre/modules/SafeBrowsing.sys.mjs": [
-        "../../../toolkit/components/url-classifier/SafeBrowsing.sys.mjs"
-      ],
       "resource://gre/modules/SandboxUtils.sys.mjs": [
         "../../../security/sandbox/common/SandboxUtils.sys.mjs"
-      ],
-      "resource://gre/modules/SanityTestChecks.sys.mjs": [
-        "../../../toolkit/components/gfx/SanityTestChecks.sys.mjs"
       ],
       "resource://gre/modules/ScheduledTask.sys.mjs": [
         "../../../toolkit/modules/ScheduledTask.sys.mjs"
@@ -6553,14 +6601,8 @@
       "resource://gre/modules/UpdateTelemetry.sys.mjs": [
         "../../../toolkit/mozapps/update/UpdateTelemetry.sys.mjs"
       ],
-      "resource://gre/modules/UpdateTimerManager.sys.mjs": [
-        "../../../toolkit/components/timermanager/UpdateTimerManager.sys.mjs"
-      ],
       "resource://gre/modules/UpdateUtils.sys.mjs": [
         "../../../toolkit/modules/UpdateUtils.sys.mjs"
-      ],
-      "resource://gre/modules/UrlClassifierRemoteSettingsService.sys.mjs": [
-        "../../../toolkit/components/url-classifier/UrlClassifierRemoteSettingsService.sys.mjs"
       ],
       "resource://gre/modules/UrlUtils.sys.mjs": [
         "../../../toolkit/modules/UrlUtils.sys.mjs"
@@ -6652,32 +6694,8 @@
       "resource://gre/modules/backgroundtasks/dbg-actors.js": [
         "../../../toolkit/components/backgroundtasks/dbg-actors.js"
       ],
-      "resource://gre/modules/components-utils/FilterExpressions.sys.mjs": [
-        "../../../toolkit/components/utils/FilterExpressions.sys.mjs"
-      ],
-      "resource://gre/modules/components-utils/JsonSchemaValidator.sys.mjs": [
-        "../../../toolkit/components/utils/JsonSchemaValidator.sys.mjs"
-      ],
-      "resource://gre/modules/components-utils/Sampling.sys.mjs": [
-        "../../../toolkit/components/utils/Sampling.sys.mjs"
-      ],
-      "resource://gre/modules/components-utils/WindowsInstallsInfo.sys.mjs": [
-        "../../../toolkit/components/utils/WindowsInstallsInfo.sys.mjs"
-      ],
-      "resource://gre/modules/components-utils/mozjexl.sys.mjs": [
-        "../../../toolkit/components/utils/mozjexl.sys.mjs"
-      ],
       "resource://gre/modules/handlers/HandlerList.sys.mjs": [
         "../../../uriloader/exthandler/HandlerList.sys.mjs"
-      ],
-      "resource://gre/modules/launchonlogin/MacOSLaunchOnLogin.sys.mjs": [
-        "../../../toolkit/modules/launchonlogin/MacOSLaunchOnLogin.sys.mjs"
-      ],
-      "resource://gre/modules/launchonlogin/UnsupportedLaunchOnLogin.sys.mjs": [
-        "../../../toolkit/modules/launchonlogin/UnsupportedLaunchOnLogin.sys.mjs"
-      ],
-      "resource://gre/modules/launchonlogin/WindowsLaunchOnLogin.sys.mjs": [
-        "../../../toolkit/modules/launchonlogin/WindowsLaunchOnLogin.sys.mjs"
       ],
       "resource://gre/modules/megalist/MegalistViewModel.sys.mjs": [
         "../../../toolkit/components/satchel/megalist/MegalistViewModel.sys.mjs"
@@ -6727,71 +6745,8 @@
       "resource://gre/modules/sessionstore/SessionStoreHelper.sys.mjs": [
         "../../../toolkit/modules/sessionstore/SessionStoreHelper.sys.mjs"
       ],
-      "resource://gre/modules/shared/AddressComponent.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/AddressComponent.sys.mjs"
-      ],
-      "resource://gre/modules/shared/AddressMetaData.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/AddressMetaData.sys.mjs"
-      ],
-      "resource://gre/modules/shared/AddressMetaDataExtension.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/AddressMetaDataExtension.sys.mjs"
-      ],
-      "resource://gre/modules/shared/AddressMetaDataLoader.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/AddressMetaDataLoader.sys.mjs"
-      ],
-      "resource://gre/modules/shared/AddressParser.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/AddressParser.sys.mjs"
-      ],
-      "resource://gre/modules/shared/AddressRecord.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/AddressRecord.sys.mjs"
-      ],
-      "resource://gre/modules/shared/AutofillDataTypes.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/AutofillDataTypes.sys.mjs"
-      ],
-      "resource://gre/modules/shared/AutofillFormFactory.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/AutofillFormFactory.sys.mjs"
-      ],
-      "resource://gre/modules/shared/AutofillTelemetry.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/AutofillTelemetry.sys.mjs"
-      ],
       "resource://gre/modules/shared/Constants.ios.mjs": [
         "../../../toolkit/components/formautofill/Constants.ios.mjs"
-      ],
-      "resource://gre/modules/shared/CreditCardRecord.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/CreditCardRecord.sys.mjs"
-      ],
-      "resource://gre/modules/shared/CreditCardRuleset.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/CreditCardRuleset.sys.mjs"
-      ],
-      "resource://gre/modules/shared/FieldScanner.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/FieldScanner.sys.mjs"
-      ],
-      "resource://gre/modules/shared/FormAutofillHandler.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/FormAutofillHandler.sys.mjs"
-      ],
-      "resource://gre/modules/shared/FormAutofillHeuristics.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/FormAutofillHeuristics.sys.mjs"
-      ],
-      "resource://gre/modules/shared/FormAutofillML.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/FormAutofillML.sys.mjs"
-      ],
-      "resource://gre/modules/shared/FormAutofillNameUtils.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/FormAutofillNameUtils.sys.mjs"
-      ],
-      "resource://gre/modules/shared/FormAutofillSection.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/FormAutofillSection.sys.mjs"
-      ],
-      "resource://gre/modules/shared/FormAutofillUtils.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/FormAutofillUtils.sys.mjs"
-      ],
-      "resource://gre/modules/shared/FormStateManager.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/FormStateManager.sys.mjs"
-      ],
-      "resource://gre/modules/shared/HeuristicsRegExp.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/HeuristicsRegExp.sys.mjs"
-      ],
-      "resource://gre/modules/shared/LabelUtils.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/LabelUtils.sys.mjs"
       ],
       "resource://gre/modules/shared/LoginFormFactory.sys.mjs": [
         "../../../toolkit/components/passwordmgr/shared/LoginFormFactory.sys.mjs"
@@ -6799,23 +6754,11 @@
       "resource://gre/modules/shared/NewPasswordModel.sys.mjs": [
         "../../../toolkit/components/passwordmgr/shared/NewPasswordModel.sys.mjs"
       ],
-      "resource://gre/modules/shared/PassportRecord.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/PassportRecord.sys.mjs"
-      ],
       "resource://gre/modules/shared/PasswordGenerator.sys.mjs": [
         "../../../toolkit/components/passwordmgr/shared/PasswordGenerator.sys.mjs"
       ],
       "resource://gre/modules/shared/PasswordRulesParser.sys.mjs": [
         "../../../toolkit/components/passwordmgr/shared/PasswordRulesParser.sys.mjs"
-      ],
-      "resource://gre/modules/shared/PhoneNumber.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/PhoneNumber.sys.mjs"
-      ],
-      "resource://gre/modules/shared/PhoneNumberMetaData.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/PhoneNumberMetaData.sys.mjs"
-      ],
-      "resource://gre/modules/shared/PhoneNumberNormalizer.sys.mjs": [
-        "../../../toolkit/components/formautofill/shared/PhoneNumberNormalizer.sys.mjs"
       ],
       "resource://gre/modules/storage-json.sys.mjs": [
         "../../../toolkit/components/passwordmgr/storage-json.sys.mjs"
@@ -6849,12 +6792,6 @@
       ],
       "resource://messaging-system/lib/Logger.sys.mjs": [
         "../../../toolkit/components/messaging-system/lib/Logger.sys.mjs"
-      ],
-      "resource://messaging-system/lib/MessagingSystemAllowlists.sys.mjs": [
-        "../../../toolkit/components/messaging-system/lib/MessagingSystemAllowlists.sys.mjs"
-      ],
-      "resource://messaging-system/lib/MessagingSystemBlocklists.sys.mjs": [
-        "../../../toolkit/components/messaging-system/lib/MessagingSystemBlocklists.sys.mjs"
       ],
       "resource://messaging-system/lib/SpecialMessageActions.sys.mjs": [
         "../../../toolkit/components/messaging-system/lib/SpecialMessageActions.sys.mjs"
@@ -6921,9 +6858,6 @@
       ],
       "resource://newtab/lib/HighlightsFeed.sys.mjs": [
         "../../../browser/extensions/newtab/lib/HighlightsFeed.sys.mjs"
-      ],
-      "resource://newtab/lib/ImportHelper.sys.mjs": [
-        "../../../browser/extensions/newtab/lib/ImportHelper.sys.mjs"
       ],
       "resource://newtab/lib/InferredModel/FeatureModel.sys.mjs": [
         "../../../browser/extensions/newtab/lib/InferredModel/FeatureModel.sys.mjs"
@@ -7062,6 +6996,9 @@
       ],
       "resource://newtab/lib/Widgets/TravelFeed.sys.mjs": [
         "../../../browser/extensions/newtab/lib/Widgets/TravelFeed.sys.mjs"
+      ],
+      "resource://newtab/lib/Widgets/WidgetsMerinoResult.sys.mjs": [
+        "../../../browser/extensions/newtab/lib/Widgets/WidgetsMerinoResult.sys.mjs"
       ],
       "resource://newtab/lib/actors/NewTabAttributionParent.sys.mjs": [
         "../../../browser/extensions/newtab/lib/actors/NewTabAttributionParent.sys.mjs"
@@ -7543,6 +7480,9 @@
       "resource://testing-common/GeolocationTestUtils.sys.mjs": [
         "../../../browser/components/urlbar/tests/quicksuggest/GeolocationTestUtils.sys.mjs"
       ],
+      "resource://testing-common/GleanTestUtils.sys.mjs": [
+        "../../../toolkit/components/glean/tests/utils/GleanTestUtils.sys.mjs"
+      ],
       "resource://testing-common/HandlerServiceTestUtils.sys.mjs": [
         "../../../uriloader/exthandler/tests/HandlerServiceTestUtils.sys.mjs"
       ],
@@ -7578,6 +7518,9 @@
       ],
       "resource://testing-common/MockFilePicker.sys.mjs": [
         "../../../testing/specialpowers/content/MockFilePicker.sys.mjs"
+      ],
+      "resource://testing-common/MockOpenAIServer.sys.mjs": [
+        "../../../browser/components/aiwindow/ui/test/MockOpenAIServer.sys.mjs"
       ],
       "resource://testing-common/MockPromptCollection.sys.mjs": [
         "../../../testing/specialpowers/content/MockPromptCollection.sys.mjs"
@@ -7659,6 +7602,9 @@
       ],
       "resource://testing-common/SpecialPowersSandbox.sys.mjs": [
         "../../../testing/specialpowers/content/SpecialPowersSandbox.sys.mjs"
+      ],
+      "resource://testing-common/StoreTestUtils.sys.mjs": [
+        "../../../browser/components/aiwindow/ui/test/StoreTestUtils.sys.mjs"
       ],
       "resource://testing-common/StructuredLog.sys.mjs": [
         "../../../testing/modules/StructuredLog.sys.mjs"
@@ -7855,7 +7801,7 @@
       "resource://gre/modules/CrashManager.sys.mjs": [
         "../../../toolkit/components/crashes/CrashManager.in.sys.mjs"
       ],
-      "resource://gre/modules/components-utils/ClientEnvironment.sys.mjs": [
+      "moz-src:///toolkit/components/utils/ClientEnvironment.sys.mjs": [
         "../../../toolkit/components/utils/ClientEnvironment.sys.mjs"
       ],
       "resource://passwordmgr/passwordstorage.sys.mjs": [

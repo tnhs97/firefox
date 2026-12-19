@@ -23,12 +23,12 @@ from taskgraph.util.yaml import load_yaml
 
 from gecko_taskgraph import TEST_CONFIGS
 from gecko_taskgraph.util.bugbug import (
-    CT_LOW,
     SUPPORTED_PROJECTS,
     BugbugTimeoutException,
     get_confidence_threshold,
+    get_push_schedules,
+    get_selection_parameters,
     is_try_auto,
-    push_schedules,
 )
 
 logger = logging.getLogger(__name__)
@@ -116,6 +116,7 @@ def guess_mozinfo_from_task(task, repo="", app_version="", test_tags=[]):
 
     info["appname"] = "fennec" if info["os"] == "android" else "firefox"
     info["buildapp"] = "browser"
+    info["sync"] = info["appname"] == "firefox"
 
     # TODO processor being deprecated by arch, remove once finished.
     info["processor"] = info["arch"] = platform_info.arch
@@ -244,6 +245,14 @@ def get_runtimes(platform, suite_name):
         without_devedition = platform.replace("-devedition", "")
         platform_candidates.append(without_devedition)
         shippable = add_shippable(without_devedition)
+        if shippable:
+            platform_candidates.append(shippable)
+
+    # Fallback 3: Remove -enterprise (enterprise jobs run the same tests)
+    if "-enterprise" in platform:
+        without_enterprise = platform.replace("-enterprise", "")
+        platform_candidates.append(without_enterprise)
+        shippable = add_shippable(without_enterprise)
         if shippable:
             platform_candidates.append(shippable)
     matched_jobs = []
@@ -387,6 +396,34 @@ def chunk_manifests(suite, platform, chunks, manifests):
     return chunked
 
 
+# Exclude suites that don't support --tag to prevent manifests from
+# being optimized out, which would result in no jobs being triggered.
+# Note there's a similar list in desktop_unittest.py in
+# DesktopUnittest's _query_abs_base_cmd method. The lists should be
+# kept in sync.
+SUITES_WITHOUT_TAG = {
+    "crashtest",
+    "crashtest-qr",
+    "jsreftest",
+    "reftest",
+    "reftest-qr",
+}
+
+
+def get_active_tests(suite, tests, mozinfo):
+    """Return the tests among `tests` that aren't skipped (by their manifest
+    annotations or the test tags) in the configuration described by `mozinfo`,
+    a dict returned by `guess_mozinfo_from_task`."""
+    filters = []
+    mozinfo_tags = json.loads(mozinfo.get("tag", "[]"))
+    if suite not in SUITES_WITHOUT_TAG and mozinfo_tags:
+        filters.extend([tags([x]) for x in mozinfo_tags])
+
+    m = TestManifest()
+    m.tests = tests
+    return m.active_tests(disabled=False, exists=False, filters=filters, **mozinfo)
+
+
 class BaseManifestLoader(metaclass=ABCMeta):
     def __init__(self, params):
         self.params = params
@@ -497,33 +534,12 @@ class DefaultLoader(BaseManifestLoader):
                 "other_dirs": {},
             }
 
-        filters = []
-        SUITES_WITHOUT_TAG = {
-            "crashtest",
-            "crashtest-qr",
-            "jsreftest",
-            "reftest",
-            "reftest-qr",
-        }
-
-        # Exclude suites that don't support --tag to prevent manifests from
-        # being optimized out, which would result in no jobs being triggered.
         # No need to check suites like gtest, as all suites in compiled.yml
         # have test-manifest-loader set to null, meaning this function is never
         # called.
-        # Note there's a similar list in desktop_unittest.py in
-        # DesktopUnittest's _query_abs_base_cmd method. The lists should be
-        # kept in sync.
         assert suite not in ["gtest", "cppunittest", "jittest"]
 
-        if suite not in SUITES_WITHOUT_TAG and mozinfo_tags:
-            filters.extend([tags([x]) for x in mozinfo_tags])
-
-        m = TestManifest()
-        m.tests = self.get_tests(suite)
-        active_tests = m.active_tests(
-            disabled=False, exists=False, filters=filters, **mozinfo
-        )
+        active_tests = get_active_tests(suite, self.get_tests(suite), mozinfo)
 
         active_manifests = {chunk_by_runtime.get_manifest(t) for t in active_tests}
 
@@ -537,9 +553,8 @@ class DefaultLoader(BaseManifestLoader):
 
 class BugbugLoader(DefaultLoader):
     """Load manifests using metadata from the TestResolver, and then
-    filter them based on a query to bugbug."""
-
-    CONFIDENCE_THRESHOLD = CT_LOW
+    filter them based on a query to bugbug, like the bugbug strategies selecting
+    manifests do."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -558,8 +573,9 @@ class BugbugLoader(DefaultLoader):
         ):
             return manifests
 
+        confidence_threshold, num_pushes = get_selection_parameters(self.params)
         try:
-            data = push_schedules(self.params["project"], self.params["head_rev"])
+            data = get_push_schedules(self.params, num_pushes)
         except (BugbugTimeoutException, RetryError) as e:
             if is_try_auto(self.params):
                 raise BugbugTimeoutException(
@@ -567,11 +583,13 @@ class BugbugLoader(DefaultLoader):
                     "tests to run. Try again later, or use another selector."
                 ) from e
             traceback.print_exc()
-            logger.warning("Timed out waiting for bugbug, loading all test manifests.")
+            logger.warning(
+                "Failed to get the bugbug results, loading all test manifests."
+            )
             self.timedout = True
             return self.get_manifests(suite, mozinfo)
 
-        threshold = get_confidence_threshold(data, "groups", self.CONFIDENCE_THRESHOLD)
+        threshold = get_confidence_threshold(data, "groups", confidence_threshold)
         bugbug_manifests = {
             m for m, c in data.get("groups", {}).items() if c >= threshold
         }

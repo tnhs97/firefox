@@ -35,7 +35,11 @@ namespace vixl {
 
 void Decoder::DecodeInstruction(const Instruction *instr) {
   if (instr->Bits(28, 27) == 0) {
-    VisitUnallocated(instr);
+    if (instr->Mask(ReservedMask) == UDF) {
+      VisitReserved(instr);
+    } else {
+      VisitUnallocated(instr);
+    }
   } else {
     switch (instr->Bits(27, 24)) {
       // 0:   PC relative addressing.
@@ -209,11 +213,7 @@ void Decoder::DecodeBranchSystemException(const Instruction* instr) {
               (instr->Mask(0x00E0001C) == 0x00800000) ||
               (instr->Mask(0x00E0001F) == 0x00A00000) ||
               (instr->Mask(0x00C0001C) == 0x00C00000)) {
-            if (instr->InstructionBits() == UNDEFINED_INST_PATTERN) {
-                VisitException(instr);
-            } else {
-                VisitUnallocated(instr);
-            }
+            VisitUnallocated(instr);
           } else {
             VisitException(instr);
           }
@@ -230,8 +230,8 @@ void Decoder::DecodeBranchSystemException(const Instruction* instr) {
                 (instr->Mask(0x0039E000) == 0x00002000) ||
                 (instr->Mask(0x003AE000) == 0x00002000) ||
                 (instr->Mask(0x003CE000) == 0x00042000) ||
-                (instr->Mask(0x003FFFC0) == 0x000320C0) ||
-                (instr->Mask(0x003FF100) == 0x00032100) ||
+                // (instr->Mask(0x003FFFC0) == 0x000320C0) || // match XPACLRI
+                // (instr->Mask(0x003FF100) == 0x00032100) || // match PAuth
                 // (instr->Mask(0x003FF200) == 0x00032200) || // match CSDB
                 // (instr->Mask(0x003FF400) == 0x00032400) || // match BTI
                 (instr->Mask(0x003FF800) == 0x00032800) ||

@@ -153,6 +153,10 @@ class WebCryptoTask : public CancelableRunnable {
   RefPtr<Promise> mResultPromise;
   nsresult mEarlyRv;
   bool mEarlyComplete;
+  // Dispatch to a pool with nsIThreadManager::LargeStackSize() stacks instead
+  // of the shared background pool (nsIThreadManager::kThreadPoolStackSize).
+  // NSS's ML-DSA signing and key generation exceed the latter.
+  bool mNeedsLargeStack;
 
   WebCryptoTask();
   virtual ~WebCryptoTask();
@@ -206,7 +210,14 @@ class GenerateAsymmetricKeyTask : public WebCryptoTask {
   PK11RSAGenParams mRsaParams;
   SECKEYDHParams mDhParams;
   CK_ML_KEM_PARAMETER_SET_TYPE mMLKEMParameterSet;
+  CK_ML_DSA_PARAMETER_SET_TYPE mMLDSAParameterSet;
   nsString mNamedCurve;
+
+  // Generates the key pair. `aSensitive` generates a private key that can't be
+  // exported (needed e.g. for RTCCertificate in FIPS mode).
+  // Note 1: If you mark this key pair sensitive, structured cloning will fail
+  // Note 2: This is independent of the WebCrypto extractable flag.
+  nsresult GenerateKeyPair(bool aSensitive);
 
   virtual nsresult DoCrypto() override;
   virtual void Resolve() override;

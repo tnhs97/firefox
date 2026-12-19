@@ -31,6 +31,8 @@ native nscolor(nscolor);
 interface nsIArray;
 interface nsICycleCollectorListener;
 interface nsIDragSession;
+interface nsIGtkIMContextEmulator;
+interface nsIGtkIMETester;
 interface nsIPreloadedStyleSheet;
 interface nsITransferable;
 interface nsIQueryContentEventResult;
@@ -456,6 +458,16 @@ interface nsIDOMWindowUtils : nsISupports {
                             [optional] in nsISynthesizedEventCallback aCallback);
 
   /**
+   * Attach/detach the emulator to/from the GtkIMContextProxy instances of the
+   * widget for testing our native IME handler.  They are available only on
+   * Linux and only in the main process since the tester is not built on the
+   * other platforms and the test target, mozilla::widget::IMContextWrapper,
+   * is available only in the main process on Linux. */
+  [implicit_jscontext]
+  nsIGtkIMETester attachGtkIMEEmulator(in nsIGtkIMContextEmulator aEmulator);
+  void detachGtkIMEEmulator(in nsIGtkIMContextEmulator aEmulator);
+
+  /**
    * Suppress animations that are applied to a window by OS when
    * resizing, moving, changing size mode, ...
    */
@@ -661,6 +673,24 @@ interface nsIDOMWindowUtils : nsISupports {
   void sendNativeTouchpadDoubleTap(in long aScreenX,
                                    in long aScreenY,
                                    in long aModifierFlags);
+
+  /**
+   * Send a native event as if the user changed the pressure stage of a press
+   * on a Force Touch trackpad.  The widget handles the event as if the system
+   * setting to look up words with force click were enabled.
+   *
+   * NOTE: The synthesized native event will be fired asynchronously, and upon
+   * completion the callback, if provided, will be notified.
+   *
+   * Widget support: macOS.
+   * @param aScreenX, aScreenY screen coords of the point of this event.
+   * @param aStage 0 for no press, 1 for a normal click, 2 for a force click.
+   */
+  void sendNativeTouchpadPressureStage(
+      in long aScreenX,
+      in long aScreenY,
+      in long aStage,
+      [optional] in nsISynthesizedEventCallback aCallback);
 
   /**
    * Send a native event as if the user panned on the touchpad with two
@@ -1349,7 +1379,7 @@ interface nsIDOMWindowUtils : nsISupports {
    * This sets the selection as the specified information.
    * Note that for avoiding unnecessary update from user and web app point of
    * view, it compares aOffset and aLength with selection cache which is same
-   * as what is notified with NOTIFY_IME_OF_SELECTION_CHANGE.  Therefore, if
+   * as what is notified with NOTIFY_IME_OF_CONTENT_CHANGE.  Therefore, if
    * the notification is still queued, this works different from user's
    * scenario.  Therefore, before calling this, the caller should wait at least
    * 2 animation frames if `Selection` was changed before.
@@ -2221,7 +2251,7 @@ interface nsIDOMWindowUtils : nsISupports {
   // meaningful after the script in question tried to mutate something in a
   // scroll event callback until the next refresh driver tick happens.
   //
-  // See https://firefox-source-docs.mozilla.org/performance/scroll-linked_effects.html
+  // See https://source.firefox.dev/docs/performance/scroll-linked_effects.html
   // about scroll-linked effects.
   readonly attribute boolean hasScrollLinkedEffect;
 

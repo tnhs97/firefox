@@ -38,6 +38,7 @@ import org.mozilla.geckoview.WebExtension.InvalidMetaDataException;
  */
 public class WebExtensionController {
   private static final String LOGTAG = "WebExtension";
+  private static final boolean DEBUG = false;
 
   private AddonManagerDelegate mAddonManagerDelegate;
   private ExtensionProcessDelegate mExtensionProcessDelegate;
@@ -143,15 +144,17 @@ public class WebExtensionController {
 
   /* package */ void releasePendingMessages(
       final WebExtension extension, final String nativeApp, final GeckoSession session) {
-    Log.i(
-        LOGTAG,
-        "releasePendingMessages:"
-            + " extension="
-            + extension.id
-            + " nativeApp="
-            + nativeApp
-            + " session="
-            + session);
+    if (DEBUG) {
+      Log.i(
+          LOGTAG,
+          "releasePendingMessages:"
+              + " extension="
+              + extension.id
+              + " nativeApp="
+              + nativeApp
+              + " session="
+              + session);
+    }
     final List<Message> messages =
         mPendingMessages.remove(new MessageRecipient(nativeApp, extension.id, session));
     if (messages == null) {
@@ -917,7 +920,11 @@ public class WebExtensionController {
    * {@link #disable}.
    */
   public static class EnableSource {
-    /** Public constructor for EnableSource. */
+    /**
+     * @deprecated Not meant to be instantiated. This constructor will become private.
+     */
+    @Deprecated
+    @DeprecationSchedule(id = "private-api-constructors", version = 167)
     public EnableSource() {}
 
     /** Action has been requested by the user. */
@@ -1078,7 +1085,7 @@ public class WebExtensionController {
       final GeckoSession session) {
     final Message message = new Message(event, bundle, callback, session);
 
-    Log.d(LOGTAG, "handleMessage " + event);
+    if (DEBUG) Log.d(LOGTAG, "handleMessage " + event);
 
     try {
       if ("GeckoView:WebExtension:InstallPrompt".equals(event)) {
@@ -1461,7 +1468,7 @@ public class WebExtensionController {
     mExtensionProcessDelegate.onDisabledProcessSpawning();
   }
 
-  @SuppressLint("WrongThread") // for .toGeckoBundle
+  @SuppressLint("ThreadConstraint") // for .toGeckoBundle
   private void getSettings(final Message message, final WebExtension extension) {
     final WebExtension.BrowsingDataDelegate delegate = mListener.getBrowsingDataDelegate(extension);
     if (delegate == null) {
@@ -1556,7 +1563,7 @@ public class WebExtensionController {
   }
 
   /* package */
-  @SuppressLint("WrongThread") // for .isOpen
+  @SuppressLint("ThreadConstraint") // for .isOpen
   void newTab(final Message message, final WebExtension extension) {
     final GeckoBundle bundle = message.bundle;
 

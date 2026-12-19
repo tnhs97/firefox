@@ -54,7 +54,6 @@ import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
  *   modelHubRootUrl?: string,
  *   modelHubUrlTemplate?: string,
  *   progressCallback?: ?function(ProgressAndStatusCallbackParams):void,
- *   telemetryData?: object,
  *   abortSignal?: ?AbortSignal,
  * }} GetModelDataAsFileConfig
  */
@@ -68,8 +67,21 @@ import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
  *   downloadStarted: boolean,
  *   downloadStartedAt: number,
  *   duration: number,
+ *   step: "model-download" | "model-cache",
  *   lastProgress: ?ProgressAndStatusCallbackParams,
  * }} InFlightDownload
+ */
+
+/**
+ * A download session reported complete, as endDownloadSession takes it.
+ *
+ * @typedef {object} DownloadEnding
+ * @property {string} engineId
+ * @property {string} model
+ * @property {string} revision
+ * @property {string} featureId
+ * @property {?string} [purpose]
+ * @property {string} sessionId
  */
 
 const lazy = XPCOMUtils.declareLazy({
@@ -77,6 +89,7 @@ const lazy = XPCOMUtils.declareLazy({
   ObjectUtils: "resource://gre/modules/ObjectUtils.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   Progress: "chrome://global/content/ml/Utils.sys.mjs",
+  MLTelemetry: "chrome://global/content/ml/MLTelemetry.sys.mjs",
   MLUtils: "chrome://global/content/ml/Utils.sys.mjs",
   OPFS: "chrome://global/content/ml/OPFS.sys.mjs",
   URLChecker: "chrome://global/content/ml/Utils.sys.mjs",
@@ -121,7 +134,7 @@ const DEFAULT_DELETE_TIMEOUT_MS = 5000;
 const LOCAL_CHROME_PREFIX = "chrome://";
 
 // Default indexedDB revision.
-const DEFAULT_MODEL_REVISION = 9;
+const DEFAULT_MODEL_REVISION = 10;
 
 /**
  * One-shot engineId renames applied during the 6 -> 7 schema migration. Keys
@@ -134,6 +147,12 @@ const RENAMED_ENGINE_IDS = {
   // Bug 1967279: Link Preview engineId rename.
   wllamapreview: "link-preview",
 };
+
+/**
+ * Prefix of the engineIds registered by extensions through the removed trialML
+ * API. Stripped from stored rows during the 9 -> 10 schema migration.
+ */
+const REMOVED_ADDON_ENGINE_ID_PREFIX = "ML-ENGINE-";
 
 /**
  * One-shot taskName renames applied during the 7 -> 8 schema migration. The
@@ -521,6 +540,19 @@ class IndexedDBCache {
       // cumulative steps below. Version 5 -> 6 only added optional header
       // fields; no rewrite needed.
       if (oldVersion >= 5 && oldVersion < newVersion) {
+        // - Version 8 -> 9 does not rewrite anything in place. Instead it
+        //   flags that #repairStaleEntries should run once OPFS is reachable,
+        //   dropping headers/tasks rows and OPFS files left stale by bugs in
+        //   earlier versions.
+        // - Version 9 -> 10 does remove engineIds associated to extensions that
+        //   have used the deprecated trialML WebExtensions API, and will set
+        //   requiresRepair to true when the filtered engineIds is left empty
+        //   to flag that there are orphaned model files to drop from OPFS.
+        let migrationResult = {
+          destructive: false,
+          requiresRepair: oldVersion < 9,
+        };
+
         // Version 6 -> 7 renames engineIds in place to preserve OPFS files for
         // users who already downloaded models under a since-renamed engineId.
         if (
@@ -579,11 +611,41 @@ class IndexedDBCache {
           };
         }
 
-        // Version 8 -> 9 does not rewrite anything in place. Instead it
-        // flags that #repairStaleEntries should run once OPFS is reachable,
-        // dropping headers/tasks rows and OPFS files left stale by bugs in
-        // earlier versions.
-        return { destructive: false, requiresRepair: oldVersion < 9 };
+        // Version 9 -> 10 drops the engineIds that were registered by
+        // extensions through the removed trialML API. A row left with no
+        // engineIds flags that #repairStaleEntries should run, to remove the
+        // files that only extensions used.
+        if (
+          oldVersion < 10 &&
+          db.objectStoreNames.contains(this.enginesStoreName)
+        ) {
+          const store = transaction.objectStore(this.enginesStoreName);
+          const cursorRequest = store.openCursor();
+          cursorRequest.onsuccess = () => {
+            /** @type {IDBCursorWithValue} */
+            const cursor = cursorRequest.result;
+            if (!cursor) {
+              return;
+            }
+            /** @type {EngineRecord} */
+            const row = cursor.value;
+            if (Array.isArray(row.engineIds)) {
+              const kept = row.engineIds.filter(
+                id => !id.startsWith(REMOVED_ADDON_ENGINE_ID_PREFIX)
+              );
+              if (kept.length !== row.engineIds.length) {
+                row.engineIds = kept;
+                cursor.update(row);
+                if (!kept.length) {
+                  migrationResult.requiresRepair = true;
+                }
+              }
+            }
+            cursor.continue();
+          };
+        }
+
+        return migrationResult;
       }
 
       if (oldVersion < newVersion) {
@@ -754,8 +816,10 @@ class IndexedDBCache {
   }
 
   /**
-   * The database 8 -> 9 migration fixes correctness issues for file handling. This
-   * repair step fixes stale file entries.
+   * The database 8 -> 9 migration fixes correctness issues for file handling,
+   * and the 9 -> 10 migration leaves no engineIds on the files only used by
+   * extensions. This repair step fixes stale file entries and removes the
+   * files that no engine uses.
    *
    * @returns {Promise<void>}
    */
@@ -765,16 +829,33 @@ class IndexedDBCache {
     const headers = /** @type {Array<HeadersRecord>} */ (
       await this.#getData({ storeName: this.headersStoreName })
     );
+    const engines = /** @type {Array<EngineRecord>} */ (
+      await this.#getData({ storeName: this.enginesStoreName })
+    );
+
+    // Orphaned file paths (e.g. after the 9 -> 10 migration removed extensions
+    // related ids from engineIds).
+    const unusedPaths = new Set(
+      engines
+        .filter(
+          ({ engineIds }) => Array.isArray(engineIds) && !engineIds.length
+        )
+        .map(row => this.generateFilePathInOPFS(row))
+    );
 
     const validPaths = new Set();
     for (const { model, revision, file } of headers) {
       const path = this.generateFilePathInOPFS({ model, revision, file });
       let hasRealFile = false;
-      try {
-        const fileHandle = await lazy.OPFS.getFileHandle(path);
-        hasRealFile = (await fileHandle.getFile()).size > 0;
-      } catch (e) {
-        hasRealFile = false;
+      // For paths that are not already detected as unused, check if there
+      // is a real file in OPFS for that file path.
+      if (!unusedPaths.has(path)) {
+        try {
+          const fileHandle = await lazy.OPFS.getFileHandle(path);
+          hasRealFile = (await fileHandle.getFile()).size > 0;
+        } catch (e) {
+          hasRealFile = false;
+        }
       }
 
       if (hasRealFile) {
@@ -804,7 +885,8 @@ class IndexedDBCache {
   }
 
   /**
-   * Recursively clean up orphaned files. Part of the 8 -> 9 database migration.
+   * Recursively clean up orphaned files. Part of the 8 -> 9 and 9 -> 10
+   * database migrations.
    *
    * @param {string} dirPath
    * @param {Set<string>} validPaths
@@ -1448,9 +1530,9 @@ class IndexedDBCache {
       });
 
       Glean.firefoxAiRuntime.modelDeletion.record({
-        modelId: model,
-        modelRevision: revision,
-        deletedBy,
+        model_id: model,
+        model_revision: revision,
+        deleted_by: deletedBy,
       });
     }
   }
@@ -1504,9 +1586,9 @@ class IndexedDBCache {
    */
   async deleteModels({ taskName, model, revision, filterFn, deletedBy }) {
     Glean.firefoxAiRuntime.modelDeletion.record({
-      modelId: model ?? undefined,
-      modelRevision: revision ?? undefined,
-      deletedBy: deletedBy ?? undefined,
+      model_id: model ?? undefined,
+      model_revision: revision ?? undefined,
+      deleted_by: deletedBy ?? undefined,
     });
 
     const tasks = /** @type {Array<TaskRecord>} */ (
@@ -1745,19 +1827,26 @@ export const TestIndexedDBCache = IndexedDBCache;
 
 export class ModelHub {
   /**
-   * Tracks whether the last download of a session was successful.
+   * The downloads under way, by session.
    *
-   * @type {Map<string, boolean>}
+   * @type {Map<string, { start: number, end: number, files: number, bytes: number, failedFiles: number, aborted: boolean, error: unknown }>}
    */
-  #lastDownloadOk = new Map();
+  #downloads = new Map();
 
   /**
-   * Tracks the start time (ms) of each model download session, used to report
-   * the total download time for the whole model on completion.
+   * How many files of each session are still being fetched.
    *
    * @type {Map<string, number>}
    */
-  #downloadStartTime = new Map();
+  #filesInFlight = new Map();
+
+  /**
+   * Sessions reported complete with files still in flight. Each is recorded
+   * once its last file settles.
+   *
+   * @type {Map<string, DownloadEnding>}
+   */
+  #downloadsEnding = new Map();
 
   /**
    * Protect against simultaneous downloads.
@@ -2141,9 +2230,18 @@ export class ModelHub {
       sessionId: sessionId || `${engineId}-${Date.now()}`,
     });
 
-    const fileObject = await (
-      await lazy.OPFS.getFileHandle(filePath)
-    ).getFile();
+    // TextGenerator passes the file descriptor of the model to the inference
+    // process and reads it lazily. A getFile() snapshot cannot provide the
+    // descriptor and becomes unreadable once the file is rewritten or removed.
+    let fileObject;
+    try {
+      fileObject = await (
+        await lazy.OPFS.getFileHandle(filePath)
+      ).getLiveFile();
+    } catch (error) {
+      lazy.MLTelemetry.setFailedStep(error, "model-cache");
+      throw error;
+    }
 
     // A file is a blob, so we can return it directly.
     return [fileObject, headers];
@@ -2210,46 +2308,73 @@ export class ModelHub {
   }
 
   /**
-   * Notify that a model download is complete.
+   * End the download session for a model.
    *
    * @param {object} config
    * @param {string} config.engineId - The engine id.
    * @param {string} config.model - The model name (organization/name).
    * @param {string} config.revision - The model revision.
-   * @param {string} config.featureId - The engine id.
+   * @param {string} config.featureId - The feature id of the engine.
+   * @param {?string} [config.purpose] - The purpose the engine was created with.
    * @param {string} config.sessionId - Shared across the same model download session.
    * @returns {Promise<void>}
    */
-  async notifyModelDownloadComplete({
+  async endDownloadSession({
     engineId,
     model,
     revision,
     featureId,
+    purpose,
     sessionId,
   }) {
-    // Allows multiple calls to notifyModelDownloadComplete to work as expected
-    // Also, we don't want to signal model download end if there was no start
-    if (!this.#lastDownloadOk.has(sessionId)) {
+    const ending = { engineId, model, revision, featureId, purpose, sessionId };
+    if (this.#filesInFlight.has(sessionId)) {
+      this.#downloadsEnding.set(sessionId, ending);
       return;
     }
-    const isSuccess = this.#lastDownloadOk.get(sessionId);
-    const step = isSuccess ? "end_download_success" : "end_download_failed";
-    this.#lastDownloadOk.delete(sessionId);
-    const startTime = this.#downloadStartTime.get(sessionId);
-    this.#downloadStartTime.delete(sessionId);
-    const duration =
-      startTime === undefined ? 0 : Math.floor(ChromeUtils.now() - startTime);
+    this.#recordDownload(ending);
+  }
+
+  /**
+   * Records the model_download event of a session whose files have all
+   * settled.
+   *
+   * @param {DownloadEnding} ending
+   */
+  #recordDownload({
+    engineId,
+    model,
+    revision,
+    featureId,
+    purpose,
+    sessionId,
+  }) {
+    // Allows multiple calls to endDownloadSession to work as expected
+    // Also, we don't want to signal model download end if there was no start
+    const download = this.#downloads.get(sessionId);
+    if (!download) {
+      return;
+    }
+    this.#downloads.delete(sessionId);
+    let outcome = "success";
+    if (download.failedFiles) {
+      outcome = "error";
+    } else if (download.aborted) {
+      outcome = "aborted";
+    }
     Glean.firefoxAiRuntime.modelDownload.record({
-      modelDownloadId: sessionId,
-      featureId,
-      engineId,
-      modelId: model,
-      step,
-      duration,
-      modelRevision: revision,
-      error: isSuccess
-        ? ""
-        : "Unable to retrieve all files needed for the model to work",
+      engine_id: engineId,
+      purpose: lazy.MLTelemetry.enginePurpose({ purpose, featureId }),
+      model_id: model,
+      model_revision: revision,
+      outcome,
+      error:
+        outcome === "error" ? lazy.MLTelemetry.errorName(download.error) : null,
+      // The engine reports completion after it loads the model.
+      duration: Math.floor(download.end - download.start),
+      files: download.files,
+      bytes: download.bytes,
+      failed_files: download.failedFiles,
     });
   }
 
@@ -2306,6 +2431,7 @@ export class ModelHub {
         downloadStarted: false,
         downloadStartedAt: 0,
         duration: 0,
+        step: "model-cache",
         lastProgress: null,
       };
 
@@ -2325,12 +2451,17 @@ export class ModelHub {
           },
         },
         capturedInFlight
-      ).finally(() => {
-        // leave() may have already replaced this entry. Don't delete that one.
-        if (this.#inFlightDownloads.get(key) === capturedInFlight) {
-          this.#inFlightDownloads.delete(key);
-        }
-      });
+      )
+        .catch(error => {
+          lazy.MLTelemetry.setFailedStep(error, capturedInFlight.step);
+          throw error;
+        })
+        .finally(() => {
+          // leave() may have already replaced this entry. Don't delete that one.
+          if (this.#inFlightDownloads.get(key) === capturedInFlight) {
+            this.#inFlightDownloads.delete(key);
+          }
+        });
 
       inFlight = capturedInFlight;
       this.#inFlightDownloads.set(key, inFlight);
@@ -2424,69 +2555,47 @@ export class ModelHub {
   }
 
   /**
+   * Counts one file of a download session.
+   *
    * @param {object} config
    * @param {string} config.sessionId
-   * @param {string} config.featureId
-   * @param {string} config.engineId
-   * @param {string} config.model
-   * @param {string} config.revision
-   * @param {object} [config.telemetryData]
    * @param {boolean} config.success
-   * @param {Error} [config.error]
-   * @param {number} config.duration
+   * @param {unknown} [config.error]
+   * @param {boolean} [config.aborted] - Whether the caller aborted the file.
+   * @param {number} [config.bytes] - The size of the file that arrived.
    * @param {number} config.startedAt - When the shared download actually began.
    */
   #recordDownloadAttempt({
     sessionId,
-    featureId,
-    engineId,
-    model,
-    revision,
-    telemetryData = {},
     success,
     error,
-    duration,
+    aborted = false,
+    bytes = 0,
     startedAt,
   }) {
-    if (!this.#lastDownloadOk.has(sessionId)) {
-      this.#downloadStartTime.set(sessionId, startedAt);
-      Glean.firefoxAiRuntime.modelDownload.record({
-        modelDownloadId: sessionId,
-        featureId,
-        engineId,
-        modelId: model,
-        step: "start_download",
-        duration: 0,
-        modelRevision: revision,
-        error: "",
-        ...telemetryData,
-      });
+    let download = this.#downloads.get(sessionId);
+    if (!download) {
+      download = {
+        start: startedAt,
+        end: startedAt,
+        files: 0,
+        bytes: 0,
+        failedFiles: 0,
+        aborted: false,
+        error: null,
+      };
+      this.#downloads.set(sessionId, download);
     }
-    this.#lastDownloadOk.set(sessionId, success);
-
-    Glean.firefoxAiRuntime.modelDownload.record({
-      modelDownloadId: sessionId,
-      featureId,
-      engineId,
-      modelId: model,
-      step: "start_file_download",
-      duration: 0,
-      modelRevision: revision,
-      error: "",
-      ...telemetryData,
-    });
-
-    Glean.firefoxAiRuntime.modelDownload.record({
-      modelDownloadId: sessionId,
-      featureId,
-      engineId,
-      modelId: model,
-      step: success ? "end_file_download_success" : "end_file_download_failed",
-      duration,
-      modelRevision: revision,
-      error: success ? "" : ((error?.cause ?? error)?.constructor?.name ?? ""),
-      ...telemetryData,
-    });
+    download.end = ChromeUtils.now();
+    if (success) {
+      download.files += 1;
+      download.bytes += bytes;
+    } else if (aborted) {
+      download.aborted = true;
+    } else {
+      download.failedFiles += 1;
+      download.error = /** @type {any} */ (error)?.cause ?? error;
+    }
   }
 
   /**
@@ -2533,9 +2642,7 @@ export class ModelHub {
       model,
       revision,
       file,
-      featureId,
       sessionId,
-      telemetryData,
     }
   ) {
     const waiter = {};
@@ -2546,37 +2653,51 @@ export class ModelHub {
     }
 
     const recordEngineReference = async () => {
-      const hostname = new URL(key).hostname;
-      const cache = await this.#initCache();
-      await cache.updateTask({
-        engineId,
-        taskName,
-        model: `${hostname}/${model}`,
-        revision,
-        file,
-      });
+      try {
+        const hostname = new URL(key).hostname;
+        const cache = await this.#initCache();
+        await cache.updateTask({
+          engineId,
+          taskName,
+          model: `${hostname}/${model}`,
+          revision,
+          file,
+        });
+      } catch (error) {
+        lazy.MLTelemetry.setFailedStep(error, "model-cache");
+        throw error;
+      }
     };
 
     /**
      * @param {boolean} success
-     * @param {Error} [error]
+     * @param {object} [outcome]
+     * @param {unknown} [outcome.error]
+     * @param {number} [outcome.bytes]
      */
-    const recordTelemetry = (success, error) => {
-      if (!inFlight.downloadStarted) {
-        return;
+    const recordTelemetry = (success, { error, bytes } = {}) => {
+      const filesLeft = (this.#filesInFlight.get(sessionId) ?? 1) - 1;
+      if (filesLeft) {
+        this.#filesInFlight.set(sessionId, filesLeft);
+      } else {
+        this.#filesInFlight.delete(sessionId);
       }
-      this.#recordDownloadAttempt({
-        sessionId,
-        featureId,
-        engineId,
-        model,
-        revision,
-        telemetryData,
-        success,
-        error,
-        duration: inFlight.duration,
-        startedAt: inFlight.downloadStartedAt,
-      });
+      // Only files fetched from the network are counted.
+      if (inFlight.downloadStarted) {
+        this.#recordDownloadAttempt({
+          sessionId,
+          success,
+          error,
+          aborted: !!abortSignal?.aborted,
+          bytes,
+          startedAt: inFlight.downloadStartedAt,
+        });
+      }
+      const ending = this.#downloadsEnding.get(sessionId);
+      if (ending && !filesLeft) {
+        this.#downloadsEnding.delete(sessionId);
+        this.#recordDownload(ending);
+      }
     };
 
     /**
@@ -2598,16 +2719,24 @@ export class ModelHub {
       return false;
     };
 
+    this.#filesInFlight.set(
+      sessionId,
+      (this.#filesInFlight.get(sessionId) ?? 0) + 1
+    );
+
     if (!abortSignal) {
       return inFlight.promise
+        .then(async value => {
+          await recordEngineReference();
+          return value;
+        })
         .then(
-          async value => {
-            await recordEngineReference();
-            recordTelemetry(true);
+          value => {
+            recordTelemetry(true, { bytes: value[1].fileSize });
             return value;
           },
           error => {
-            recordTelemetry(false, error);
+            recordTelemetry(false, { error });
             throw error;
           }
         )
@@ -2623,7 +2752,7 @@ export class ModelHub {
           const abortError =
             abortSignal.reason ??
             new DOMException("The operation was aborted.", "AbortError");
-          recordTelemetry(false, abortError);
+          recordTelemetry(false, { error: abortError });
           reject(abortError);
         }
       };
@@ -2642,10 +2771,16 @@ export class ModelHub {
           }
           abortSignal.removeEventListener("abort", onAbort);
           leave();
-          recordEngineReference().then(() => {
-            recordTelemetry(true);
-            resolve(value);
-          }, reject);
+          recordEngineReference().then(
+            () => {
+              recordTelemetry(true, { bytes: value[1].fileSize });
+              resolve(value);
+            },
+            error => {
+              recordTelemetry(false, { error });
+              reject(error);
+            }
+          );
         },
         error => {
           if (settled) {
@@ -2653,7 +2788,7 @@ export class ModelHub {
           }
           abortSignal.removeEventListener("abort", onAbort);
           leave();
-          recordTelemetry(false, error);
+          recordTelemetry(false, { error });
           reject(error);
         }
       );
@@ -2818,6 +2953,7 @@ export class ModelHub {
     );
 
     inFlight.downloadStarted = true;
+    inFlight.step = "model-download";
     const start = ChromeUtils.now();
     inFlight.downloadStartedAt = start;
 
@@ -2846,6 +2982,12 @@ export class ModelHub {
           );
           isFirstCall = false;
         },
+      }).catch(error => {
+        // File system errors are DOMExceptions. Network errors are TypeErrors.
+        if (DOMException.isInstance(error) && error.name !== "AbortError") {
+          inFlight.step = "model-cache";
+        }
+        throw error;
       });
 
       inFlight.duration = Math.floor(ChromeUtils.now() - start);
@@ -2853,6 +2995,7 @@ export class ModelHub {
       const headers = this.extractHeaders(response);
       headers.fileSize = fileObject.size;
 
+      inFlight.step = "model-cache";
       await cache.put({
         engineId,
         taskName,

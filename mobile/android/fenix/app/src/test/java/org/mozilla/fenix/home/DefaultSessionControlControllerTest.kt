@@ -26,7 +26,7 @@ import mozilla.components.feature.session.SessionUseCases
 import mozilla.components.feature.tab.collections.Tab as ComponentTab
 import mozilla.components.feature.tab.collections.TabCollection
 import mozilla.components.feature.tabs.TabsUseCases
-import mozilla.components.service.nimbus.messaging.Message
+import mozilla.components.service.nimbus.messaging.MessageAction
 import mozilla.components.support.test.robolectric.testContext
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -477,7 +477,7 @@ class DefaultSessionControlControllerTest {
         createController().handleReportSessionMetrics(appState)
 
         assertNotNull(HomeBookmarks.bookmarksCount.testGetValue())
-        assertEquals(0L, HomeBookmarks.bookmarksCount.testGetValue())
+        assertEquals(0uL, HomeBookmarks.bookmarksCount.testGetValue())
     }
 
     @Test
@@ -490,22 +490,26 @@ class DefaultSessionControlControllerTest {
         createController().handleReportSessionMetrics(appState)
 
         assertNotNull(HomeBookmarks.bookmarksCount.testGetValue())
-        assertEquals(1L, HomeBookmarks.bookmarksCount.testGetValue())
+        assertEquals(1uL, HomeBookmarks.bookmarksCount.testGetValue())
     }
 
     @Test
-    fun `WHEN handleMessageClicked and handleMessageClosed are called THEN delegate to messageController`() {
+    fun `WHEN handleMessageDisplayed, handleMessageClicked and handleMessageClosed are called THEN delegate to messageController`() {
         val controller = createController()
-        val message = mockk<Message>()
+        val messageAction = MessageAction(action = "OPEN_URL")
 
-        controller.handleMessageClicked(message)
-        controller.handleMessageClosed(message)
+        controller.handleMessageDisplayed("message-id")
+        controller.handleMessageClicked("message-id", MessageController.ActionName.PRIMARY_BUTTON, messageAction)
+        controller.handleMessageClosed("message-id")
 
         verify {
-            messageController.onMessagePressed(message)
+            messageController.onMessageDisplayed("message-id")
         }
         verify {
-            messageController.onMessageDismissed(message)
+            messageController.onMessagePressed("message-id", MessageController.ActionName.PRIMARY_BUTTON, messageAction)
+        }
+        verify {
+            messageController.onMessageDismissed("message-id")
         }
     }
 

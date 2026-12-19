@@ -7,7 +7,7 @@ import os
 import pathlib
 
 import yaml
-from mozversioncontrol import get_repository_object
+from mozversioncontrol import get_repository_object, get_vcs_tracked_files
 
 from mozperftest.perfdocs.logger import PerfDocLogger
 
@@ -22,7 +22,7 @@ def save_file(file_content, path, extension="md"):
 
     :param str path: Location and name of the file being saved
         (without an extension).
-    :param str data: Content to write into the file.
+    :param str file_content: Content to write into the file.
     :param str extension: Extension to save the file as.
     """
     new_file = pathlib.Path(f"{str(path)}.{extension}")
@@ -153,3 +153,14 @@ def get_changed_files(top_dir):
     """
     repo = get_repository_object(top_dir)
     return list(set(repo.get_changed_files() + repo.get_outgoing_files()))
+
+
+def find_files(top_dir, pattern):
+    top_dir = pathlib.Path(top_dir)
+    if (tracked := get_vcs_tracked_files(top_dir, [pattern])) is None:
+        objdirs = {p.parent for p in top_dir.glob("*/config.status")}
+        return sorted(
+            p for p in top_dir.glob(pattern) if not objdirs.intersection(p.parents)
+        )
+    paths = (top_dir / p for p in tracked)
+    return [p for p in paths if p.exists()]

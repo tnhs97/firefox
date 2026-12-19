@@ -103,10 +103,7 @@ LOCAL_INCLUDES += [
 ]
 
 if CONFIG['MOZ_WIDGET_TOOLKIT'] in ('gtk', 'android'):
-    LOCAL_INCLUDES += [
-        "/gfx/cairo/cairo/src",
-    ]
-    CXXFLAGS += CONFIG['CAIRO_FT_CFLAGS']
+    CXXFLAGS += CONFIG['FT2_CFLAGS']
 
 if CONFIG['MOZ_WIDGET_TOOLKIT'] == 'gtk':
     CXXFLAGS += CONFIG['MOZ_PANGO_CFLAGS']
@@ -192,6 +189,7 @@ def generate_opt_sources():
 
 def generate_platform_sources():
   sources = {}
+  sources['common'] = set()
   platform_args = {
     'win' : 'win_vc="C:/" win_sdk_version="00.0.00000.0" win_toolchain_version="00.00.00000"'
   }
@@ -241,13 +239,11 @@ def generate_separated_sources(platform_sources):
     'third_party',
     'SkAnimCodecPlayer',
     'SkCamera',
-    'SkCapture',
     'SkCanvasStack',
     'SkCanvasStateUtils',
     'SkImage_AndroidFactories',
     'SkMultiPictureDocument',
     'SkNullCanvas',
-    'SkNWayCanvas',
     'SkOverdrawCanvas',
     'SkPaintFilterCanvas',
     'SkParseColor',
@@ -270,6 +266,9 @@ def generate_separated_sources(platform_sources):
       'skia/src/codec/SkCodecImageGenerator.cpp',
       'skia/src/codec/SkColorPalette.cpp',
       'skia/src/codec/SkEncodedInfo.cpp',
+      'skia/src/codec/SkHdrAgtm.cpp',
+      'skia/src/codec/SkHdrAgtmParse.cpp',
+      'skia/src/codec/SkHdrMetadata.cpp',
       'skia/src/codec/SkImageGenerator_FromEncoded.cpp',
       'skia/src/codec/SkPixmapUtils.cpp',
       'skia/src/codec/SkSampler.cpp',
@@ -391,6 +390,7 @@ unified_ignorelist = [
   'SkPath.cpp',
   'SkPathOpsDebug.cpp',
   'SkParsePath.cpp',
+  'SkRecordCanvas.cpp',
   'SkRecorder.cpp',
   'SkRTree.cpp',
   'SkVertices.cpp',

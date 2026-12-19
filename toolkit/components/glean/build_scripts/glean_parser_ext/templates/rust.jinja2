@@ -18,6 +18,9 @@ Jinja2 template is not. Please file bugs! #}
     #[serde(deny_unknown_fields)]
     pub struct {{ name }} {
         {% for itemname, val in struct.properties.items() %}
+          {% if itemname != itemname|snake_case %}
+          #[serde(rename = "{{ itemname }}")]
+          {% endif %}
           {% if val.type == "object" %}
           #[serde(skip_serializing_if = "Option::is_none")]
           pub {{itemname|snake_case}}: Option<{{ name ~ "Item" ~ itemname|Camelize ~ "Object" }}>,
@@ -463,7 +466,7 @@ pub(crate) mod __glean_metric_maps {
     /// # Panics
     ///
     /// Panics if no labeled_{{ typ.base }} by the given metric ID could be found.
-    pub(crate) fn labeled_{{ typ.base }}_test_get_num_recorded_errors(metric_id: u32, error_type: glean::ErrorType) -> i32 {
+    pub(crate) fn labeled_{{ typ.base }}_test_get_num_recorded_errors(metric_id: u32, error_type: glean::ErrorType) -> u32 {
         <{{ typ.rust }}>::lookup(metric_id).test_get_num_recorded_errors(error_type)
     }
 {% endfor %}

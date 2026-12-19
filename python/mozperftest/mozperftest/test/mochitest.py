@@ -308,6 +308,9 @@ class _Mochitest(Layer):
         return result, log_processor
 
     def run(self, metadata):
+        if self.get_arg("gecko-profile"):
+            metadata.add_tags(["profiling"])
+
         test = Path(metadata.script["filename"])
         if self.get_arg("name-change", False):
             test_name = metadata.script["name"]
@@ -357,7 +360,7 @@ class _Mochitest(Layer):
 
 
 class PerfMochitest(_Mochitest):
-    """A mochitest that collects the `perfResults` from stdout"""
+    """A mochitest that collects the `perfMetrics` from stdout"""
 
     @staticmethod
     def _get_log_processor():

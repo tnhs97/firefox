@@ -794,6 +794,11 @@
     "dark": "{Theme$popup/background/color}",
     "forcedColors": "{Theme$popup/background/color}"
   },
+  "dialog/text/color": {
+    "light": "{Theme$popup/text/color}",
+    "dark": "{Theme$popup/text/color}",
+    "forcedColors": "{Theme$popup/text/color}"
+  },
   "dialog/border/color": {
     "light": "{Theme$popup/border/color}",
     "dark": "{Theme$popup/border/color}",
@@ -939,6 +944,11 @@
     "dark": "rgb(82, 82, 94)",
     "forcedColors": "transparent"
   },
+  "popup/text/color": {
+    "light": "{Theme$text/color}",
+    "dark": "{Theme$text/color}",
+    "forcedColors": "{Theme$text/color}"
+  },
   "sidebar/background/color": {
     "light": "white",
     "dark": "rgb(28, 27, 34)",
@@ -965,13 +975,13 @@
     "forcedColors": "{HCM Theme$CanvasText}"
   },
   "table/header/background/color": {
-    "light": "{Theme$color/accent/primary}",
-    "dark": "{Theme$color/accent/primary}",
+    "light": "{Colors$color/gray/20}",
+    "dark": "{Colors$color/gray/70}",
     "forcedColors": "{HCM Theme$AccentColor}"
   },
   "table/header/text/color": {
-    "light": "{Colors$color/white}",
-    "dark": "{Colors$color/gray/100}",
+    "light": "{Theme$text/color}",
+    "dark": "{Theme$text/color}",
     "forcedColors": "{HCM Theme$AccentColorText}"
   },
   "table/row/background/color": {
@@ -1493,7 +1503,7 @@
   "promo/message/text/color/vibrant": {
     "light": "{Colors$color/violet/80}",
     "dark": "{Colors$color/violet/0}",
-    "forcedColors": "transparent"
+    "forcedColors": "{HCM Theme$CanvasText}"
   },
   "reorderable-list/indicator/background/color": {
     "light": "{Theme$color/accent/primary}",

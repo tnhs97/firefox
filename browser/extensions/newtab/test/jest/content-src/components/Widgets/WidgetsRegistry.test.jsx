@@ -309,11 +309,11 @@ describe("getWidgetOrder", () => {
       "clocks",
       "privacy",
       "crossword",
-      "pictureOfTheDay",
       "recentSearches",
+      "pictureOfTheDay",
+      "solitaire",
       "horoscopes",
       "travel",
-      "solitaire",
       "wrexhamAFC",
     ]);
   });
@@ -321,16 +321,16 @@ describe("getWidgetOrder", () => {
   it("appends missing registry IDs after saved ones", () => {
     expect(getWidgetOrder("weather")).toEqual([
       "weather",
-      "pictureOfTheDay",
-      "clocks",
-      "lists",
-      "focusTimer",
+      "recentSearches",
       "privacy",
       "crossword",
-      "recentSearches",
+      "pictureOfTheDay",
+      "clocks",
+      "focusTimer",
+      "lists",
+      "solitaire",
       "horoscopes",
       "travel",
-      "solitaire",
       "wrexhamAFC",
     ]);
   });
@@ -340,15 +340,15 @@ describe("getWidgetOrder", () => {
       "unknownWidget",
       "lists",
       "weather",
+      "recentSearches",
+      "privacy",
+      "crossword",
       "pictureOfTheDay",
       "clocks",
       "focusTimer",
-      "privacy",
-      "crossword",
-      "recentSearches",
+      "solitaire",
       "horoscopes",
       "travel",
-      "solitaire",
       "wrexhamAFC",
     ]);
   });
@@ -372,15 +372,15 @@ describe("getWidgetOrder", () => {
     expect(result).toEqual([
       "focusTimer",
       "lists",
+      "recentSearches",
+      "privacy",
+      "crossword",
       "pictureOfTheDay",
       "clocks",
       "weather",
-      "privacy",
-      "crossword",
-      "recentSearches",
+      "solitaire",
       "horoscopes",
       "travel",
-      "solitaire",
       "wrexhamAFC",
     ]);
     expect(result.length).toBe(registryIds.length);
@@ -401,14 +401,14 @@ describe("resolveWidgetOrder", () => {
       "weather",
       "lists",
       "focusTimer",
-      "pictureOfTheDay",
-      "clocks",
+      "recentSearches",
       "privacy",
       "crossword",
-      "recentSearches",
+      "pictureOfTheDay",
+      "clocks",
+      "solitaire",
       "horoscopes",
       "travel",
-      "solitaire",
       "wrexhamAFC",
     ]);
   });
@@ -423,16 +423,81 @@ describe("resolveWidgetOrder", () => {
       "focusTimer",
       "weather",
       "lists",
-      "pictureOfTheDay",
-      "clocks",
+      "recentSearches",
       "privacy",
       "crossword",
-      "recentSearches",
+      "pictureOfTheDay",
+      "clocks",
+      "solitaire",
       "horoscopes",
       "travel",
-      "solitaire",
       "wrexhamAFC",
     ]);
+  });
+
+  describe("trainhopConfig.widgetOrder", () => {
+    const orderStartingWith = ids => [
+      ...ids,
+      ...registryIds.filter(id => !ids.includes(id)),
+    ];
+
+    it("is used on its own", () => {
+      expect(
+        resolveWidgetOrder({
+          [PREF_WIDGETS_ORDER]: "",
+          trainhopConfig: { widgetOrder: { order: "clocks,lists" } },
+        })
+      ).toEqual(orderStartingWith(["clocks", "lists"]));
+    });
+
+    it("takes precedence over widgets.order", () => {
+      expect(
+        resolveWidgetOrder({
+          [PREF_WIDGETS_ORDER]: "",
+          trainhopConfig: {
+            widgetOrder: { order: "clocks,lists" },
+            widgets: { order: "focusTimer,weather,lists" },
+          },
+        })
+      ).toEqual(orderStartingWith(["clocks", "lists"]));
+    });
+
+    it.each([
+      ["an empty string", ""],
+      ["an array", ["clocks", "lists"]],
+      ["a number", 3],
+    ])("falls back to widgets.order when it is %s", (_, order) => {
+      expect(
+        resolveWidgetOrder({
+          [PREF_WIDGETS_ORDER]: "",
+          trainhopConfig: {
+            widgetOrder: { order },
+            widgets: { order: "focusTimer,weather" },
+          },
+        })
+      ).toEqual(orderStartingWith(["focusTimer", "weather"]));
+    });
+
+    it("falls back to registry order when no trainhop order is a string", () => {
+      expect(
+        resolveWidgetOrder({
+          [PREF_WIDGETS_ORDER]: "",
+          trainhopConfig: {
+            widgetOrder: { order: ["clocks"] },
+            widgets: { order: ["lists"] },
+          },
+        })
+      ).toEqual(registryIds);
+    });
+
+    it("loses to the user-saved order", () => {
+      expect(
+        resolveWidgetOrder({
+          [PREF_WIDGETS_ORDER]: "lists,focusTimer",
+          trainhopConfig: { widgetOrder: { order: "clocks,weather" } },
+        })
+      ).toEqual(orderStartingWith(["lists", "focusTimer"]));
+    });
   });
 
   it("user order takes precedence over trainhop order", () => {
@@ -445,14 +510,14 @@ describe("resolveWidgetOrder", () => {
       "lists",
       "focusTimer",
       "weather",
-      "pictureOfTheDay",
-      "clocks",
+      "recentSearches",
       "privacy",
       "crossword",
-      "recentSearches",
+      "pictureOfTheDay",
+      "clocks",
+      "solitaire",
       "horoscopes",
       "travel",
-      "solitaire",
       "wrexhamAFC",
     ]);
   });
@@ -1050,7 +1115,7 @@ describe("resolveSidebarWidget", () => {
 
   it("returns only the first qualifying widget in registry order", () => {
     const both = { ...weatherSmall, ...privacySmall };
-    expect(resolveSidebarWidget(both)).toBe(weatherWidget);
+    expect(resolveSidebarWidget(both)).toBe(privacyWidget);
   });
 });
 
@@ -1668,5 +1733,27 @@ describe("framed widget telemetry allowlists", () => {
     expect(isRecordedFrameUserEvent(lists, { user_action: "route_swap" })).toBe(
       false
     );
+  });
+
+  it("records link_open for framed widgets only, in normalized form", () => {
+    const linkOpen = action_value =>
+      isRecordedFrameUserEvent(travel, {
+        user_action: "link_open",
+        action_value,
+      });
+    expect(linkOpen("read_more")).toBe(true);
+    expect(linkOpen("other")).toBe(true);
+    const warn = jest.spyOn(console, "warn").mockImplementation(() => {});
+    for (const value of ["https://x", "Paris", "a1b2c3d4", undefined]) {
+      expect(linkOpen(value)).toBe(false);
+    }
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+    expect(
+      isRecordedFrameUserEvent(lists, {
+        user_action: "link_open",
+        action_value: "read_more",
+      })
+    ).toBe(false);
   });
 });

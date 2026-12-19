@@ -211,7 +211,6 @@ describe("isSideBySideActive", () => {
       "widgets.lists.enabled": false,
       "widgets.system.weather.enabled": true,
       "widgets.weather.enabled": true,
-      "weather.display": "",
       "widgets.weather.size": "small",
     };
     expect(isSideBySideActive(weatherOnly)).toBe(false);
@@ -621,10 +620,6 @@ describe("isSpacesActive", () => {
         "pageLayouts.variant": PAGE_LAYOUT_VARIANTS.NOVA_FULL_WIDTH,
       })
     ).toBe(false);
-  });
-
-  it("is false without Nova, whose stylesheet it depends on", () => {
-    expect(isSpacesActive({ ...spaces, "nova.enabled": false })).toBe(false);
   });
 });
 
@@ -1231,17 +1226,17 @@ describe("the thematic spaces variant", () => {
         "crossword",
       ]);
       expect(resolveThematicSpaceWidgets(CONFIG, "living", ALL_ON)).toEqual([
-        "lists",
         "focusTimer",
+        "lists",
       ]);
     });
 
     // So turning a widget on from the customize menu is never invisible.
     it("adds the unassigned widgets to Home", () => {
       expect(resolveThematicSpaceWidgets(CONFIG, "home", ALL_ON)).toEqual([
+        "privacy",
         "pictureOfTheDay",
         "clocks",
-        "privacy",
       ]);
     });
 
@@ -1270,10 +1265,10 @@ describe("the thematic spaces variant", () => {
         "pictureOfTheDay",
       ]);
       expect(resolveThematicSpaceWidgets(config, "living", ALL_ON)).toEqual([
-        "clocks",
-        "lists",
-        "focusTimer",
         "privacy",
+        "clocks",
+        "focusTimer",
+        "lists",
       ]);
     });
 
@@ -1611,7 +1606,6 @@ describe("selectFirstSlotWidget", () => {
       "for an unknown widget",
       { "pageLayouts.widgetFirstContentSlot.widget": "nope" },
     ],
-    ["without Nova", { "nova.enabled": false }],
     ["without stories", { "feeds.section.topstories": false }],
     ["with widgets off", { "widgets.enabled": false }],
     ["with the widget off", { "widgets.crossword.enabled": false }],

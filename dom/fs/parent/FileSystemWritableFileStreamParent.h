@@ -9,6 +9,7 @@
 #include "mozilla/dom/FileSystemTypes.h"
 #include "mozilla/dom/FlippedOnce.h"
 #include "mozilla/dom/PFileSystemWritableFileStreamParent.h"
+#include "mozilla/dom/quota/WriteLease.h"
 
 class nsIInterfaceRequestor;
 
@@ -16,13 +17,21 @@ namespace mozilla::dom {
 
 class FileSystemManagerParent;
 
+namespace fs {
+class SnapshotGroup;
+}
+
 class FileSystemWritableFileStreamParent
     : public PFileSystemWritableFileStreamParent {
  public:
+  // aWriteLease keeps the origin marked dirty on disk while the child writes
+  // to the file; it is released after close accounting, abort cleanup, or actor
+  // destruction.
   FileSystemWritableFileStreamParent(RefPtr<FileSystemManagerParent> aManager,
                                      const fs::EntryId& aEntryId,
                                      const fs::FileId& aTemporaryFileId,
-                                     bool aIsExclusive);
+                                     bool aIsExclusive,
+                                     quota::WriteLease aWriteLease);
 
   NS_INLINE_DECL_THREADSAFE_REFCOUNTING(FileSystemWritableFileStreamParent,
                                         override)
@@ -32,6 +41,9 @@ class FileSystemWritableFileStreamParent
   void ActorDestroy(ActorDestroyReason aWhy) override;
 
   nsIInterfaceRequestor* GetOrCreateStreamCallbacks();
+
+  // For a stream that writes the main file in place.
+  void SetSnapshotGroup(RefPtr<fs::SnapshotGroup> aSnapshotGroup);
 
  private:
   class FileSystemWritableFileStreamCallbacks;
@@ -49,6 +61,8 @@ class FileSystemWritableFileStreamParent
   const fs::EntryId mEntryId;
 
   const fs::FileId mTemporaryFileId;
+
+  quota::WriteLease mWriteLease;
 
   const bool mIsExclusive;
 

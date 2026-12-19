@@ -26,6 +26,29 @@ using Alpha = YUVBufferGenerator::Alpha;
 
 static const IntSize kSize(4, 4);
 
+namespace {
+
+// A PlanarYCbCrImage holding its data as given, sample skips included, which
+// CopyData removes and AdoptData does not accept.
+class RawPlanarYCbCrImage final : public PlanarYCbCrImage {
+ public:
+  RawPlanarYCbCrImage(const Data& aData, uint32_t aBufferSize) {
+    mData = aData;
+    mSize = aData.mPictureRect.Size();
+    mOrigin = aData.mPictureRect.TopLeft();
+    mBufferSize = aBufferSize;
+  }
+
+  nsresult CopyData(const Data& aData) override {
+    return NS_ERROR_NOT_IMPLEMENTED;
+  }
+  size_t SizeOfExcludingThis(MallocSizeOf aMallocSizeOf) const override {
+    return 0;
+  }
+};
+
+}  // namespace
+
 static RefPtr<SourceSurfaceImage> MakeSurfaceImage(SurfaceFormat aFormat) {
   auto surface = MakeRefPtr<SourceSurfaceAlignedRawData>();
   if (!surface->Init(kSize, aFormat, /* aClearMem */ true, 0, 0)) {
@@ -34,12 +57,13 @@ static RefPtr<SourceSurfaceImage> MakeSurfaceImage(SurfaceFormat aFormat) {
   return MakeRefPtr<SourceSurfaceImage>(kSize, surface);
 }
 
-static RefPtr<GPUVideoImage> MakeRemoteImage(ColorDepth aDepth) {
+static RefPtr<GPUVideoImage> MakeRemoteImage(
+    ColorDepth aDepth, const Maybe<ChromaSubsampling>& aSubsampling) {
   RefPtr<MockGPUVideoSurfaceManager> manager = new MockGPUVideoSurfaceManager();
   SurfaceDescriptorGPUVideo sd{SurfaceDescriptorRemoteDecoder()};
   return MakeRefPtr<GPUVideoImage>(
-      manager, sd, kSize, aDepth, YUVColorSpace::BT709, ColorSpace2::BT709,
-      TransferFunction::BT709, ColorRange::LIMITED);
+      manager, sd, kSize, aDepth, aSubsampling, YUVColorSpace::BT709,
+      ColorSpace2::BT709, TransferFunction::BT709, ColorRange::LIMITED);
 }
 
 TEST(TestImagePixelFormat, NullImage)
@@ -64,7 +88,8 @@ TEST(TestImagePixelFormat, GeneratedImagesRoundTrip)
   }
 }
 
-// Layouts no member names; CopyData zeroes skips, so the Y skip is adopted.
+// Layouts no member names. CopyData zeroes skips and AdoptData does not accept
+// them, so the image with a Y skip holds its data as given.
 TEST(TestImagePixelFormat, UnnamedPlanarLayouts)
 {
   YUVBufferGenerator generator;
@@ -93,8 +118,7 @@ TEST(TestImagePixelFormat, UnnamedPlanarLayouts)
   data.mCrChannel = data.mCbChannel + chroma.width * chroma.height;
   data.mCbCrStride = chroma.width;
   data.mChromaSubsampling = ChromaSubsampling::HALF_WIDTH_AND_HEIGHT;
-  auto skipping = MakeRefPtr<RecyclingPlanarYCbCrImage>(new BufferRecycleBin());
-  ASSERT_EQ(skipping->AdoptData(data), NS_OK);
+  auto skipping = MakeRefPtr<RawPlanarYCbCrImage>(data, buffer.Length());
   EXPECT_EQ(ImageToPixelFormat(skipping), Nothing());
 }
 
@@ -121,13 +145,32 @@ TEST(TestImagePixelFormat, SurfaceImages)
   }
 }
 
+// Remote images are named from the subsampling and depth the sender
+// described. Undescribed ones, and 16-bit, which has no name, read back as RGB.
 TEST(TestImagePixelFormat, RemoteImages)
 {
-  RefPtr<GPUVideoImage> image = MakeRemoteImage(ColorDepth::COLOR_8);
-  EXPECT_EQ(ImageToPixelFormat(image), Some(ImagePixelFormat::BGRX));
-
-  RefPtr<GPUVideoImage> image10 = MakeRemoteImage(ColorDepth::COLOR_10);
-  EXPECT_EQ(ImageToPixelFormat(image10), Some(ImagePixelFormat::BGRX));
+  struct Case {
+    ColorDepth mDepth;
+    Maybe<ChromaSubsampling> mSubsampling;
+    ImagePixelFormat mExpected;
+  };
+  const Case kCases[] = {
+      {ColorDepth::COLOR_8, Nothing(), ImagePixelFormat::BGRX},
+      {ColorDepth::COLOR_10, Nothing(), ImagePixelFormat::BGRX},
+      {ColorDepth::COLOR_8, Some(ChromaSubsampling::HALF_WIDTH_AND_HEIGHT),
+       ImagePixelFormat::I420},
+      {ColorDepth::COLOR_10, Some(ChromaSubsampling::HALF_WIDTH),
+       ImagePixelFormat::I422P10},
+      {ColorDepth::COLOR_12, Some(ChromaSubsampling::FULL),
+       ImagePixelFormat::I444P12},
+      {ColorDepth::COLOR_16, Some(ChromaSubsampling::HALF_WIDTH_AND_HEIGHT),
+       ImagePixelFormat::BGRX},
+  };
+  for (const Case& c : kCases) {
+    RefPtr<GPUVideoImage> image = MakeRemoteImage(c.mDepth, c.mSubsampling);
+    EXPECT_EQ(ImageToPixelFormat(image), Some(c.mExpected))
+        << EnumValueToString(c.mExpected);
+  }
 }
 
 #ifdef XP_MACOSX

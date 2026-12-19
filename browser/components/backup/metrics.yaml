@@ -3,7 +3,7 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 # Adding a new metric? We have docs for that!
-# https://firefox-source-docs.mozilla.org/toolkit/components/glean/user/new_definitions_file.html
+# https://source.firefox.dev/docs/toolkit/components/glean/user/new_definitions_file.html
 
 ---
 $schema: moz://mozilla.org/schemas/glean/metrics/2-0-0
@@ -685,8 +685,7 @@ browser.backup:
             - "user deleted some data" if user data included in backups was
               deleted;
             - "encryption" if the password was added, changed, or removed;
-            - "location" if the location changed (not implemented yet, see
-              bug 1996377);
+            - "location" if the location changed;
             - "first" if scheduled backups were just enabled;
             - or "unknown" if the reason wasn't specified.
 

@@ -5,7 +5,6 @@
 import copy
 import itertools
 import json
-import os
 import pathlib
 from contextlib import redirect_stdout
 from datetime import datetime, timedelta
@@ -16,7 +15,13 @@ from mozbuild.base import MozbuildObject
 from mozversioncontrol import get_repository_object
 
 from ..lando import get_lando_instance_id
-from ..push import generate_try_task_config, push_to_try
+from ..push import (
+    generate_try_task_config,
+    get_treeherder_repo,
+    get_try_remote,
+    push_to_try,
+    should_push_to_vcs,
+)
 from ..util.fzf import (
     FZF_NOT_FOUND,
     build_base_cmd,
@@ -32,37 +37,46 @@ from .perfselector.classification import (
     Suites,
     Variants,
 )
-from .perfselector.perfcomparators import get_comparator
+from .perfselector.perfcomparators import (
+    AB_SUFFIXES,
+    BasePerfComparator,
+    NoComparableTasks,
+    get_comparator,
+)
 from .perfselector.perfpushinfo import PerfPushInfo
 from .perfselector.utils import LogProcessor
 
-here = os.path.abspath(os.path.dirname(__file__))
-build = MozbuildObject.from_environment(cwd=here)
+here = pathlib.Path(__file__).absolute().parent
+build = MozbuildObject.from_environment(cwd=str(here))
 vcs = get_repository_object(build.topsrcdir)
 
 cache_file = pathlib.Path(get_state_dir(), "try_perf_revision_cache.json")
+history_file = pathlib.Path(get_state_dir(), "try_perf_selection_history.json")
+MAX_SELECTION_HISTORY = 10
 PREVIEW_SCRIPT = pathlib.Path(
     build.topsrcdir, "tools/tryselect/selectors/perf_preview.py"
 )
 
 PERFCOMPARE_BASE_URL = (
     "https://perf.compare/compare-results?"
-    "baseRev=%s&newRev=%s&baseRepo=try&newRepo=try&framework=%s"
+    "baseRev=%s&newRev=%s&baseRepo=%s&newRepo=%s&framework=%s"
 )
 PERFCOMPARE_BASE_URL_LANDO = (
     "https://perf.compare/compare-lando-results?"
     "landoInstance=%s&baseLando=%s&newLando=%s&baseRepo=try&newRepo=try&framework=%s"
 )
-TREEHERDER_TRY_BASE_URL = "https://treeherder.mozilla.org/jobs?repo=try&revision=%s"
+PERFCOMPARE_REPOS = {"try", "firefox-dev"}
+TREEHERDER_BASE_URL = "https://treeherder.mozilla.org/jobs?repo=%s&revision=%s"
 TREEHERDER_TRY_LANDO_BASE_URL = (
     "https://treeherder.mozilla.org/jobs?repo=try&landoInstance=%s&landoCommitID=%s"
 )
+TREEHERDER_ALERT_SUMMARY_URL = "https://treeherder.mozilla.org/perfherder/alerts?id=%s"
 TREEHERDER_ALERT_TASKS_URL = (
     "https://treeherder.mozilla.org/api/performance/alertsummary-tasks/?id=%s"
 )
 
-# Prevent users from running more than 300 tests at once. It's possible, but
-# it's more likely that a query is broken and is selecting far too much.
+# Prevent users from running more than this many tests at once. It's possible,
+# but it's more likely that a query is broken and is selecting far too much.
 MAX_PERF_TASKS = 600
 
 # Name of the base category with no variants applied to it
@@ -78,6 +92,12 @@ class InvalidCategoryException(Exception):
     pass
 
 
+class UnsupportedRepoException(Exception):
+    """Thrown when pushing to a repo that perf.compare doesn't support."""
+
+    pass
+
+
 class InvalidRegressionDetectorQuery(Exception):
     """Thrown when the detector query produces anything other than 1 task."""
 
@@ -89,7 +109,6 @@ class PerfParser(CompareParser):
     common_groups = ["push", "preset"]
     task_configs = [
         "artifact",
-        "browsertime",
         "build-car",
         "disable-pgo",
         "env",
@@ -109,6 +128,8 @@ class PerfParser(CompareParser):
     categories = provider.categories
 
     push_info = PerfPushInfo()
+    # The comparator of the last push, which knows how to describe the comparison.
+    comparator_obj = None
 
     arguments = [
         [
@@ -168,6 +189,21 @@ class PerfParser(CompareParser):
                 "default": False,
                 "help": "Run tasks with profiling (if possible). "
                 "You can also use the `profiling` variant.",
+            },
+        ],
+        [
+            ["--ab"],
+            {
+                "action": "store_true",
+                "default": False,
+                "help": "Run each selected task that supports it for the base and "
+                "the new build back to back in one task, so that both builds run "
+                "on the same machine, and compare their profiles. For now, only "
+                "Firefox desktop Speedometer native profiling tasks support this. "
+                "Half of the AB tasks run "
+                "the base build first, and --rebuild sets how many there are in "
+                "total. Needs a Git try remote. With --single-run, both sides run "
+                "the same build.",
             },
         ],
         [
@@ -321,6 +357,47 @@ class PerfParser(CompareParser):
                 "(e.g. amazon, or speedometer3).",
             },
         ],
+        [
+            ["--again"],
+            {
+                "action": "store_true",
+                "default": False,
+                "help": f"Re-run one of the last {MAX_SELECTION_HISTORY} perf "
+                "selections without opening the selection interface. Use --index "
+                "to pick which one, and --list to see them.",
+            },
+        ],
+        [
+            ["--index"],
+            {
+                "type": int,
+                "default": None,
+                "dest": "again_index",
+                "help": "Index of the selection to re-run with --again, where 0 "
+                "is the most recent (default 0). Implies --again.",
+            },
+        ],
+        [
+            ["--edit"],
+            {
+                "action": "store_true",
+                "default": False,
+                "dest": "edit_again",
+                "help": "Adjust the categories (or the tasks, if no categories "
+                "were selected) of the selection re-run with --again before "
+                "pushing. Implies --again.",
+            },
+        ],
+        [
+            ["--list"],
+            {
+                "action": "store_true",
+                "default": False,
+                "dest": "list_again",
+                "help": f"List the last {MAX_SELECTION_HISTORY} perf selections "
+                "that can be re-run with --again, and exit.",
+            },
+        ],
     ]
 
     def validate(self, args):
@@ -348,12 +425,15 @@ class PerfParser(CompareParser):
         selected_tasks = set()
         queries = []
 
-        selected_categories = PerfParser.get_tasks(
+        # Maps the selected categories to their tasks and try config defaults
+        # so we can trigger them later with the --again flag
+        selected_categories = {}
+        categories_to_run = PerfParser.get_tasks(
             base_cmd, queries, query, perf_categories
         )
 
         for category, category_info in perf_categories.items():
-            if category not in selected_categories:
+            if category not in categories_to_run:
                 continue
             print(f"Gathering tasks for {category} category")
 
@@ -394,6 +474,10 @@ class PerfParser(CompareParser):
                         + ", ".join(category_info["tasks"] - category_tasks)
                     )
 
+            selected_categories[category] = {
+                "tasks": sorted(category_tasks),
+                "try-config-defaults": category_info.get("try-config-defaults", {}),
+            }
             if not category_tasks:
                 print(f"Could not find any tasks for category {category}")
             else:
@@ -888,7 +972,7 @@ class PerfParser(CompareParser):
                 # If this app has no restriction flag, it means we should select it
                 # as much as possible and not negate it. However, if specific apps were requested,
                 # we should allow the negation to proceed since a `negation` field
-                # was provided (checked above), assuming this app was requested.
+                # was provided (checked above), unless this app was requested.
                 requested_apps = kwargs.get("requested_apps", [])
                 if requested_apps and app.value in requested_apps:
                     # Apps were requested, and this was is included
@@ -980,7 +1064,8 @@ class PerfParser(CompareParser):
     def set_categories_for_test(full_task_set_path, tests):
         """Parses the full task set to find all tasks that run this test.
 
-        Returns a new category for the test to replace our existing ones.
+        Replaces the existing categories with one category per test, and
+        returns the set of task labels that run any of the tests.
         """
         print("Searching for requested tests in the generated tasks...")
         with full_task_set_path.open() as f:
@@ -1062,7 +1147,7 @@ class PerfParser(CompareParser):
 
         :param selected_tasks list: The list of tasks selected by the user
         :param base_commit str: The base commit to search
-        :return: a tuple (base_revision_treeherder, date) if found, else (None, None))
+        :return: the cached base_revision_treeherder if found, else None
         """
         today = datetime.now()
         expired_date = (today - timedelta(weeks=2)).strftime("%Y-%m-%d")
@@ -1102,6 +1187,7 @@ class PerfParser(CompareParser):
                 # mechanism to avoid mixing them up
                 if (
                     push.get("lando", False) == (not push_to_vcs)
+                    and push.get("repo", "try") == PerfParser.push_info.repo
                     and set(selected_tasks) <= set(push["tasks"])
                     and push.get("lando_instance", "")
                     == PerfParser.determine_lando_instance(push_to_vcs)
@@ -1115,7 +1201,7 @@ class PerfParser(CompareParser):
 
         :param selected_tasks list: The list of tasks selected by the user
         :param base_commit str: The base commit to save
-        :param base_revision_treeherder str: The base revision of treeherder to save
+        :param push_to_vcs bool: True if the pushes bypass Lando.
         :return: None
         """
         today = datetime.now().strftime("%Y-%m-%d")
@@ -1128,6 +1214,7 @@ class PerfParser(CompareParser):
                 else PerfParser.push_info.base_revision
             ),
             "lando": not push_to_vcs,
+            "repo": PerfParser.push_info.repo,
             "lando_instance": (
                 PerfParser.push_info.lando_instance if not push_to_vcs else ""
             ),
@@ -1144,6 +1231,115 @@ class PerfParser(CompareParser):
 
         with cache_file.open(mode="w") as f:
             json.dump(cache_data, f, indent=4)
+
+    def load_selection_history():
+        if not history_file.is_file():
+            return []
+        try:
+            with history_file.open("r") as f:
+                history = json.load(f)
+        except ValueError:
+            return []
+        return history if isinstance(history, list) else []
+
+    def save_selection(tasks, categories):
+        """Add a selection to the front of the history used by --again.
+
+        :param tasks list: The selected tasks.
+        :param categories dict: The selected categories mapped to their tasks
+            and try config defaults, empty if the tasks weren't selected
+            through categories.
+        """
+        tasks = sorted(tasks)
+        history = [
+            entry
+            for entry in PerfParser.load_selection_history()
+            if entry["tasks"] != tasks
+        ]
+        history.insert(
+            0,
+            {
+                "date": datetime.now().isoformat(" ", "seconds"),
+                "tasks": tasks,
+                "categories": categories,
+            },
+        )
+        with history_file.open("w") as f:
+            json.dump(history[:MAX_SELECTION_HISTORY], f, indent=4)
+
+    def list_selection_history():
+        history = PerfParser.load_selection_history()
+        if not history:
+            print("No perf selections found in history.")
+            return
+
+        for i, entry in enumerate(history):
+            tasks = entry["tasks"]
+            s = "" if len(tasks) == 1 else "s"
+            categories = ", ".join(entry.get("categories") or [])
+            print(f"{i}. [{entry['date']}] ({len(tasks)} task{s}) {categories}")
+            for task in tasks[:10]:
+                print(f"    {task}")
+            if len(tasks) > 10:
+                print(f"    ... and {len(tasks) - 10} more")
+
+    def get_again_selection(fzf, index, edit):
+        """Get the selection to re-run with --again from the history.
+
+        :param fzf str: Path to fzf, only used when editing the selection.
+        :param index int: Index of the selection in the history.
+        :param edit bool: Let the user adjust the selection first, through its
+            categories if it has any, and through its tasks otherwise.
+        :return tuple: The tasks, and the categories mapped to their tasks and
+            try config defaults. The tasks are empty if the selection couldn't
+            be found or nothing remains selected.
+        """
+        history = PerfParser.load_selection_history()
+        if not history:
+            print(f"No perf selections found in history: {history_file}")
+            return [], {}
+        if not 0 <= index < len(history):
+            print(
+                f"Invalid --index {index}, there are {len(history)} perf "
+                "selections in history (see --list)."
+            )
+            return [], {}
+
+        tasks = history[index]["tasks"]
+        categories = history[index].get("categories") or {}
+        if edit:
+            base_cmd = build_base_cmd(fzf, preview_script=PREVIEW_SCRIPT)
+            base_cmd[base_cmd.index("--header") + 1] = (
+                f"Select the previously selected {'categories' if categories else 'tasks'}"
+                " to run again (ctrl-a selects all)"
+            )
+            _, selected = run_fzf(base_cmd, sorted(categories or tasks))
+            if categories:
+                categories = {category: categories[category] for category in selected}
+                tasks = sorted({
+                    task
+                    for category_info in categories.values()
+                    for task in category_info["tasks"]
+                })
+            else:
+                tasks = selected
+
+        if not tasks:
+            print("No tasks selected")
+        return tasks, categories
+
+    def exceeds_max_tasks(selected_tasks, rebuild):
+        total_task_count = len(selected_tasks) * rebuild
+        if total_task_count <= MAX_PERF_TASKS:
+            return False
+        print(
+            "\n\n----------------------------------------------------------------------------------------------\n"
+            f"You have selected {total_task_count} total test runs! (selected tasks({len(selected_tasks)}) * rebuild"
+            f" count({rebuild}) \nThese tests won't be triggered as the current maximum for a single ./mach try "
+            f"perf run is {MAX_PERF_TASKS}. \nIf this was unexpected, please file a bug in Testing :: Performance."
+            "\n----------------------------------------------------------------------------------------------\n\n"
+        )
+        return True
 
     def setup_try_config(try_config_params, extra_args):
         """
@@ -1167,8 +1363,6 @@ class PerfParser(CompareParser):
             PerfParser.push_info.base_revision
             or PerfParser.push_info.base_lando_commit_id
         ):
-            # Reset updated since we no longer need to worry
-            # about failing while we're on a base commit
             env["PERF_BASE_REVISION"] = str(
                 PerfParser.push_info.base_lando_commit_id
                 or PerfParser.push_info.base_revision
@@ -1215,7 +1409,17 @@ class PerfParser(CompareParser):
                 max(suite_counts, key=suite_counts.get)
             ]["framework"]
 
-    def perf_push_to_try(
+    def drop_ab_tasks(tasks):
+        """Leave out the AB tasks, which --ab selects for the tasks they derive
+        from. An AB task's label is that task's label with "-ab" or "-ba"."""
+        labels = set(tasks)
+        return [
+            task
+            for task in tasks
+            if not (task.endswith(AB_SUFFIXES) and task[:-3] in labels)
+        ]
+
+    def perf_push_to_try(  # noqa: PLR0913
         selected_tasks,
         selected_categories,
         queries,
@@ -1229,6 +1433,7 @@ class PerfParser(CompareParser):
         push_to_vcs,
         metrics,
         worker_override_new_only=None,
+        full_task_set_path=None,
     ):
         """Perf-specific push to try method.
 
@@ -1249,7 +1454,10 @@ class PerfParser(CompareParser):
             selected_categories_msg = f"{selected_categories_msg[:200]}...\n...{selected_categories_msg[200:]}"
         msg = f"Perf selections={selected_categories_msg} \nQueries={json.dumps(queries, indent=4)}"
         if alert_summary_id:
-            msg = f"Perf alert summary id={alert_summary_id}"
+            msg = (
+                f"Perf alert summary id={alert_summary_id}\n"
+                f"Alert summary: {TREEHERDER_ALERT_SUMMARY_URL % alert_summary_id}"
+            )
 
         new_commit_message = msg
         base_commit_message = msg
@@ -1259,15 +1467,22 @@ class PerfParser(CompareParser):
         comparator_obj = comparator_klass(
             vcs, compare_commit, current_revision_ref, comparator_args
         )
-        base_comparator = True
-        if comparator_klass.__name__ != "BasePerfComparator":
-            base_comparator = False
+        PerfParser.comparator_obj = comparator_obj
+        base_comparator = comparator_obj.reuses_base_push
 
         worker_overrides = (
             (try_config_params or {}).get("try_task_config", {}).get("worker-overrides")
         )
         use_cache = base_comparator and not worker_overrides
         base_run_flag = None
+
+        try:
+            base_tasks, new_tasks = comparator_obj.select_tasks(
+                selected_tasks, try_config_params, full_task_set_path
+            )
+        except NoComparableTasks as e:
+            print(e)
+            return
 
         try:
             # redirect_stdout allows us to feed each line into
@@ -1284,7 +1499,7 @@ class PerfParser(CompareParser):
                 if not push_to_vcs:
                     PerfParser.push_info.base_lando_commit_id = (
                         PerfParser.check_cached_revision(
-                            selected_tasks,
+                            base_tasks,
                             compare_commit,
                             push_to_vcs,
                         )
@@ -1293,10 +1508,21 @@ class PerfParser(CompareParser):
                 else:
                     PerfParser.push_info.base_revision = (
                         PerfParser.check_cached_revision(
-                            selected_tasks, compare_commit, push_to_vcs
+                            base_tasks, compare_commit, push_to_vcs
                         )
                     )
                     base_run_flag = PerfParser.push_info.base_revision
+
+                if base_run_flag and not (dry_run or single_run):
+                    cached_push = (
+                        base_run_flag if push_to_vcs else f"Lando job {base_run_flag}"
+                    )
+                    print(
+                        f"Reusing the cached base push ({cached_push}) for base "
+                        f"revision {compare_commit} instead of pushing it again. "
+                        f"Use --clear-cache to delete the cache ({cache_file}) and "
+                        f"push a new base."
+                    )
 
             if not (dry_run or single_run or base_run_flag):
                 # Setup the base revision, and try config. This lets us change the options
@@ -1323,7 +1549,7 @@ class PerfParser(CompareParser):
                         f"{base_commit_message}",
                         metrics,
                         try_task_config=generate_try_task_config(
-                            "fuzzy", selected_tasks, params=base_try_config_params
+                            "fuzzy", base_tasks, params=base_try_config_params
                         ),
                         stage_changes=False,
                         dry_run=dry_run,
@@ -1345,12 +1571,12 @@ class PerfParser(CompareParser):
                     PerfParser.push_info.base_lando_commit_id = lando_commit_id
                 else:
                     with redirect_stdout(log_processor):
-                        push_to_try(
+                        push_data = push_to_try(
                             "perf-again",
                             f"{base_commit_message}",
                             metrics,
                             try_task_config=generate_try_task_config(
-                                "fuzzy", selected_tasks, params=base_try_config_params
+                                "fuzzy", base_tasks, params=base_try_config_params
                             ),
                             stage_changes=False,
                             dry_run=dry_run,
@@ -1360,14 +1586,21 @@ class PerfParser(CompareParser):
                             push_to_vcs=True,
                         )
 
-                    PerfParser.push_info.base_revision = log_processor.revision
+                    PerfParser.push_info.base_revision = (push_data or {}).get(
+                        "revision"
+                    ) or log_processor.revision
 
                 if use_cache:
                     PerfParser.save_revision_treeherder(
-                        selected_tasks, compare_commit, push_to_vcs
+                        base_tasks, compare_commit, push_to_vcs
                     )
 
                 comparator_obj.teardown_base_revision()
+
+            comparator_obj.setup_new_try_config(
+                try_config_params,
+                None if single_run else PerfParser.push_info.base_revision,
+            )
 
             new_extra_args = list(extra_args)
             comparator_obj.setup_new_revision(new_extra_args)
@@ -1382,7 +1615,7 @@ class PerfParser(CompareParser):
                     metrics,
                     # XXX Figure out if changing `fuzzy` to `perf` will break something
                     try_task_config=generate_try_task_config(
-                        "fuzzy", selected_tasks, params=try_config_params
+                        "fuzzy", new_tasks, params=try_config_params
                     ),
                     stage_changes=False,
                     dry_run=dry_run,
@@ -1403,13 +1636,13 @@ class PerfParser(CompareParser):
                 PerfParser.push_info.new_lando_commit_id = lando_commit_id
             else:
                 with redirect_stdout(log_processor):
-                    push_to_try(
+                    push_data = push_to_try(
                         "perf",
                         f"{new_commit_message}",
                         metrics,
                         # XXX Figure out if changing `fuzzy` to `perf` will break something
                         try_task_config=generate_try_task_config(
-                            "fuzzy", selected_tasks, params=try_config_params
+                            "fuzzy", new_tasks, params=try_config_params
                         ),
                         stage_changes=False,
                         dry_run=dry_run,
@@ -1419,7 +1652,9 @@ class PerfParser(CompareParser):
                         push_to_vcs=True,
                     )
 
-                PerfParser.push_info.new_revision = log_processor.revision
+                PerfParser.push_info.new_revision = (push_data or {}).get(
+                    "revision"
+                ) or log_processor.revision
 
         finally:
             comparator_obj.teardown()
@@ -1483,7 +1718,7 @@ class PerfParser(CompareParser):
             try_config_params.setdefault("try_task_config", {})["rebuild"] = rebuild
         return try_config_params
 
-    def run(
+    def run(  # noqa: PLR0913
         update=False,
         show_all=False,
         parameters=None,
@@ -1498,16 +1733,77 @@ class PerfParser(CompareParser):
         full_task_graph=True,
         **kwargs,
     ):
-        # Setup fzf
-        fzf = fzf_bootstrap(update)
-
-        if not fzf:
-            print(FZF_NOT_FOUND)
+        if kwargs.get("list_again"):
+            PerfParser.list_selection_history()
             return
+
+        again_index = kwargs.get("again_index")
+        edit_again = kwargs.get("edit_again", False)
+        again = kwargs.get("again") or again_index is not None or edit_again
+
+        comparator = kwargs.get("comparator", "BasePerfComparator")
+        if kwargs.get("ab"):
+            if again:
+                print("--ab can't be combined with --again, --index or --edit.")
+                return
+            if comparator != "BasePerfComparator":
+                print(
+                    "--ab compares two Firefox builds, so --comparator can't be used."
+                )
+                return
+            comparator = "ABComparator"
+            # The AB tasks derive from native profiling tasks, which the
+            # categories only offer with the profiling variant.
+            requested_variants = kwargs.setdefault(
+                "requested_variants", [BASE_CATEGORY_NAME]
+            )
+            if Variants.PROFILING.value not in requested_variants:
+                requested_variants.append(Variants.PROFILING.value)
+        error = get_comparator(comparator).check_options(PerfParser.push_info, **kwargs)
+        if error:
+            print(error)
+            return
+
+        # Setup fzf
+        fzf = None
+        if not again or edit_again:
+            fzf = fzf_bootstrap(update)
+            if not fzf:
+                print(FZF_NOT_FOUND)
+                return
 
         if clear_cache:
             print(f"Removing cached {cache_file} file")
             cache_file.unlink(missing_ok=True)
+
+        if again:
+            selected_tasks, selected_categories = PerfParser.get_again_selection(
+                fzf, again_index or 0, edit_again
+            )
+            if not selected_tasks:
+                return
+            if selected_categories:
+                try_config_params = PerfParser._apply_category_defaults(
+                    selected_categories,
+                    selected_categories,
+                    try_config_params,
+                    selected_tasks,
+                )
+            if PerfParser.exceeds_max_tasks(selected_tasks, rebuild):
+                return
+            return PerfParser.push_selection(
+                selected_tasks,
+                selected_categories,
+                [],
+                None,
+                try_config_params,
+                dry_run,
+                single_run,
+                push_to_vcs,
+                comparator,
+                None,
+                **kwargs,
+            )
 
         all_tasks, cache_dir = setup_tasks_for_fzf(
             not dry_run,
@@ -1520,6 +1816,7 @@ class PerfParser(CompareParser):
             preview_script=PREVIEW_SCRIPT,
         )
         full_task_set = pathlib.Path(cache_dir, "full_task_set")
+        all_tasks = PerfParser.drop_ab_tasks(all_tasks)
 
         if kwargs.get("tests"):
             all_tasks = PerfParser.set_categories_for_test(
@@ -1542,7 +1839,7 @@ class PerfParser(CompareParser):
 
         # Perform the selection, then push to try and return the revisions
         queries = []
-        selected_categories = []
+        selected_categories = {}
         alert_summary_id = kwargs.get("alert")
         if alert_summary_id:
             alert_tasks = requests.get(
@@ -1571,8 +1868,13 @@ class PerfParser(CompareParser):
             categories = PerfParser.get_categories(**kwargs)
             PerfParser.build_category_description(base_cmd, categories)
 
+            # A detect task compares the build it tests against a base build of
+            # its own, it has nothing to add to a comparison of two pushes.
+            category_tasks = [
+                task for task in all_tasks if not task.endswith("-detect")
+            ]
             selected_tasks, selected_categories, queries = PerfParser.get_perf_tasks(
-                base_cmd, all_tasks, categories, query=query
+                base_cmd, category_tasks, categories, query=query
             )
         else:
             selected_tasks = PerfParser.get_tasks(base_cmd, queries, query, all_tasks)
@@ -1586,20 +1888,42 @@ class PerfParser(CompareParser):
                 selected_categories, categories, try_config_params, selected_tasks
             )
 
-        total_task_count = len(selected_tasks) * rebuild
-        if total_task_count > MAX_PERF_TASKS:
-            print(
-                "\n\n----------------------------------------------------------------------------------------------\n"
-                f"You have selected {total_task_count} total test runs! (selected tasks({len(selected_tasks)}) * rebuild"
-                f" count({rebuild}) \nThese tests won't be triggered as the current maximum for a single ./mach try "
-                f"perf run is {MAX_PERF_TASKS}. \nIf this was unexpected, please file a bug in Testing :: Performance."
-                "\n----------------------------------------------------------------------------------------------\n\n"
-            )
+        if PerfParser.exceeds_max_tasks(selected_tasks, rebuild):
             return
 
         if detect_changes:
             PerfParser.inject_change_detector(base_cmd, all_tasks, selected_tasks)
 
+        if not dry_run:
+            PerfParser.save_selection(selected_tasks, selected_categories)
+
+        PerfParser.push_selection(
+            selected_tasks,
+            selected_categories,
+            queries,
+            alert_summary_id,
+            try_config_params,
+            dry_run,
+            single_run,
+            push_to_vcs,
+            comparator,
+            full_task_set,
+            **kwargs,
+        )
+
+    def push_selection(
+        selected_tasks,
+        selected_categories,
+        queries,
+        alert_summary_id,
+        try_config_params,
+        dry_run,
+        single_run,
+        push_to_vcs,
+        comparator_name,
+        full_task_set_path,
+        **kwargs,
+    ):
         PerfParser.get_majority_framework(selected_tasks)
         PerfParser.perf_push_to_try(
             selected_tasks,
@@ -1609,12 +1933,13 @@ class PerfParser(CompareParser):
             dry_run,
             single_run,
             kwargs.get("extra_args", []),
-            kwargs.get("comparator", "BasePerfComparator"),
+            comparator_name,
             kwargs.get("comparator_args", []),
             alert_summary_id,
             push_to_vcs,
             kwargs.get("metrics"),
             kwargs.get("worker_override_new_only"),
+            full_task_set_path,
         )
 
     def run_category_checks():
@@ -1678,6 +2003,17 @@ def run(**kwargs):
     # Make sure the categories are following
     # the rules we've setup
     PerfParser.run_category_checks()
+
+    remote = get_try_remote(not kwargs.get("dry_run", False))
+    kwargs["push_to_vcs"] = kwargs.get("push_to_vcs") or should_push_to_vcs(remote)
+    if kwargs["push_to_vcs"] and remote:
+        PerfParser.push_info.repo = get_treeherder_repo(remote)
+        if PerfParser.push_info.repo not in PERFCOMPARE_REPOS:
+            raise UnsupportedRepoException(
+                f"perf.compare doesn't support pushes to {remote}, use one of: "
+                f"{', '.join(sorted(PERFCOMPARE_REPOS))}"
+            )
+
     PerfParser.check_cached_revision([])
     PerfParser.run(
         profile=kwargs
@@ -1696,6 +2032,7 @@ def run(**kwargs):
 
     # Provide link to perfherder for comparisons now
     if not kwargs.get("single_run", False) and not kwargs.get("dry_run", False):
+        repo = PerfParser.push_info.repo
         perfcompare_url = (
             PERFCOMPARE_BASE_URL % PerfParser.push_info.get_perfcompare_settings()
         )
@@ -1705,19 +2042,23 @@ def run(**kwargs):
                 % PerfParser.push_info.get_perfcompare_settings_lando()
             )
 
-        print(
-            "\n!!!NOTE!!!\n You'll be able to find a performance comparison here "
-            "once the tests are complete (the autodetected framework selection may not "
-            f"show all of your tests):\n {perfcompare_url}\n"
+        comparator_obj = PerfParser.comparator_obj or BasePerfComparator(
+            None, None, None, []
         )
+        note = comparator_obj.comparison_note(perfcompare_url, PerfParser.push_info)
+        print(f"\n!!!NOTE!!!\n {note}\n")
 
         print("\n*******************************************************")
         print("*          2 commits/try-runs were created...         *")
         print("*******************************************************")
 
-        original_try_url = TREEHERDER_TRY_BASE_URL % PerfParser.push_info.base_revision
-        local_change_try_url = (
-            TREEHERDER_TRY_BASE_URL % PerfParser.push_info.new_revision
+        original_try_url = TREEHERDER_BASE_URL % (
+            repo,
+            PerfParser.push_info.base_revision,
+        )
+        local_change_try_url = TREEHERDER_BASE_URL % (
+            repo,
+            PerfParser.push_info.new_revision,
         )
         if not kwargs.get("push_to_vcs"):
             original_try_url = TREEHERDER_TRY_LANDO_BASE_URL % (
@@ -1737,5 +2078,5 @@ def run(**kwargs):
     )
     print(
         "For more information on the performance tests, see our PerfDocs here:\n"
-        "https://firefox-source-docs.mozilla.org/testing/perfdocs/"
+        "https://source.firefox.dev/docs/testing/perfdocs/"
     )

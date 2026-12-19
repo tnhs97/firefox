@@ -107,7 +107,8 @@ wr::WrExternalImage wr_renderer_lock_external_image(void* aObj,
 void wr_renderer_unlock_external_image(void* aObj, wr::ExternalImageId aId,
                                        uint8_t aChannelIndex) {
   RendererOGL* renderer = reinterpret_cast<RendererOGL*>(aObj);
-  RenderTextureHost* texture = renderer->GetRenderTexture(aId);
+  RenderTextureHost* texture =
+      RenderThread::Get()->GetRenderTextureForUnlock(aId);
   MOZ_ASSERT(texture);
   if (!texture) {
     return;
@@ -412,6 +413,24 @@ bool RendererOGL::Resume() {
 }
 
 bool RendererOGL::IsPaused() { return mCompositor->IsPaused(); }
+
+bool RendererOGL::HasPendingShaderWarmup() {
+  return wr_renderer_has_pending_shader_warmup(mRenderer);
+}
+
+void RendererOGL::RunShaderWarmupStep() {
+  if (IsPaused()) {
+    return;
+  }
+  if (!mCompositor->MakeCurrent()) {
+    // The warmup cannot make progress without a current context. Dropping the
+    // remaining jobs keeps the render thread from retrying it in a loop.
+    printf_stderr("Unable to make context current, cancelling shader warmup\n");
+    wr_renderer_cancel_shader_warmup(mRenderer);
+    return;
+  }
+  wr_renderer_run_shader_warmup_step(mRenderer);
+}
 
 layers::SyncObjectHost* RendererOGL::GetSyncObject() const {
   return mCompositor->GetSyncObject();

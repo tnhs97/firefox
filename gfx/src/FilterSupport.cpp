@@ -189,19 +189,35 @@ static already_AddRefed<FilterNode> Offset(DrawTarget* aDT,
   return nullptr;
 }
 
+static uint32_t ToEdgeMode(SVGEdgeMode aSVGEdgeMode) {
+  static constexpr uint8_t edgeModes[] = {
+      EDGE_MODE_NONE,       // SVGEdgeMode::Unknown
+      EDGE_MODE_DUPLICATE,  // SVGEdgeMode::Duplicate
+      EDGE_MODE_WRAP,       // SVGEdgeMode::Wrap
+      EDGE_MODE_NONE        // SVGEdgeMode::None
+  };
+  static_assert(std::size(edgeModes) == ContiguousEnumSize<SVGEdgeMode>::value);
+  return uint32_t(edgeModes[static_cast<uint8_t>(aSVGEdgeMode)]);
+}
+
 static already_AddRefed<FilterNode> GaussianBlur(DrawTarget* aDT,
                                                  FilterNode* aInputFilter,
-                                                 const Size& aStdDeviation) {
+                                                 const Size& aStdDeviation,
+                                                 const IntRect& aRenderRect,
+                                                 SVGEdgeMode aSVGEdgeMode) {
   if (aStdDeviation == Size()) {
     RefPtr<FilterNode> filter(aInputFilter);
     return filter.forget();
   }
   float stdX = float(std::min(aStdDeviation.width, kMaxStdDeviation));
   float stdY = float(std::min(aStdDeviation.height, kMaxStdDeviation));
+  uint32_t edgeMode = ToEdgeMode(aSVGEdgeMode);
   if (stdX == stdY) {
     RefPtr<FilterNode> filter = aDT->CreateFilter(FilterType::GAUSSIAN_BLUR);
     if (filter) {
       filter->SetAttribute(ATT_GAUSSIAN_BLUR_STD_DEVIATION, stdX);
+      filter->SetAttribute(ATT_GAUSSIAN_BLUR_RENDER_RECT, aRenderRect);
+      filter->SetAttribute(ATT_GAUSSIAN_BLUR_EDGE_MODE, edgeMode);
       filter->SetInput(IN_GAUSSIAN_BLUR_IN, aInputFilter);
       return filter.forget();
     }
@@ -213,9 +229,13 @@ static already_AddRefed<FilterNode> GaussianBlur(DrawTarget* aDT,
     filterH->SetAttribute(ATT_DIRECTIONAL_BLUR_DIRECTION,
                           (uint32_t)BLUR_DIRECTION_X);
     filterH->SetAttribute(ATT_DIRECTIONAL_BLUR_STD_DEVIATION, stdX);
+    filterH->SetAttribute(ATT_DIRECTIONAL_BLUR_RENDER_RECT, aRenderRect);
+    filterH->SetAttribute(ATT_DIRECTIONAL_BLUR_EDGE_MODE, edgeMode);
     filterV->SetAttribute(ATT_DIRECTIONAL_BLUR_DIRECTION,
                           (uint32_t)BLUR_DIRECTION_Y);
     filterV->SetAttribute(ATT_DIRECTIONAL_BLUR_STD_DEVIATION, stdY);
+    filterV->SetAttribute(ATT_DIRECTIONAL_BLUR_RENDER_RECT, aRenderRect);
+    filterV->SetAttribute(ATT_DIRECTIONAL_BLUR_EDGE_MODE, edgeMode);
     filterH->SetInput(IN_DIRECTIONAL_BLUR_IN, aInputFilter);
     filterV->SetInput(IN_DIRECTIONAL_BLUR_IN, filterH);
     return filterV.forget();
@@ -770,19 +790,16 @@ static already_AddRefed<FilterNode> FilterNodeFromPrimitiveDescription(
 
     already_AddRefed<FilterNode> operator()(
         const MorphologyAttributes& aMorphology) {
-      Size radii = aMorphology.mRadii;
-      int32_t rx = radii.width;
-      int32_t ry = radii.height;
-
-      // Are both of the radii zero or negative, return the input image
-      if (rx <= 0 && ry <= 0) {
+      if (aMorphology.IsIdentity()) {
         RefPtr<FilterNode> filter(mSources[0]);
         return filter.forget();
       }
 
       // Clamp radii to prevent completely insane values:
-      rx = std::clamp(rx, 0, kMorphologyMaxRadius);
-      ry = std::clamp(ry, 0, kMorphologyMaxRadius);
+      int32_t rx = std::clamp(int32_t(aMorphology.mRadii.width), 0,
+                              kMorphologyMaxRadius);
+      int32_t ry = std::clamp(int32_t(aMorphology.mRadii.height), 0,
+                              kMorphologyMaxRadius);
 
       MorphologyOperator op =
           aMorphology.mOperator == SVGMorphologyOperator::Erode
@@ -850,11 +867,11 @@ static already_AddRefed<FilterNode> FilterNodeFromPrimitiveDescription(
     }
 
     already_AddRefed<FilterNode> operator()(const OpacityAttributes& aOpacity) {
-      if (aOpacity.mOpacity == 1.0f) {
+      if (aOpacity.IsIdentity()) {
         RefPtr<FilterNode> filter(mSources[0]);
         return filter.forget();
       }
-      if (aOpacity.mOpacity == 0.0f) {
+      if (aOpacity.IsTransparent()) {
         return nullptr;
       }
       RefPtr<FilterNode> filter = mDT->CreateFilter(FilterType::OPACITY);
@@ -884,17 +901,9 @@ static already_AddRefed<FilterNode> FilterNodeFromPrimitiveDescription(
       filter->SetAttribute(ATT_CONVOLVE_MATRIX_TARGET, aConvolveMatrix.mTarget);
       filter->SetAttribute(ATT_CONVOLVE_MATRIX_RENDER_RECT,
                            mDescription.PrimitiveSubregion());
-      static const uint8_t edgeModes[] = {
-          EDGE_MODE_NONE,       // SVGEdgeMode::Unknown
-          EDGE_MODE_DUPLICATE,  // SVGEdgeMode::Duplicate
-          EDGE_MODE_WRAP,       // SVGEdgeMode::Wrap
-          EDGE_MODE_NONE        // SVGEdgeMode::None
-      };
-      static_assert(std::size(edgeModes) ==
-                    ContiguousEnumSize<SVGEdgeMode>::value);
       filter->SetAttribute(
           ATT_CONVOLVE_MATRIX_EDGE_MODE,
-          (uint32_t)edgeModes[static_cast<uint8_t>(aConvolveMatrix.mEdgeMode)]);
+          FilterWrappers::ToEdgeMode(aConvolveMatrix.mEdgeMode));
       filter->SetAttribute(ATT_CONVOLVE_MATRIX_KERNEL_UNIT_LENGTH,
                            aConvolveMatrix.mKernelUnitLength);
       filter->SetAttribute(ATT_CONVOLVE_MATRIX_PRESERVE_ALPHA,
@@ -1027,15 +1036,21 @@ static already_AddRefed<FilterNode> FilterNodeFromPrimitiveDescription(
 
     already_AddRefed<FilterNode> operator()(
         const GaussianBlurAttributes& aGaussianBlur) {
-      return FilterWrappers::GaussianBlur(mDT, mSources[0],
-                                          aGaussianBlur.mStdDeviation);
+      return FilterWrappers::GaussianBlur(
+          mDT, mSources[0], aGaussianBlur.mStdDeviation,
+          mDescription.PrimitiveSubregion(), aGaussianBlur.mEdgeMode);
     }
 
     already_AddRefed<FilterNode> operator()(
         const DropShadowAttributes& aDropShadow) {
+      if (aDropShadow.IsIdentity()) {
+        RefPtr<FilterNode> filter(mSources[0]);
+        return filter.forget();
+      }
       RefPtr<FilterNode> alpha = FilterWrappers::ToAlpha(mDT, mSources[0]);
-      RefPtr<FilterNode> blur =
-          FilterWrappers::GaussianBlur(mDT, alpha, aDropShadow.mStdDeviation);
+      RefPtr<FilterNode> blur = FilterWrappers::GaussianBlur(
+          mDT, alpha, aDropShadow.mStdDeviation,
+          mDescription.PrimitiveSubregion(), SVGEdgeMode::None);
       RefPtr<FilterNode> offsetBlur = FilterWrappers::Offset(
           mDT, blur, IntPoint::Truncate(aDropShadow.mOffset));
       RefPtr<FilterNode> flood = mDT->CreateFilter(FilterType::FLOOD);
@@ -1479,6 +1494,9 @@ static nsIntRegion ResultChangeRegionForPrimitive(
     }
 
     nsIntRegion operator()(const GaussianBlurAttributes& aGaussianBlur) {
+      if (aGaussianBlur.mEdgeMode != SVGEdgeMode::None) {
+        return mDescription.PrimitiveSubregion();
+      }
       const Size& stdDeviation = aGaussianBlur.mStdDeviation;
       int32_t dx = InflateSizeForBlurStdDev(stdDeviation.width);
       int32_t dy = InflateSizeForBlurStdDev(stdDeviation.height);
@@ -1703,6 +1721,14 @@ nsIntRegion FilterSupport::PostFilterExtentsForPrimitive(
     }
 
     nsIntRegion operator()(const GaussianBlurAttributes& aGaussianBlur) {
+      if (aGaussianBlur.mEdgeMode != SVGEdgeMode::None) {
+        const Size& stdDeviation = aGaussianBlur.mStdDeviation;
+        int32_t dx = InflateSizeForBlurStdDev(stdDeviation.width);
+        int32_t dy = InflateSizeForBlurStdDev(stdDeviation.height);
+        return mInputExtents[0]
+            .Inflated(nsIntMargin(dy, dx, dy, dx))
+            .Intersect(mDescription.PrimitiveSubregion());
+      }
       return ResultChangeRegionForPrimitive(mDescription, mInputExtents);
     }
 

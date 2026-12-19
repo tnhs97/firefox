@@ -68,7 +68,6 @@ add_setup(async () => {
     "search",
     "tabHide",
     "tabs",
-    "trialML",
     "webRequestAuthProvider",
     "webRequestBlocking",
     "webRequestFilterResponse",
@@ -499,6 +498,13 @@ add_task(
     let before = pr.testGetValue() ?? 0;
     info(`Glean value permissions_request before: ${before}`);
 
+    function keepBackgroundAliveUntil(ext, promise) {
+      ext.extension.emit("background-script-idle-waituntil", {
+        promise,
+        reason: "test",
+      });
+    }
+
     async function background() {
       browser.test.onMessage.addListener(async () => {
         browser.test.log("Calling permissions.request().");
@@ -515,30 +521,61 @@ add_task(
       },
       background,
     });
+
+    // Prevent the 100ms idle timeout from triggering before the permissions
+    // request is shown.
+    let promptShown = Promise.withResolvers();
+    extension.extension.once("background-script-started", () => {
+      keepBackgroundAliveUntil(extension, promptShown.promise);
+    });
+
     await extension.startup();
 
-    function obs(subject, _topic) {
+    let promptStart;
+    let userInputFinished = Promise.withResolvers();
+    function onPermissionPrompt(subject) {
+      promptStart = ChromeUtils.now();
+      promptShown.resolve();
       info("Waiting 200ms, normally the bg page would idle out.");
       // eslint-disable-next-line mozilla/no-arbitrary-setTimeout
-      setTimeout(() => subject.wrappedJSObject.resolve(true), 200);
+      setTimeout(() => {
+        // Prevent the 100ms idle timeout from triggering after the permissions
+        // prompt was approved as well.
+        keepBackgroundAliveUntil(extension, userInputFinished.promise);
+
+        subject.wrappedJSObject.resolve(true);
+      }, 200);
     }
 
     info("Setup permissions prompt observer.");
-    Services.obs.addObserver(obs, "webextension-optional-permission-prompt");
+    Services.obs.addObserver(
+      onPermissionPrompt,
+      "webextension-optional-permission-prompt"
+    );
 
+    let promptDuration;
     await withHandlingUserInput(extension, async () => {
       extension.sendMessage("request");
       await extension.awaitMessage("done");
+      promptDuration = ChromeUtils.now() - promptStart;
     });
+    userInputFinished.resolve();
     info("permissions.request() resolved successfully, bg page not suspended.");
 
     let count = pr.testGetValue() - before;
-    // Because this "counter" measures time in increments of
-    // background.idle.timeout, we know it should take at least 200ms,
-    // but we need to leave slack of up to 500ms for slow test runs.
-    ok(count >= 2 && count <= 5, `permissions_request counter: ${count}.`);
+    // This "counter" measures the time the prompt was open in increments of
+    // background.idle.timeout: at least 200ms, at most the time it took the
+    // test to see permissions.request() resolve.
+    let maxCount = Math.round(promptDuration / 100);
+    ok(
+      count >= 2 && count <= maxCount,
+      `permissions_request counter: ${count}, at most ${maxCount}.`
+    );
 
-    Services.obs.removeObserver(obs, "webextension-optional-permission-prompt");
+    Services.obs.removeObserver(
+      onPermissionPrompt,
+      "webextension-optional-permission-prompt"
+    );
     await extension.unload();
   }
 );
@@ -1047,3 +1084,49 @@ add_task(
     await extension.unload();
   }
 );
+
+// TODO bug 1766915: consider replacing this ad-hoc test with a more
+// generic one.
+add_task(async function test_removed_trialML_permission_grant_dropped() {
+  const id = "@stale-trialML-grant";
+  await ExtensionPermissions.add(id, {
+    permissions: ["trialML"],
+    origins: [],
+  });
+  Assert.deepEqual(
+    (await ExtensionPermissions.get(id)).permissions,
+    ["trialML"],
+    "Stale trialML grant stored before the extension startup"
+  );
+
+  const extension = ExtensionTestUtils.loadExtension({
+    manifest: {
+      manifest_version: 3,
+      browser_specific_settings: { gecko: { id } },
+    },
+    background() {
+      browser.test.onMessage.addListener(async () => {
+        browser.test.sendMessage("all", await browser.permissions.getAll());
+      });
+    },
+  });
+  await extension.startup();
+
+  extension.sendMessage("getAll");
+  const all = await extension.awaitMessage("all");
+  Assert.deepEqual(all.permissions, [], "Stale trialML grant not exposed");
+  Assert.ok(
+    !extension.extension.hasPermission("trialML"),
+    "Stale trialML grant not in extension permissions"
+  );
+
+  const stored = await ExtensionPermissions.get(id);
+  Assert.deepEqual(
+    stored.permissions,
+    [],
+    "Stale trialML grant dropped from the stored permissions"
+  );
+
+  await extension.unload();
+  await ExtensionPermissions.removeAll(id);
+});

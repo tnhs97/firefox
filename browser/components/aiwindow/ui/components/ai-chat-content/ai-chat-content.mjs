@@ -4,6 +4,7 @@
 
 import {
   html,
+  ifDefined,
   nothing,
   repeat,
 } from "chrome://global/content/vendor/lit.all.mjs";
@@ -30,6 +31,8 @@ import "chrome://browser/content/aiwindow/components/ai-action-confirmation-tab-
 // eslint-disable-next-line import-x/no-unassigned-import
 import "chrome://browser/content/aiwindow/components/kit-mention.mjs";
 import { resolveScheduleTime } from "chrome://browser/content/aiwindow/components/agent-monitor-item.mjs";
+// eslint-disable-next-line import-x/no-unassigned-import
+import "chrome://browser/content/aiwindow/components/ai-research-card.mjs";
 // TODO: Bug 2088699 - Render this as a tool UI in the research flow.
 // eslint-disable-next-line import-x/no-unassigned-import
 import "chrome://browser/content/aiwindow/components/ai-clarifying-question.mjs";
@@ -63,6 +66,7 @@ const UI_TYPES = {
   ACTION_LOG: "action-log",
   RETRY_COMPONENT: "retry-component",
   AGENT_MONITOR: "agent-monitor-item",
+  RESEARCH_CARD: "ai-research-card",
 };
 /**
  * UI update types for communicating user interactions with tool UIs back to the actor.
@@ -149,7 +153,6 @@ export class AIChatContent extends MozLitElement {
     followUpSuggestions: { type: Array },
     errorObj: { type: Object },
     isSearching: { type: Boolean },
-    isDecidingModel: { type: Boolean },
     tokens: { type: Object },
     seenUrls: { type: Object },
     conversationId: { type: String },
@@ -166,6 +169,10 @@ export class AIChatContent extends MozLitElement {
   #scrollPositions = new Map();
   #actionResultExpandState = new Map();
   #uiRenderMap = null;
+
+  /** @type {{requestId: string, previousTextUpdateAt: number | null, maxTextUpdateGap: number | null} | null} */
+  #replyTextGapMeasurement = null;
+
   // English fallback until connectedCallback()'s l10n lookup resolves.
   #defaultTabGroupLabel = "Tab Group";
   // Identity of the agent-monitor "create" card we have already auto-focused
@@ -179,7 +186,6 @@ export class AIChatContent extends MozLitElement {
     this.followUpSuggestions = [];
     this.errorObj = null;
     this.isSearching = false;
-    this.isDecidingModel = false;
 
     // Initialize UI render map
     this.#uiRenderMap = {
@@ -192,6 +198,7 @@ export class AIChatContent extends MozLitElement {
       [UI_TYPES.CANCELLED_COMPONENT]: () => this.#renderCancelledComponent(),
       [UI_TYPES.RETRY_COMPONENT]: msg => this.#renderRetryComponent(msg),
       [UI_TYPES.AGENT_MONITOR]: msg => this.#renderAgentMonitorComponent(msg),
+      [UI_TYPES.RESEARCH_CARD]: msg => this.#renderResearchCard(msg),
     };
 
     /**
@@ -239,6 +246,7 @@ export class AIChatContent extends MozLitElement {
 
   disconnectedCallback() {
     super.disconnectedCallback();
+    this.#replyTextGapMeasurement = null;
     this.#overflowObserver?.disconnect();
     this.#overflowObserver = null;
     if (this.#overflowRafId) {
@@ -328,6 +336,11 @@ export class AIChatContent extends MozLitElement {
     );
 
     this.addEventListener(
+      "aiChatContentActor:remove-message",
+      this.removeMessageEvent.bind(this)
+    );
+
+    this.addEventListener(
       "aiChatContentActor:remove-applied-memory",
       this.removeAppliedMemoryEvent.bind(this)
     );
@@ -350,6 +363,11 @@ export class AIChatContent extends MozLitElement {
     this.addEventListener(
       "aiChatContentActor:set-mode",
       this.#handleSetMode.bind(this)
+    );
+
+    this.addEventListener(
+      "aiChatContentActor:scroll-to-message",
+      this.#handleScrollToMessage.bind(this)
     );
 
     this.addEventListener(
@@ -556,7 +574,11 @@ export class AIChatContent extends MozLitElement {
     const distanceFromBottom =
       wrapper.scrollHeight - wrapper.scrollTop - wrapper.clientHeight;
     const threshold = wrapper.clientHeight * 0.5;
-    const show = distanceFromBottom > threshold;
+    // An empty chat's top padding alone can outgrow a viewport still laying
+    // out, which leaves nothing to jump to.
+    const hasContent = !!this.shadowRoot.querySelector(".chat-inner-wrapper")
+      ?.children.length;
+    const show = hasContent && distanceFromBottom > threshold;
     const atBottom = distanceFromBottom < 1;
     if (jumpButton.hasAttribute("visible") !== show) {
       jumpButton.toggleAttribute("visible", show);
@@ -696,8 +718,8 @@ export class AIChatContent extends MozLitElement {
   #handleSetGenerating(event) {
     this.assistantIsLoading = !!event.detail?.isGenerating;
     if (!this.assistantIsLoading) {
+      this.#replyTextGapMeasurement = null;
       this.isSearching = false;
-      this.isDecidingModel = false;
     }
     this.requestUpdate();
   }
@@ -875,7 +897,7 @@ export class AIChatContent extends MozLitElement {
     );
 
     if (assistantLastMessage) {
-      assistantLastMessage.isLastChunk = true;
+      assistantLastMessage.isFinalChunk = true;
       // Freeze the message's own snapshot from the completion event so it
       // matches the URLs it lists; later searches won't alter it.
       const records = message.historyResults;
@@ -923,6 +945,7 @@ export class AIChatContent extends MozLitElement {
 
     // If the conversation ID has changed, reset the conversation state
     if (convIdChanged || isReloadingSameConvo) {
+      this.#replyTextGapMeasurement = null;
       this.conversationState = [];
       this.followUpSuggestions = [];
       this.#clearAssistantResponseAnnouncement();
@@ -955,7 +978,7 @@ export class AIChatContent extends MozLitElement {
       this.assistantIsLoading ||
       this.isSearching ||
       lastMessage.role !== "assistant" ||
-      !lastMessage.isLastChunk;
+      !lastMessage.isFinalChunk;
 
     this.#scrollPositions.set(lastMessage.convId, {
       scrollTop: wrapper.scrollTop,
@@ -967,19 +990,14 @@ export class AIChatContent extends MozLitElement {
   }
 
   handleLoadingEvent(event) {
-    const {
-      isSearching = this.isSearching,
-      isDecidingModel = this.isDecidingModel,
-    } = event.detail;
+    const { isSearching = this.isSearching } = event.detail;
     this.#clearAssistantResponseAnnouncement();
     this.isSearching = !!isSearching;
-    this.isDecidingModel = !!isDecidingModel;
     this.requestUpdate();
   }
 
   handleErrorEvent(error) {
     this.isSearching = false;
-    this.isDecidingModel = false;
     this.errorObj = error;
     this.requestUpdate();
   }
@@ -1096,6 +1114,8 @@ export class AIChatContent extends MozLitElement {
       historyResults = [],
       citations = [],
       modelName,
+      replyTextUpdateKind,
+      replyTextTimingRequestId,
     } = event.detail;
 
     const hasRenderableResponse = this.#isAIResponseValid(content, toolUIData);
@@ -1118,14 +1138,21 @@ export class AIChatContent extends MozLitElement {
       ? []
       : followUpSuggestions.slice(0, FOLLOW_UP_QTY);
 
-    const isLastChunk =
-      !!isPreviousMessage || !!this.conversationState[ordinal]?.isLastChunk;
+    const previousMessageState = this.conversationState[ordinal];
+    const isFinalChunk =
+      !!isPreviousMessage || !!previousMessageState?.isFinalChunk;
 
     // History results travel on the message, build this message's snapshot Map
     // from the records the parent dispatched, keyed by URL.
     const historyResultsMap = historyResults.length
       ? new Map(historyResults.map(record => [record.url, record]))
       : undefined;
+
+    // Later updates to the same message omit the callout flag because the
+    // parent has already marked it as seen. Preserve the flag set earlier.
+    const keepCallout =
+      previousMessageState?.messageId === messageId &&
+      !!previousMessageState.showCallout;
 
     this.conversationState[ordinal] = {
       role: "assistant",
@@ -1141,8 +1168,8 @@ export class AIChatContent extends MozLitElement {
           }
         : null,
       appliedMemories: memoriesApplied ?? [],
-      showCallout: showMemoriesCallout ?? false,
-      isLastChunk,
+      showCallout: !!showMemoriesCallout || keepCallout,
+      isFinalChunk,
       toolUIData,
       toolUIDraft,
       historyResultsMap,
@@ -1160,6 +1187,101 @@ export class AIChatContent extends MozLitElement {
     }
 
     this.requestUpdate();
+
+    if (replyTextUpdateKind) {
+      this.#trackReplyTextUpdate(
+        replyTextUpdateKind,
+        content.body !== previousMessageState?.body,
+        replyTextTimingRequestId
+      );
+    }
+  }
+
+  /**
+   * Measures gaps within a model stream and keeps the maximum for the turn.
+   *
+   * @param {"first-in-stream" | "subsequent-in-stream"} updateKind - Whether this is the first text update in the stream.
+   * @param {boolean} textChanged - Whether this update changes the reply text.
+   * @param {string} [requestId] - The initiating user message, supplied on the turn's first text update.
+   * @returns {void}
+   */
+  #trackReplyTextUpdate(updateKind, textChanged, requestId) {
+    if (requestId) {
+      this.#replyTextGapMeasurement = {
+        requestId,
+        previousTextUpdateAt: null,
+        maxTextUpdateGap: null,
+      };
+    }
+
+    const measurement = this.#replyTextGapMeasurement;
+
+    if (!measurement) {
+      return;
+    }
+
+    if (updateKind === "first-in-stream") {
+      measurement.previousTextUpdateAt = null;
+    }
+
+    if (!textChanged) {
+      return;
+    }
+
+    const now = performance.now();
+
+    if (measurement.previousTextUpdateAt !== null) {
+      measurement.maxTextUpdateGap = Math.max(
+        measurement.maxTextUpdateGap ?? 0,
+        now - measurement.previousTextUpdateAt
+      );
+    }
+
+    measurement.previousTextUpdateAt = now;
+  }
+
+  /**
+   * Returns and clears the largest observed text update gap for the completed turn.
+   *
+   * @param {string} requestId - The user message that initiated the turn.
+   * @returns {number | null} The observed maximum in milliseconds, if any.
+   */
+  takeMaxReplyTextUpdateGap(requestId) {
+    if (this.#replyTextGapMeasurement?.requestId !== requestId) {
+      return null;
+    }
+
+    const { maxTextUpdateGap } = this.#replyTextGapMeasurement;
+    this.#replyTextGapMeasurement = null;
+
+    return maxTextUpdateGap;
+  }
+
+  /**
+   * Scrolls to a user message the chat already shows.
+   *
+   * @param {CustomEvent} event
+   * @param {number} event.detail.ordinal - The message's place in the chat.
+   */
+  #handleScrollToMessage(event) {
+    const { ordinal } = event.detail ?? {};
+    this.updateComplete.then(() => {
+      const bubble = this.shadowRoot?.querySelector(
+        `.chat-bubble-user[data-ordinal="${ordinal}"]`
+      );
+      if (!bubble) {
+        return;
+      }
+      // Below the header, as the chat's own top spacing leaves room for it.
+      bubble.style.scrollMarginBlockStart =
+        "var(--smart-window-top-spacing-chat)";
+      bubble.scrollIntoView({
+        block: "start",
+        behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches
+          ? "instant"
+          : "smooth",
+      });
+    });
   }
 
   #scrollUserMessageIntoView() {
@@ -1209,6 +1331,25 @@ export class AIChatContent extends MozLitElement {
         (m, i) => i < idx && m?.role === "user"
       ) + 1;
     this.conversationState = this.conversationState.slice(0, turnStart);
+    this.requestUpdate();
+  }
+
+  /**
+   * Removes one assistant message, e.g. a reply that failed before a retry.
+   * Deletes in place so the array stays indexed by ordinal.
+   *
+   * @param {CustomEvent} event
+   */
+  removeMessageEvent(event) {
+    const { messageId } = event.detail ?? {};
+    const idx = this.conversationState.findIndex(
+      m => m?.role === "assistant" && m?.messageId === messageId
+    );
+    if (idx === -1) {
+      return;
+    }
+    delete this.conversationState[idx];
+    this.followUpSuggestions = [];
     this.requestUpdate();
   }
 
@@ -1462,10 +1603,8 @@ export class AIChatContent extends MozLitElement {
         l10nId: "action-log-completed-steps",
         l10nArgs: { count: toolMsgs.length + (modelName ? 1 : 0) },
       };
-    } else if (toolMsgs.length) {
-      summary = toolMsgs.at(-1).pendingLabel;
     } else {
-      summary = { l10nId: "action-log-deciding-model" };
+      summary = toolMsgs.at(-1).pendingLabel;
     }
     return html`
       <ai-action-result
@@ -1601,6 +1740,14 @@ export class AIChatContent extends MozLitElement {
         msg.toolUIData?.uiType !== UI_TYPES.AGENT_MONITOR &&
         !(msg.role === "user" && isBareAgentCommand(msg.body))
     );
+  }
+
+  #renderResearchCard(msg) {
+    const { properties } = msg.toolUIData;
+    return html`<ai-research-card
+      .step=${properties?.step}
+      .tabs=${properties?.tabs ?? []}
+    ></ai-research-card>`;
   }
 
   #renderAgentMonitorComponent(msg) {
@@ -1868,7 +2015,10 @@ export class AIChatContent extends MozLitElement {
     const isRetryComponent = part =>
       part.toolUIData?.uiType === UI_TYPES.RETRY_COMPONENT;
 
-    return html`<div class=${`chat-bubble chat-bubble-${msg.role}`}>
+    return html`<div
+      class=${`chat-bubble chat-bubble-${msg.role}`}
+      data-ordinal=${ifDefined(msg.role === "user" ? msg.ordinal : undefined)}
+    >
       ${chips?.length
         ? html`<website-chip-container
             class="chat-bubble-chips"
@@ -1885,7 +2035,7 @@ export class AIChatContent extends MozLitElement {
           .messageL10n=${msg.messageL10n}
           .role=${msg.role}
           .messageId=${msg.messageId}
-          .complete=${msg.role === "assistant" && !!msg.isLastChunk}
+          .complete=${msg.role === "assistant" && !!msg.isFinalChunk}
           .conversationId=${this.conversationId}
           .seenUrls=${this.seenUrls}
           .historyResults=${msg.historyResultsMap}
@@ -1895,12 +2045,12 @@ export class AIChatContent extends MozLitElement {
               .filter(part => part.toolUIData && !isRetryComponent(part))
               .map(part => this.#renderToolUI(part))
           : nothing}
-        ${msg.role === "assistant" && msg.isLastChunk && msg.citations?.length
+        ${msg.role === "assistant" && msg.isFinalChunk && msg.citations?.length
           ? html`<chat-assistant-citations
               .citations=${msg.citations}
             ></chat-assistant-citations>`
           : nothing}
-        ${msg.role === "assistant" && msg.isLastChunk
+        ${msg.role === "assistant" && msg.isFinalChunk
           ? // TODO(Bug 2066269): remove hideRetry once resume-activity has
             // its own retry path.
             html`
@@ -2078,14 +2228,6 @@ export class AIChatContent extends MozLitElement {
     // or the whole turn completes, so it doesn't keep shimmering through
     // response generation.
     appendPendingAssistantTurn(!this.assistantIsLoading || replyStarted);
-
-    // While the model is picked the action log stands in for the loading indicator.
-    if (
-      this.isDecidingModel &&
-      this.conversationState.findLast(Boolean)?.role === "user"
-    ) {
-      pushActionLog({ msgs: [], isComplete: false });
-    }
 
     return items;
   }

@@ -18,7 +18,6 @@
 #include "Http2Stream.h"
 #include "Http2StreamBase.h"
 #include "mozilla/BasePrincipal.h"
-#include "mozilla/Components.h"
 #include "mozilla/StaticPrefs_network.h"
 #include "mozilla/glean/NetwerkProtocolHttpMetrics.h"
 #include "nsHttp.h"
@@ -27,54 +26,50 @@
 #include "nsHttpTransaction.h"
 #include "nsIClassOfService.h"
 #include "nsISocketTransport.h"
+#include "nsSocketTransportService2.h"
 #include "prnetdb.h"
 
 namespace mozilla::net {
 
 NS_IMPL_ADDREF(Http2StreamBase)
+
+bool Http2StreamBase::DispatchRelease() {
+  if (OnSocketThread()) {
+    return false;
+  }
+
+  // gSocketTransportService is cleared on the main thread, which is the only
+  // other thread expected to release a stream.
+  MOZ_ASSERT(NS_IsMainThread());
+  // Without the socket thread, at shutdown, leak the stream instead.
+  if (gSocketTransportService) {
+    (void)gSocketTransportService->Dispatch(
+        NewNonOwningRunnableMethod("net::Http2StreamBase::Release", this,
+                                   &Http2StreamBase::Release),
+        NS_DISPATCH_NORMAL);
+  }
+  return true;
+}
+
 NS_IMETHODIMP_(MozExternalRefCountType)
 Http2StreamBase::Release() {
-  nsrefcnt count;
+  nsrefcnt count = mRefCnt - 1;
+  if (DispatchRelease()) {
+    return count;
+  }
+
   MOZ_ASSERT(0 != mRefCnt, "dup release");
   count = --mRefCnt;
   NS_LOG_RELEASE(this, count, "Http2StreamBase");
   if (0 == count) {
     mRefCnt = 1; /* stablize */
-    // it is essential that the stream be destroyed on the socket thread.
-    DeleteSelfOnSocketThread();
+    delete this;
     return 0;
   }
   return count;
 }
 
 NS_IMPL_QUERY_INTERFACE0(Http2StreamBase)
-
-class DeleteHttp2StreamBase : public Runnable {
- public:
-  explicit DeleteHttp2StreamBase(Http2StreamBase* aStream)
-      : Runnable("net::DeleteHttp2StreamBase"), mStream(aStream) {}
-
-  NS_IMETHOD Run() override {
-    delete mStream;
-    return NS_OK;
-  }
-
- private:
-  Http2StreamBase* mStream;
-};
-
-void Http2StreamBase::DeleteSelfOnSocketThread() {
-  if (OnSocketThread()) {
-    delete this;
-    return;
-  }
-
-  nsCOMPtr<nsIEventTarget> sts =
-      mozilla::components::SocketTransport::Service();
-  nsCOMPtr<nsIRunnable> event = new DeleteHttp2StreamBase(this);
-  (void)NS_WARN_IF(
-      NS_FAILED(sts->Dispatch(event.forget(), NS_DISPATCH_NORMAL)));
-}
 
 Http2StreamBase::Http2StreamBase(uint64_t aTransactionBrowserId,
                                  Http2Session* session, int32_t priority,
@@ -853,8 +848,10 @@ nsresult Http2StreamBase::ConvertResponseHeaders(
   aHeadersIn.Truncate();
   aHeadersOut.AppendLiteral("X-Firefox-Spdy: h2");
   aHeadersOut.AppendLiteral("\r\n\r\n");
-  LOG(("decoded response headers are:\n%s",
-       PromiseFlatCString(aHeadersOut).get()));
+  if (LOG_ENABLED()) {
+    LOG(("decoded response headers are:"));
+    LogHeaders(PromiseFlatCString(aHeadersOut).get());
+  }
   HandleResponseHeaders(aHeadersOut, httpResponseCode);
 
   return NS_OK;
@@ -1297,6 +1294,16 @@ nsresult Http2StreamBase::OnReadSegment(const char* buf, uint32_t count,
 
     case SENDING_BODY:
       MOZ_ASSERT(mTxInlineFrameUsed, "OnReadSegment Send Data Header 0b");
+      if (count < mTxStreamFrameSize) {
+        // We don't have enough bytes left for the frame we already
+        // committed to, so sending it would read past the end of buf.
+        // Give back the flow-control credit we spent on it and fail,
+        // instead of quietly getting stuck here forever.
+        session->IncrementServerSessionWindow(mTxStreamFrameSize);
+        mServerReceiveWindow += mTxStreamFrameSize;
+        mTransmitError = NS_ERROR_UNEXPECTED;
+        return NS_ERROR_UNEXPECTED;
+      }
       rv = TransmitFrame(buf, countRead, false);
       MOZ_ASSERT(NS_FAILED(rv) || !mTxInlineFrameUsed,
                  "Transmit Frame should be all or nothing");

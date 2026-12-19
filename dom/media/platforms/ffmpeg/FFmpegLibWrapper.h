@@ -157,6 +157,8 @@ struct MOZ_ONLY_USED_TO_AVOID_STATIC_CONSTRUCTORS FFmpegLibWrapper {
   void (*av_dict_free)(AVDictionary** m);
   int (*av_opt_set)(void* obj, const char* name, const char* val,
                     int search_flags);
+  int (*av_opt_get)(void* obj, const char* name, int search_flags,
+                    uint8_t** out_val);
   int (*av_opt_set_double)(void* obj, const char* name, double val,
                            int search_flags);
   int (*av_opt_set_int)(void* obj, const char* name, int64_t val,
@@ -220,6 +222,7 @@ struct MOZ_ONLY_USED_TO_AVOID_STATIC_CONSTRUCTORS FFmpegLibWrapper {
 
 #if defined(MOZ_WIDGET_ANDROID)
   int (*av_mediacodec_release_buffer)(AVMediaCodecBuffer*, int);
+  int (*av_mediacodec_render_buffer_at_time)(AVMediaCodecBuffer*, int64_t);
   int (*moz_avcodec_mediacodec_is_eos)(AVCodecContext*);
 #endif
 

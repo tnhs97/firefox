@@ -38,10 +38,8 @@ import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 const lazy = XPCOMUtils.declareLazy({
   getSmartPageName:
     "chrome://browser/content/aiwindow/modules/TrustedInternalURLs.mjs",
-  MonitorUIUtils:
-    "moz-src:///browser/components/aiwindow/ui/modules/MonitorUIUtils.sys.mjs",
-  aitabEnabled: { pref: "browser.smartwindow.aitab.enabled" },
-  agentEnabled: { pref: "browser.smartwindow.agent.enabled" },
+  SmartWindowAvailability:
+    "moz-src:///browser/components/aiwindow/ui/modules/SmartWindowAvailability.sys.mjs",
 });
 
 const CUSTOM_PROMPTS_PREF = "browser.smartwindow.customPrompts";
@@ -51,19 +49,13 @@ const MODEL_CHOICE_PREF = "browser.smartwindow.firstrun.modelChoice";
 // buildChatSystemPrompt throws rather than serve a partial prompt. Others are
 // optional (e.g. model-details is model-specific and has no generic record).
 const REQUIRED_CHAT_MODULES = new Set(["identity", "response-rules"]);
-// Chat modules that describe a gated feature, each with the check that says
-// whether the feature is available. They are assembled only while it is, so
-// the model is never taught about something the user cannot use: a tool that
-// filterFeatureGatedTools (Chat.sys.mjs) will not give it, or a monitor
-// follow-up that would do nothing when clicked. The pages gate is the same
-// pref as AITAB_PREF in Tools.sys.mjs, kept local to avoid an import cycle.
-// The monitor gate matches AgentUI.tryHandleCommand.
+// Chat modules that describe a feature behind a SmartWindowAvailability key.
+// They are assembled only while it is available, so the model is never taught
+// about something the user cannot use: a tool that the tool broker will not
+// give it, or a monitor follow-up that would do nothing when clicked.
 const GATED_CHAT_MODULES = new Map([
-  ["pages", () => lazy.aitabEnabled],
-  [
-    "monitor",
-    () => lazy.agentEnabled && lazy.MonitorUIUtils.isMonitorRegionSupported(),
-  ],
+  ["pages", "aitab"],
+  ["monitor", "agent"],
 ]);
 // Browser-context fragments predate its params manifest. Without one at this
 // build's major, read the legacy 1.x "tab" fragment, which builds that do not
@@ -87,6 +79,7 @@ export const FEATURE_PURPOSES = Object.freeze({
     PURPOSES.MEMORY_GENERATION,
   [MODEL_FEATURES.MEMORIES_MESSAGE_CLASSIFICATION_SYSTEM]:
     PURPOSES.MEMORY_GENERATION,
+  [MODEL_FEATURES.DIGEST_SUGGESTION_GENERATION]: PURPOSES.MEMORY_GENERATION,
   [MODEL_FEATURES.AGENT_MONITOR]: PURPOSES.MONITOR,
   [MODEL_FEATURES.AGENT_MONITOR_SETUP]: PURPOSES.MONITOR,
   [MODEL_FEATURES.SEARCH_ANSWER_GENERATION]: PURPOSES.CHAT,
@@ -267,8 +260,8 @@ export async function buildChatSystemPrompt(model) {
   // the params record. Modules are selected by the major version it names.
   const sections = [];
   for (const entry of params.modules) {
-    const isAvailable = GATED_CHAT_MODULES.get(entry.name);
-    if (isAvailable && !isAvailable()) {
+    const feature = GATED_CHAT_MODULES.get(entry.name);
+    if (feature && !lazy.SmartWindowAvailability.isAvailable(feature)) {
       continue;
     }
     const record = findModule(records, {
@@ -306,7 +299,7 @@ export async function buildChatSystemPrompt(model) {
 
   const prompt = renderTemplate(sections.join("\n\n\n"), {
     skill_list: skillList,
-    locale: Services.locale.appLocaleAsBCP47,
+    locale: Services.locale.appLocale,
     timezone: Intl.DateTimeFormat().resolvedOptions().timeZone,
     location: locationText,
     isoTimestamp,
@@ -556,6 +549,7 @@ async function resolveInferenceModel(feature, config, opts = {}) {
  *   with llama.cpp instead of the cloud endpoint.
  * @param {AbortSignal} [opts.signal] - Abandons creating the engine, for
  *   example when the window that asked for it closes
+ * @param {number} [opts.maxRetries] - Retries the API client makes on its own
  * @returns {Promise<{engine: openAIEngine, parameters: inferenceParams}>}
  */
 export async function buildEngineForFeature(feature, opts = {}) {
@@ -590,6 +584,7 @@ export async function buildEngineForFeature(feature, opts = {}) {
     feature,
     baseURL,
     apiKey,
+    maxRetries: opts.maxRetries,
     onDeviceOptions: opts.onDeviceOptions,
     signal: opts.signal,
   });

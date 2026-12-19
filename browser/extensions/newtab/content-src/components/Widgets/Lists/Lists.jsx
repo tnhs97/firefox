@@ -47,8 +47,6 @@ const PREF_WIDGETS_LISTS_MAX_LISTITEMS = "widgets.lists.maxListItems";
 const PREF_WIDGETS_LISTS_BADGE_ENABLED = "widgets.lists.badge.enabled";
 const PREF_WIDGETS_LISTS_BADGE_LABEL = "widgets.lists.badge.label";
 const PREF_WIDGETS_LISTS_SIZE = "widgets.lists.size";
-// @nova-cleanup(remove-pref): Delete this const; see getListsWidgetSize below.
-const PREF_NOVA_ENABLED = "nova.enabled";
 const LISTS_EMPTY_STATE_ILLUSTRATION =
   "chrome://newtab/content/data/content/assets/lists-empty-state-comet.svg";
 const LISTS_CELEBRATION = {
@@ -186,37 +184,12 @@ function Lists({
   const [showCompactCompleted, setShowCompactCompleted] = useState(false);
   const selectedList = useMemo(() => lists[selected], [lists, selected]);
 
-  // @nova-cleanup(remove-pref): Delete novaEnabled and collapse
-  // getListsWidgetSize to just the Nova branch, deleting everything after it
-  // (the PREF_WIDGETS_LISTS_SIZE fallback chain) and the now-unused
-  // PREF_WIDGETS_LISTS_SIZE const.
-  const novaEnabled = prefs[PREF_NOVA_ENABLED];
   const listsWidget = WIDGET_REGISTRY.find(w => w.id === "lists");
-  const getListsWidgetSize = () => {
-    if (novaEnabled) {
-      const resolvedSize = resolveWidgetSize(listsWidget, prefs);
-      return resolvedSize === "small" ? "medium" : resolvedSize;
-    }
-
-    const requestedSize = prefs[PREF_WIDGETS_LISTS_SIZE];
-    if (requestedSize === "large" || requestedSize === "medium") {
-      return requestedSize;
-    }
-    if (requestedSize === "small") {
-      return "medium";
-    }
-
-    if (!widgetsMayBeMaximized) {
-      return "large";
-    }
-
-    return isMaximized ? "large" : "medium";
-  };
-  const widgetSize = getListsWidgetSize();
+  const resolvedSize = resolveWidgetSize(listsWidget, prefs);
+  const widgetSize = resolvedSize === "small" ? "medium" : resolvedSize;
   const isMediumSize = widgetSize === "medium";
 
   const inputRef = useRef(null);
-  const reorderListRef = useRef(null);
   const widgetRef = useRef(null);
   const switcherButtonRef = useRef(null);
   const focusSwitcherAfterEditRef = useRef(false);
@@ -329,20 +302,13 @@ function Lists({
     [selectedList, reorderLists]
   );
 
-  useEffect(() => {
-    const reorderNode = reorderListRef.current;
-
-    function handleReorder(e) {
+  const handleReorder = useCallback(
+    e => {
       const { draggedElement, targetElement, position } = e.detail;
       reorderLists(draggedElement, targetElement, position === -1);
-    }
-
-    reorderNode?.addEventListener("reorder", handleReorder);
-
-    return () => {
-      reorderNode?.removeEventListener("reorder", handleReorder);
-    };
-  }, [reorderLists]);
+    },
+    [reorderLists]
+  );
 
   useEffect(() => {
     if (isAddingTask) {
@@ -790,8 +756,7 @@ function Lists({
 
   return (
     <article
-      // @nova-cleanup(remove-conditional): Always apply col-4.
-      className={`lists widget ${novaEnabled ? "col-4" : ""} ${listsSizeClass} ${isMaximized ? "is-maximized" : ""}${showEmptyState ? " is-empty" : ""}${hasVisibleTasks ? " has-visible-tasks" : ""}${isAddingTask ? " is-adding-task" : ""}${isCelebrating ? " is-celebrating" : ""}`}
+      className={`lists widget col-4 ${listsSizeClass} ${isMaximized ? "is-maximized" : ""}${showEmptyState ? " is-empty" : ""}${hasVisibleTasks ? " has-visible-tasks" : ""}${isAddingTask ? " is-adding-task" : ""}${isCelebrating ? " is-celebrating" : ""}`}
       ref={el => {
         widgetRef.current = el;
         impressionRef(el);
@@ -911,9 +876,6 @@ function Lists({
             learnMoreL10nId="newtab-widget-lists-menu-learn-more"
             onLearnMore={handleListInteraction}
             sizeSubmenu={
-              // @nova-cleanup(remove-conditional): Drop the novaEnabled check,
-              // keep widgetsMayBeMaximized.
-              novaEnabled &&
               widgetsMayBeMaximized && (
                 <SizeSubmenu
                   submenuId="lists-size-submenu"
@@ -962,7 +924,7 @@ function Lists({
           </div>
         ) : (
           <moz-reorderable-list
-            ref={reorderListRef}
+            onreorder={handleReorder}
             itemSelector="fieldset .task-type-tasks"
             dragSelector=".checkbox-wrapper:has(.task-label)"
           >

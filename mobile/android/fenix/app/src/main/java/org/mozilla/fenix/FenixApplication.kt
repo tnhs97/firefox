@@ -4,6 +4,7 @@
 
 package org.mozilla.fenix
 
+import android.annotation.SuppressLint
 import android.app.ActivityManager
 import android.app.Application
 import android.content.ComponentName
@@ -40,6 +41,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.IO
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.filterNotNull
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -49,6 +51,8 @@ import mozilla.components.browser.state.action.SystemAction
 import mozilla.components.browser.state.state.selectedOrDefaultPrivateSearchEngine
 import mozilla.components.browser.state.store.BrowserStore
 import mozilla.components.browser.storage.sync.GlobalPlacesDependencyProvider
+import mozilla.components.compose.base.favicon.FaviconLoader
+import mozilla.components.compose.base.favicon.FaviconProvider
 import mozilla.components.compose.base.theme.Theme
 import mozilla.components.concept.ai.controls.isEnabled
 import mozilla.components.concept.base.crash.Breadcrumb
@@ -61,6 +65,7 @@ import mozilla.components.feature.search.ext.buildSearchUrl
 import mozilla.components.feature.search.ext.waitForSelectedOrDefaultSearchEngine
 import mozilla.components.feature.summarize.settings.SummarizationSettings
 import mozilla.components.feature.syncedtabs.commands.GlobalSyncedTabsCommandsProvider
+import mozilla.components.feature.tab.settings.migration.LegacyTabSettings
 import mozilla.components.lib.crash.CrashReporter
 import mozilla.components.service.fxa.manager.SyncEnginesStorage
 import mozilla.components.service.merino.sports.GlobalMerinoSportsDependencyProvider
@@ -108,9 +113,11 @@ import org.mozilla.fenix.GleanMetrics.TermsOfUse
 import org.mozilla.fenix.GleanMetrics.UserAiSummarize
 import org.mozilla.fenix.addons.cancelSupportedAddonsChecks
 import org.mozilla.fenix.autofill.AutofillService
+import org.mozilla.fenix.browser.applinks.isBrowserFirstFeatureEnabled
 import org.mozilla.fenix.browser.browsingmode.BrowsingMode
 import org.mozilla.fenix.components.Components
 import org.mozilla.fenix.components.Core
+import org.mozilla.fenix.components.SharedPreferencesLegacyTabSettings
 import org.mozilla.fenix.components.appstate.AppAction
 import org.mozilla.fenix.components.initializeGlean
 import org.mozilla.fenix.components.metrics.MozillaProductDetector
@@ -155,8 +162,9 @@ private const val BYTES_TO_MEGABYTES_CONVERSION = 1024.0 * 1024.0
  * The main application class for Fenix. Records data to measure initialization performance. Installs [CrashReporter],
  * initializes [Glean] in fenix builds and setup [Megazord] in the main process.
  */
-@Suppress("Registered", "TooManyFunctions", "LargeClass")
-open class FenixApplication : Application(), Provider, ThemeProvider {
+@Suppress("TooManyFunctions", "LargeClass")
+@SuppressLint("Registered")
+open class FenixApplication : Application(), Provider, ThemeProvider, LegacyTabSettings.Provider, FaviconProvider {
     init {
         // [TIMER] Record startup timestamp as early as reasonable with some degree of consistency.
         //
@@ -191,10 +199,13 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
 
     open val components by lazy { Components(this, applicationScope) }
 
+    override val legacyTabSettings: LegacyTabSettings
+        get() = SharedPreferencesLegacyTabSettings(context = this, preferences = components.settings.preferences)
+
     var visibilityLifecycleCallback: VisibilityLifecycleCallback? = null
         private set
 
-    protected val ioDispatcher = Dispatchers.IO
+    protected val ioDispatcher = IO
 
     override fun onCreate() {
         super.onCreate()
@@ -273,7 +284,7 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
             // glean will queue this if the backend is still starting up.
             val stop = SystemClock.elapsedRealtimeNanos()
             val durationMillis = TimeUnit.NANOSECONDS.toMillis(stop - start)
-            PerfStartup.applicationOnCreate.accumulateSamples(listOf(durationMillis))
+            PerfStartup.applicationOnCreate.accumulateSamples(listOf(durationMillis.toULong()))
         }
     }
 
@@ -393,6 +404,7 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
         GlobalMerinoSportsDependencyProvider.initialize(
             provider = lazy { components.sports.merinoSportsProvider },
             storage = lazy { components.sports.merinoMatchesStorage },
+            useCases = lazy { components.sports.merinoSportsUseCases },
         )
 
         initializeRemoteSettingsSupport()
@@ -566,6 +578,10 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
                 components.settings.deletePocketDatabaseIfNeeded()
                 components.settings.deleteReportSiteDomainsDataStoreIfNeeded()
 
+                components.settings.migrateOpenLinksInVideoSharingIfNeeded(
+                    isVideoSharingFeatureEnabled = isBrowserFirstFeatureEnabled(components.settings)
+                )
+
                 CollectionsToTabGroupsMigrationWorker.enqueueIfNeeded(
                     context = this@FenixApplication,
                     collectionsMigrationRepository = components.collectionsMigrationRepository,
@@ -736,14 +752,14 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
 
     /**
      * Registers or unregisters [AutofillService] so the application is only offered as an Android autofill service on
-     * devices where autofill is supported. The component enabled state is persisted by the system across application
-     * updates, so it has to be restored when autofill becomes supported again. Third party autofill services are
-     * unaffected.
+     * devices where autofill is supported. It stays disabled on Android Automotive OS, which does not let users select
+     * an autofill service. The component enabled state is persisted by the system across application updates, so it has
+     * to be restored when autofill becomes supported again. Third party autofill services are unaffected.
      */
     private fun updateAutofillServiceState() {
         val service = ComponentName(this, AutofillService::class.java)
         val state =
-            if (components.settings.isAutofillSupported) {
+            if (components.settings.isAutofillSupported && !isAndroidAutomotiveAvailable()) {
                 PackageManager.COMPONENT_ENABLED_STATE_DEFAULT
             } else {
                 PackageManager.COMPONENT_ENABLED_STATE_DISABLED
@@ -998,18 +1014,18 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
             val openTabsCount = settings.openTabsCount
             hasOpenTabs.set(openTabsCount > 0)
             if (openTabsCount > 0) {
-                tabsOpenCount.add(openTabsCount)
+                tabsOpenCount.add(openTabsCount.toUInt())
             }
 
             val openPrivateTabsCount = settings.openPrivateTabsCount
             if (openPrivateTabsCount > 0) {
-                privateTabsOpenCount.add(openPrivateTabsCount)
+                privateTabsOpenCount.add(openPrivateTabsCount.toUInt())
             }
 
             val topSitesSize = settings.topSitesSize
             hasTopSites.set(topSitesSize > 0)
             if (topSitesSize > 0) {
-                topSitesCount.add(topSitesSize)
+                topSitesCount.add(topSitesSize.toUInt())
             }
 
             val installedAddonSize = settings.installedAddonsCount
@@ -1027,13 +1043,13 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
             val desktopBookmarksSize = settings.desktopBookmarksSize
             hasDesktopBookmarks.set(desktopBookmarksSize > 0)
             if (desktopBookmarksSize > 0) {
-                desktopBookmarksCount.add(desktopBookmarksSize)
+                desktopBookmarksCount.add(desktopBookmarksSize.toUInt())
             }
 
             val mobileBookmarksSize = settings.mobileBookmarksSize
             hasMobileBookmarks.set(mobileBookmarksSize > 0)
             if (mobileBookmarksSize > 0) {
-                mobileBookmarksCount.add(mobileBookmarksSize)
+                mobileBookmarksCount.add(mobileBookmarksSize.toUInt())
             }
 
             tabViewSetting.set(settings.getTabViewPingString())
@@ -1050,7 +1066,7 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
             )
 
             ramMoreThanThreshold.set(isDeviceRamAboveThreshold)
-            deviceTotalRam.set(deviceTotalRAM)
+            deviceTotalRam.set(deviceTotalRAM.toULong())
 
             isLargeDevice.set(isLargeScreenSize())
             isAndroidAutomotive.set(isAutomotiveDevice)
@@ -1128,14 +1144,14 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
     }
 
     private fun setTermsOfUseStartUpMetrics(settings: Settings) {
-        TermsOfUse.version.set(settings.termsOfUseAcceptedVersion.toLong())
+        TermsOfUse.version.set(settings.termsOfUseAcceptedVersion.toULong())
         TermsOfUse.date.set(Date(settings.termsOfUseAcceptedTimeInMillis))
     }
 
     @VisibleForTesting
     internal val deviceTotalRAM: Long by lazy {
         ActivityManager.MemoryInfo().let { info ->
-            (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
+            (getSystemService(ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(info)
             if (SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) info.advertisedMem else info.totalMem
         }
     }
@@ -1166,6 +1182,7 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
             voiceSearchEnabled.set(settings.shouldShowVoiceSearch)
             googleLensEnabled.set(settings.googleLensIntegrationEnabled && settings.googleLensIntegrationUserEnabled)
             openLinksInAppEnabled.set(settings.openLinksInExternalApp)
+            openLinksInVideoSharing.set(settings.openLinksInVideoSharing)
             signedInSync.set(settings.signedInFxaAccount)
             isolatedContentProcessesEnabled.set(settings.isIsolatedProcessEnabled)
             appZygoteIsolatedContentProcessesEnabled.set(settings.isAppZygoteEnabled)
@@ -1234,7 +1251,13 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
                 }
             )
 
-            inactiveTabsEnabled.set(settings.inactiveTabsAreEnabled)
+            // Report the inactive tabs metric, or wait for the first non-null data emission then report.
+            val tabSettings = components.tabDataCoordinator.tabSettings
+            tabSettings.value?.let { inactiveTabsEnabled.set(it.inactiveTabsEnabled) }
+                ?: applicationScope.launch(ioDispatcher) {
+                    val settingsSnapshot = tabSettings.filterNotNull().first()
+                    inactiveTabsEnabled.set(settingsSnapshot.inactiveTabsEnabled)
+                }
             dohProtectionLevel.set(dohSettingsProvider.getSelectedProtectionLevel().toString())
             httpsOnlyMode.set(settings.getHttpsOnlyMode().toString())
             globalPrivacyControlEnabled.set(settings.shouldEnableGlobalPrivacyControl)
@@ -1246,15 +1269,15 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
         applicationScope.launch(IO) {
             try {
                 val autoFillStorage = applicationContext.components.core.autofillStorage
-                Addresses.savedAll.set(autoFillStorage.countAllAddresses())
-                CreditCards.savedAll.set(autoFillStorage.countAllCreditCards())
+                Addresses.savedAll.set(autoFillStorage.countAllAddresses().toULong())
+                CreditCards.savedAll.set(autoFillStorage.countAllCreditCards().toULong())
             } catch (e: AutofillApiException) {
                 logger.error("Failed to fetch autofill data", e)
             }
 
             try {
                 val passwordsStorage = applicationContext.components.core.passwordsStorage
-                Logins.savedAll.set(passwordsStorage.count())
+                Logins.savedAll.set(passwordsStorage.count().toULong())
             } catch (e: LoginsApiException) {
                 logger.error("Failed to fetch list of logins", e)
             }
@@ -1340,6 +1363,8 @@ open class FenixApplication : Application(), Provider, ThemeProvider {
             components.useCases.wallpaperUseCases.initialize()
         }
     }
+
+    override fun provideFaviconLoader(): FaviconLoader = components.core.icons
 
     @Composable
     override fun provideTheme(): Theme =

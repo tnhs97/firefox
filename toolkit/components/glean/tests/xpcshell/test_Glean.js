@@ -220,13 +220,6 @@ add_task(async function test_fog_custom_distribution_works() {
       `Only two buckets have a sample ${bucket} ${count}`
     );
   }
-
-  // Negative values will not be recorded, instead an error is recorded.
-  Glean.testOnlyIpc.aCustomDist.accumulateSamples([-7]);
-  Assert.throws(
-    () => Glean.testOnlyIpc.aCustomDist.testGetValue(),
-    /DataError/
-  );
 });
 
 add_task(function test_fog_custom_pings() {
@@ -776,6 +769,17 @@ add_task(async function test_fog_complex_object_works() {
     Glean.testOnly.crashStack.testGetValue(),
     "Omit nested null members without dropping empty objects or other falsy values"
   );
+});
+
+add_task(function test_fog_object_preserves_property_names() {
+  const value = {
+    "foo.bar-baz": "value",
+    CamelCase: 42,
+    "nested-object": { "inner.field": false },
+    "item-list": [{ "inner-value": 17 }],
+  };
+  Glean.testOnly.objectPropertyNames.set(value);
+  Assert.deepEqual(value, Glean.testOnly.objectPropertyNames.testGetValue());
 });
 
 add_task(

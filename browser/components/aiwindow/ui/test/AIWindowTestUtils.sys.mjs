@@ -23,12 +23,13 @@ import { AuthProvider } from "moz-src:///browser/components/aiwindow/models/Auth
 import { Chat } from "moz-src:///browser/components/aiwindow/models/Chat.sys.mjs";
 import { openAIEngine } from "moz-src:///browser/components/aiwindow/models/openAIEngine.sys.mjs";
 import {
+  FEATURE_MAJOR_VERSIONS,
   MODEL_FEATURES,
   PURPOSES,
   SERVICE_TYPES,
 } from "moz-src:///browser/components/aiwindow/models/Utils.sys.mjs";
 import { ExaSearchProvider } from "moz-src:///browser/components/aiwindow/models/search/SearchProviders.sys.mjs";
-import { MemoryStore } from "moz-src:///browser/components/aiwindow/services/MemoryStore.sys.mjs";
+import { MemoryStore } from "moz-src:///browser/components/aiwindow/models/memories/MemoryStore.sys.mjs";
 import { embeddingsGeneratorFactory } from "chrome://global/content/ml/EmbeddingsGenerator.sys.mjs";
 
 const lazy = {};
@@ -36,6 +37,19 @@ ChromeUtils.defineESModuleGetters(lazy, {
   ChatConversation:
     "moz-src:///browser/components/aiwindow/ui/modules/ChatConversation.sys.mjs",
 });
+
+/**
+ * @param {ModelFeature} feature
+ * @returns {string} The prompt record version for the feature's current
+ *   FEATURE_MAJOR_VERSIONS entry, e.g. "v12.0".
+ */
+export function promptRecordVersion(feature) {
+  const major = FEATURE_MAJOR_VERSIONS[feature];
+  if (major === undefined) {
+    throw new Error(`No FEATURE_MAJOR_VERSIONS entry for "${feature}"`);
+  }
+  return `v${major}.0`;
+}
 
 /**
  * A bare chat conversation, as a tool call receives one.
@@ -81,19 +95,65 @@ function context() {
 }
 
 /**
+ * The `openAIEngine._createEngine` stub of the latest MockEngineManager, which
+ * outlives `cleanupMocks()` so that a late request can't start a real engine.
+ *
+ * @type {sinon.SinonStub|null}
+ */
+let gCreateEngineStub = null;
+
+/**
+ * @param {sinon.SinonStub} stub - A MockEngineManager's `_createEngine` stub.
+ */
+function restoreCreateEngineStub(stub) {
+  if (gCreateEngineStub == stub) {
+    stub.restore();
+    gCreateEngineStub = null;
+  }
+}
+
+/**
+ * @param {object} options - The options the engine was requested with.
+ * @returns {MockLLMEngine} An engine that rejects every request.
+ */
+function lateEngine(options) {
+  const engine = new MLTestUtils.MockLLMEngine(options);
+  const error = () =>
+    new Error(`The "${options.purpose}" engine was used after cleanupMocks()`);
+  engine.run = async () => {
+    throw error();
+  };
+  engine.runWithGenerator = () => ({
+    [Symbol.asyncIterator]() {
+      return { next: () => Promise.reject(error()) };
+    },
+  });
+  return engine;
+}
+
+/**
+ * Whether `baseURL` is a test's own HTTP server, which a real engine can reach.
+ *
+ * @param {string} [baseURL]
+ * @returns {boolean}
+ */
+function isMockServer(baseURL) {
+  const url = URL.parse(baseURL ?? "");
+  return url?.hostname == "localhost" && !!url.port && url.port != "0";
+}
+
+/**
  * This class manages the MockLLMEngine for Smart Window. Smart Window instantiates
  * multiple engines, each with a different "purpose". This class allows for
  * deterministically testing the behavior of a language model. For instance, this can be
  * used to test application behavior, or assert what happens when a language model has
  * been prompt injected by untrusted content.
  *
- * See browser/components/aiwindow/ui/test/browser/browser_security_chat.js for example usage.
+ * See browser/components/aiwindow/ui/test/browser/security/browser_security_chat.js for example usage.
  */
 export class MockEngineManager {
   /** @type {Map<ModelFeature, MockLLMEngine>} */
   engines = new Map();
-  /** @type {any[]} */
-  mocks;
   /**
    * Holds the stubs `cleanupMocks()` restores, apart from sinon's default
    * sandbox so that a test's `sinon.restore()` leaves them alone.
@@ -114,6 +174,16 @@ export class MockEngineManager {
    * @type {Set<Promise<void>>}
    */
   #chatTurns = new Set();
+  #cleanedUp = false;
+  /** @type {sinon.SinonStub} The `openAIEngine._createEngine` stub. */
+  createEngine;
+  /** @type {sinon.SinonStub} The `AuthProvider.getToken` stub. */
+  getToken;
+  /**
+   * @type {sinon.SinonStub} `Chat.fetchWithHistory`, which still runs each chat
+   *   turn against the mocked engines, so tests can read what was sent.
+   */
+  fetchWithHistory;
   #nextToolCallId = 0;
 
   /**
@@ -135,18 +205,36 @@ export class MockEngineManager {
         this.#chatTurns.add(turn);
         return turn;
       });
-    this.mocks = [
-      this.#sandbox.stub(openAIEngine, "_createEngine").callsFake(options =>
-        // When a new engine is requested create the mock one and track it in
-        // the engines map.
-        this.engines.getOrInsertComputed(
-          options.purpose ?? "unknown",
-          () => new MLTestUtils.MockLLMEngine(options)
-        )
-      ),
-      this.#sandbox.stub(AuthProvider, "getToken").resolves("mock-fxa-token"),
-      fetchWithHistory,
-    ];
+    this.fetchWithHistory = fetchWithHistory;
+    gCreateEngineStub?.restore();
+    // Not in #sandbox: this stub outlives cleanupMocks() so that later engines
+    // fail on use, until the file ends or the next manager replaces it.
+    const createEngine = sinon
+      .createSandbox()
+      .stub(openAIEngine, "_createEngine")
+      .callsFake(options => {
+        if (!this.#cleanedUp) {
+          return this.engines.getOrInsertComputed(
+            options.purpose ?? "unknown",
+            () => new MLTestUtils.MockLLMEngine(options)
+          );
+        }
+        if (isMockServer(options.baseURL)) {
+          return createEngine.wrappedMethod.call(openAIEngine, options);
+        }
+        // A real engine starts the inference process, which can keep the
+        // window alive until shutdown hangs (bug 2095679), so engines built
+        // later, by leftover work or by a test without a manager, fail on use.
+        return lateEngine(options);
+      });
+    gCreateEngineStub = createEngine;
+    testContext.scope?.registerCleanupFunction(() =>
+      restoreCreateEngineStub(createEngine)
+    );
+    this.createEngine = createEngine;
+    this.getToken = this.#sandbox
+      .stub(AuthProvider, "getToken")
+      .resolves("mock-fxa-token");
   }
 
   /**
@@ -237,7 +325,7 @@ export class MockEngineManager {
    *
    * @param {object} options
    * @param {ModelFeature} options.purpose
-   * @returns {Promise<{request: object, respond: (response: MockedResponse) => void}>}
+   * @returns {Promise<{request: object, respond: (response: MockedResponse) => void, reject: (error: Error) => void}>}
    */
   async captureRequest({ purpose }) {
     const engine = await this.#waitForEngine(purpose);
@@ -252,12 +340,11 @@ export class MockEngineManager {
 
   /**
    * Reject all outstanding engine requests, and abort the chat turns still
-   * running, rejecting their requests until they finish. Await this before
-   * `cleanupMocks()`: a turn that outlived the mocks would build a real engine
-   * and reach the production endpoint. Never throws, so cleanup can await it
-   * without wrapping it; a turn that doesn't finish fails the test instead.
+   * running, rejecting their requests until they finish. Never throws, so
+   * cleanup can await it without wrapping it; a turn that doesn't finish fails
+   * the test instead.
    */
-  async rejectAllRequests() {
+  async #rejectAllRequests() {
     try {
       this.#abortController.abort();
       this.#rejectPendingRequests();
@@ -300,10 +387,22 @@ export class MockEngineManager {
   }
 
   /**
-   * Restore all of the mocks.
+   * Reject the pending requests, restore the mocks, and keep rejecting until the
+   * chat turns still running finish. Engines requested afterwards are rejected,
+   * so the window can close before or after this.
+   *
+   * @returns {Promise<void>}
    */
   cleanupMocks() {
+    this.#cleanedUp = true;
+    const settled = this.#rejectAllRequests();
     this.#sandbox.restore();
+    if (!testContext.scope) {
+      // Nothing restores the stub at the end of the file without
+      // AIWindowTestUtils.init(), so it can't outlive cleanup.
+      return settled.then(() => restoreCreateEngineStub(this.createEngine));
+    }
+    return settled;
   }
 
   /**
@@ -563,7 +662,8 @@ export const AIWindowTestUtils = {
   AIWINDOW_URL: "chrome://browser/content/aiwindow/aiWindow.html",
 
   /**
-   * Captures the model continuation after two searches trigger a sidebar handoff.
+   * Captures the model continuation after a failed search triggers a sidebar
+   * handoff.
    *
    * @param {MockEngineManager} engineManager - The mocked model endpoint.
    * @param {MockSearchManager} searchManager - The mocked search endpoint.
@@ -572,15 +672,13 @@ export const AIWindowTestUtils = {
    */
   async captureSearchHandoff(engineManager, searchManager, query) {
     const { Assert } = context().scope;
-    const toolParams = { query };
-    await engineManager.respondToWithToolCall({
-      toolName: "search_the_web",
-      toolParams,
-    });
-    await searchManager.respondTo({ response: { results: [] } });
     const handoffId = await engineManager.respondToWithToolCall({
       toolName: "search_the_web",
-      toolParams,
+      toolParams: { query },
+    });
+    await searchManager.respondTo({
+      response: "upstream exploded",
+      status: 503,
     });
     const continuation = await engineManager.captureRequest({
       purpose: "chat",
@@ -668,13 +766,9 @@ export const AIWindowTestUtils = {
         await BrowserTestUtils.closeWindow(win);
       }
     } finally {
-      try {
-        await engineManager.rejectAllRequests();
-      } finally {
-        engineManager.cleanupMocks();
-        searchManager.cleanupMocks();
-        sandbox.restore();
-      }
+      await engineManager.cleanupMocks();
+      searchManager.cleanupMocks();
+      sandbox.restore();
     }
   },
 
@@ -881,7 +975,38 @@ export const AIWindowTestUtils = {
       );
     }
 
+    // Right after the load, ai-chat-content can still be an element without
+    // its class and shadow root.
+    await context().window.SpecialPowers.spawn(aichatBrowser, [], async () => {
+      await content.customElements.whenDefined("ai-chat-content");
+    });
+
     return aichatBrowser;
+  },
+
+  /**
+   * Observes reply text gap queries until an active turn and its queries settle.
+   *
+   * @param {MozBrowser} browser - The chat content browser.
+   * @param {sinon.SinonSandbox} sandbox - The sandbox that owns the actor spy.
+   * @returns {{gapQuerySpy: sinon.SinonSpy, replyTextGapQueriesSettled: Promise<void>}} The observed
+   *   queries and a promise that resolves after generation and their replies.
+   */
+  observeReplyTextGapQueries(browser, sandbox) {
+    const actor =
+      browser.browsingContext.currentWindowGlobal.getActor("AIChatContent");
+    const gapQuerySpy = sandbox.spy(actor, "takeMaxReplyTextUpdateGap");
+    const replyTextGapQueriesSettled = BrowserTestUtils.waitForContentEvent(
+      browser,
+      "aiChatContentActor:set-generating",
+      false,
+      event => event.detail.isGenerating === false,
+      true
+    ).then(async () => {
+      await Promise.allSettled(gapQuerySpy.returnValues);
+    });
+
+    return { gapQuerySpy, replyTextGapQueriesSettled };
   },
 
   /**
@@ -897,7 +1022,7 @@ export const AIWindowTestUtils = {
     await SpecialPowers.spawn(browser, [value, action], async (val, act) => {
       const aiWindowElement = content.document.querySelector("ai-window");
       const smartbar = await ContentTaskUtils.waitForCondition(
-        () => aiWindowElement.shadowRoot?.querySelector("#ai-window-smartbar"),
+        () => aiWindowElement.smartbar,
         "Wait for Smartbar to be rendered"
       );
       const commitEvent = new content.CustomEvent("smartbar-commit", {
@@ -931,7 +1056,7 @@ export const AIWindowTestUtils = {
     await SpecialPowers.spawn(sidebarBrowser, [message], async msg => {
       const aiWindowElement = content.document.querySelector("ai-window");
       const smartbar = await ContentTaskUtils.waitForCondition(
-        () => aiWindowElement.shadowRoot?.querySelector("#ai-window-smartbar"),
+        () => aiWindowElement.smartbar,
         `${msg}: wait for Smartbar`
       );
       // Smartbar lives in ai-window's shadow root, so document.activeElement
@@ -1015,9 +1140,9 @@ export const AIWindowTestUtils = {
       await ContentTaskUtils.waitForMutationCondition(
         aiWindow.shadowRoot,
         { childList: true, subtree: true },
-        () => aiWindow.shadowRoot.querySelector("#ai-window-smartbar")
+        () => aiWindow.smartbar
       );
-      const smartbar = aiWindow.shadowRoot.querySelector("#ai-window-smartbar");
+      const smartbar = aiWindow.smartbar;
       const inputCta = smartbar.querySelector("input-cta");
       const mozButton = inputCta.shadowRoot.querySelector("moz-button");
 
@@ -1053,9 +1178,9 @@ export const AIWindowTestUtils = {
       await ContentTaskUtils.waitForMutationCondition(
         aiWindow.shadowRoot,
         { childList: true, subtree: true },
-        () => aiWindow.shadowRoot.querySelector("#ai-window-smartbar")
+        () => aiWindow.smartbar
       );
-      const smartbar = aiWindow.shadowRoot.querySelector("#ai-window-smartbar");
+      const smartbar = aiWindow.smartbar;
       await ContentTaskUtils.waitForCondition(
         () => smartbar.smartbarAction === action,
         `Wait for smartbar action to be "${action}"`

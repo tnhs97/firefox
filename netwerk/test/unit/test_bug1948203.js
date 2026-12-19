@@ -15,17 +15,24 @@ let host;
 add_setup(async function setup() {
   trr_test_setup();
 
-  h3Port = Services.env.get("MOZHTTP3_PORT_ECH");
+  h3Port = (await get_h3_server()).ech_port();
   Assert.notEqual(h3Port, null);
   Assert.notEqual(h3Port, "");
 
   host = `https://alt1.example.com:${h3Port}/`;
 
   Services.prefs.setIntPref("network.trr.mode", Ci.nsIDNSService.MODE_TRRFIRST);
+  // Skipping validation relies on the transaction's conn info adopting the
+  // HTTPS RR route, which Happy Eyeballs doesn't do.
+  Services.prefs.setBoolPref("network.http.happy_eyeballs_enabled", false);
 });
 
 registerCleanupFunction(async () => {
   trr_clear_prefs();
+  Services.prefs.clearUserPref("network.http.happy_eyeballs_enabled");
+  Services.prefs.clearUserPref(
+    "network.http.skip_alt_svc_validation_on_https_rr"
+  );
   if (trrServer) {
     await trrServer.stop();
   }

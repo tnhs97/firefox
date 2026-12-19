@@ -32,7 +32,7 @@ async function modelFor(choiceId) {
 }
 
 async function openSmartWindowPreferencesPage() {
-  await openPreferencesViaOpenPreferencesAPI("general", { leaveOpen: true });
+  await openPreferencesViaOpenPreferencesAPI("sync", { leaveOpen: true });
   const doc = gBrowser.selectedBrowser.contentDocument;
   const win = doc.documentGlobal;
   return { doc, win };
@@ -70,7 +70,7 @@ async function openManageMemoriesPanel(doc, win) {
 
 async function addMemory(data = {}) {
   const { MemoryStore } = ChromeUtils.importESModule(
-    "moz-src:///browser/components/aiwindow/services/MemoryStore.sys.mjs"
+    "moz-src:///browser/components/aiwindow/models/memories/MemoryStore.sys.mjs"
   );
   const memory = await MemoryStore.addMemory({
     memory_summary: "Test memory",

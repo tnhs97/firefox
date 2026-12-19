@@ -1344,6 +1344,26 @@ class DefaultTopSiteControllerTest {
     }
 
     @Test
+    fun `WHEN an existing shortcut is saved THEN update the top site in storage`() = runTest {
+        val topSite =
+            TopSite.Pinned(
+                id = 1L,
+                title = "Mozilla",
+                url = "mozilla.org",
+                createdAt = 0,
+            )
+
+        val controller = createController(this)
+        val title = "Firefox"
+        val url = "firefox.com"
+
+        controller.handleSaveTopSite(topSite = topSite, title = title, url = url)
+        testScheduler.advanceUntilIdle()
+
+        coVerify { topSitesUseCases.updateTopSites(topSite = topSite, title = title, url = url) }
+    }
+
+    @Test
     fun `WHEN a new shortcut is saved THEN add the shortcut as a pinned top site`() = runTest {
         val controller = createController(this)
         val title = "Firefox"
@@ -1602,7 +1622,7 @@ class DefaultTopSiteControllerTest {
     }
 
     @Test
-    fun `WHEN the shortcuts section is expanded THEN show_more is recorded`() = runTest {
+    fun `WHEN the shortcuts section is expanded THEN show_more is recorded and the state is saved`() = runTest {
         assertNull(TopSites.showMore.testGetValue())
 
         val controller = createController(this)
@@ -1610,10 +1630,11 @@ class DefaultTopSiteControllerTest {
 
         assertNotNull(TopSites.showMore.testGetValue())
         assertNull(TopSites.showLess.testGetValue())
+        verify { settings.topSitesExpanded = true }
     }
 
     @Test
-    fun `WHEN the shortcuts section is collapsed THEN show_less is recorded`() = runTest {
+    fun `WHEN the shortcuts section is collapsed THEN show_less is recorded and the state is saved`() = runTest {
         assertNull(TopSites.showLess.testGetValue())
 
         val controller = createController(this)
@@ -1621,6 +1642,7 @@ class DefaultTopSiteControllerTest {
 
         assertNotNull(TopSites.showLess.testGetValue())
         assertNull(TopSites.showMore.testGetValue())
+        verify { settings.topSitesExpanded = false }
     }
 
     private fun createController(

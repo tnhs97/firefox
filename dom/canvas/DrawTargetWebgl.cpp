@@ -929,15 +929,22 @@ bool DrawTargetWebgl::GenerateComplexClipMask() {
   }
   // Finally, upload the texture data and initialize texture storage if
   // necessary.
+  bool success = true;
   if (init && mClipBounds.Size() != mSize) {
-    mSharedContext->UploadSurface(nullptr, SurfaceFormat::A8, GetRect(),
-                                  IntPoint(), true, true);
+    success = mSharedContext->UploadSurface(nullptr, SurfaceFormat::A8,
+                                            GetRect(), IntPoint(), true, true);
     init = false;
   }
-  mSharedContext->UploadSurface(data, SurfaceFormat::A8,
-                                IntRect(IntPoint(), mClipBounds.Size()),
-                                mClipBounds.TopLeft(), init);
+  if (success) {
+    success = mSharedContext->UploadSurface(
+        data, SurfaceFormat::A8, IntRect(IntPoint(), mClipBounds.Size()),
+        mClipBounds.TopLeft(), init);
+  }
   mSharedContext->ClearLastTexture();
+  if (!success) {
+    mClipMask = nullptr;
+    return false;
+  }
   // Bind the new clip mask to the clip sampler on texture unit 1.
   mSharedContext->SetClipMask(mClipMask);
   mSharedContext->SetClipRect(mClipBounds);
@@ -1650,30 +1657,50 @@ void DrawTargetWebgl::ReleaseBits(uint8_t* aData) {
 static const float kRectVertexData[12] = {0.0f, 0.0f, 1.0f, 1.0f, 0.0f, 1.0f,
                                           1.0f, 1.0f, 1.0f, 0.0f, 1.0f, 1.0f};
 
-// Orphans the contents of the path vertex buffer. The beginning of the buffer
-// always contains data for a simple rectangle draw to avoid needing to switch
-// buffers.
+// Replaces the path vertex buffer with a new one. Orphaning the existing buffer
+// with glBufferData and null data is not sufficient on Adreno 710 (seen with
+// drivers V@0800.70 on Android 16 and V@0800.80 on Android 17), where
+// unsynchronized writes following the orphan clobber vertex data still used by
+// pending draw calls, so cached paths are drawn with other paths' vertices (bug
+// 2102967; bug 2103900 is the same issue with the upload PBO). The beginning of
+// the buffer always contains data for a simple rectangle draw to avoid needing
+// to switch buffers.
 void SharedContextWebgl::ResetPathVertexBuffer() {
-  if (!mPathVertexBuffer) {
+  if (!mPathVertexArray) {
     MOZ_ASSERT(false);
     return;
   }
 
-  size_t oldCapacity = mPathVertexBuffer->ByteLength();
-  RemoveUntrackedTextureMemory(oldCapacity);
+  size_t oldCapacity = 0;
+  if (mPathVertexBuffer) {
+    oldCapacity = mPathVertexBuffer->ByteLength();
+    RemoveUntrackedTextureMemory(mPathVertexBuffer);
+  }
 
-  mWebgl->BindBuffer(LOCAL_GL_ARRAY_BUFFER, mPathVertexBuffer.get());
-  mWebgl->UninitializedBufferData_SizeOnly(
-      LOCAL_GL_ARRAY_BUFFER,
-      std::max(size_t(mPathVertexCapacity), sizeof(kRectVertexData)),
-      LOCAL_GL_DYNAMIC_DRAW);
-  mWebgl->BufferSubData(LOCAL_GL_ARRAY_BUFFER, 0, sizeof(kRectVertexData),
-                        (const uint8_t*)kRectVertexData);
-  mPathVertexOffset = sizeof(kRectVertexData);
+  size_t newCapacity = 0;
+  mPathVertexBuffer = mWebgl->CreateBuffer();
+  if (mPathVertexBuffer) {
+    mWebgl->BindVertexArray(mPathVertexArray.get());
+    mWebgl->BindBuffer(LOCAL_GL_ARRAY_BUFFER, mPathVertexBuffer.get());
+    mWebgl->UninitializedBufferData_SizeOnly(
+        LOCAL_GL_ARRAY_BUFFER,
+        std::max(size_t(mPathVertexCapacity), sizeof(kRectVertexData)),
+        LOCAL_GL_DYNAMIC_DRAW);
+    mWebgl->BufferSubData(LOCAL_GL_ARRAY_BUFFER, 0, sizeof(kRectVertexData),
+                          (const uint8_t*)kRectVertexData);
 
-  size_t newCapacity = mPathVertexBuffer->ByteLength();
+    webgl::VertAttribPointerDesc attribDesc;
+    attribDesc.channels = 3;
+    attribDesc.type = LOCAL_GL_FLOAT;
+    attribDesc.normalized = false;
+    mWebgl->VertexAttribPointer(0, attribDesc);
+
+    newCapacity = mPathVertexBuffer->ByteLength();
+    AddUntrackedTextureMemory(mPathVertexBuffer);
+  }
+
   if (newCapacity > 0) {
-    AddUntrackedTextureMemory(newCapacity);
+    mPathVertexOffset = sizeof(kRectVertexData);
   } else {
     mPathVertexCapacity = 0;
     mPathVertexOffset = 0;
@@ -1712,17 +1739,9 @@ bool SharedContextWebgl::CreateShaders() {
     mPathVertexArray = mWebgl->CreateVertexArray();
   }
   if (!mPathVertexBuffer) {
-    mPathVertexBuffer = mWebgl->CreateBuffer();
-    AddUntrackedTextureMemory(mPathVertexBuffer);
     mWebgl->BindVertexArray(mPathVertexArray.get());
     ResetPathVertexBuffer();
     mWebgl->EnableVertexAttribArray(0);
-
-    webgl::VertAttribPointerDesc attribDesc;
-    attribDesc.channels = 3;
-    attribDesc.type = LOCAL_GL_FLOAT;
-    attribDesc.normalized = false;
-    mWebgl->VertexAttribPointer(0, attribDesc);
   }
   if (!mImageProgram) {
     auto vsSource =
@@ -2629,18 +2648,25 @@ bool SharedContextWebgl::UploadSurface(DataSourceSurface* aData,
         return false;
       }
       // If the existing buffer doesn't have enough room left for this upload
-      // then orphan it and create a new one.
+      // then replace it with a new one. Orphaning the existing buffer is not
+      // sufficient, as on some drivers unsynchronized writes following the
+      // orphan can clobber data from pending uploads.
       if (!mUploadBuffer || requiredSize.value() > kUploadBufferSize) {
+        ClearUploadBuffer();
+        mUploadBuffer = mWebgl->CreateBuffer();
         if (!mUploadBuffer) {
-          mUploadBuffer = mWebgl->CreateBuffer();
-          if (!mUploadBuffer) {
-            return false;
-          }
-          AddUntrackedTextureMemory(mUploadBuffer);
+          return false;
         }
         mWebgl->BindBuffer(LOCAL_GL_PIXEL_UNPACK_BUFFER, mUploadBuffer);
-        mWebgl->BufferData(LOCAL_GL_PIXEL_UNPACK_BUFFER, kUploadBufferSize,
-                           nullptr, LOCAL_GL_STREAM_DRAW);
+        mWebgl->UninitializedBufferData_SizeOnly(LOCAL_GL_PIXEL_UNPACK_BUFFER,
+                                                 kUploadBufferSize,
+                                                 LOCAL_GL_STREAM_DRAW);
+        if (!mUploadBuffer->ByteLength()) {
+          mWebgl->BindBuffer(LOCAL_GL_PIXEL_UNPACK_BUFFER, nullptr);
+          mUploadBuffer = nullptr;
+          return false;
+        }
+        AddUntrackedTextureMemory(mUploadBuffer);
         uploadOffset = 0;
         requiredSize = range.Length();
       } else {
@@ -2721,29 +2747,49 @@ bool SharedContextWebgl::UploadSurface(DataSourceSurface* aData,
   return true;
 }
 
-void SharedContextWebgl::UploadSurfaceToHandle(
+bool SharedContextWebgl::UploadSurfaceToHandle(
     const RefPtr<DataSourceSurface>& aData, const IntPoint& aSrcOffset,
-    const RefPtr<TextureHandle>& aHandle) {
+    const RefPtr<TextureHandle>& aHandle, bool aZero) {
   BackingTexture* backing = aHandle->GetBackingTexture();
   RefPtr<WebGLTexture> tex = backing->GetWebGLTexture();
   if (mLastTexture != tex) {
     mWebgl->BindTexture(LOCAL_GL_TEXTURE_2D, tex);
     mLastTexture = tex;
   }
+  bool needZero = true;
   if (!backing->IsInitialized()) {
     backing->MarkInitialized();
     InitTexParameters(tex);
     if (aHandle->GetSize() != backing->GetSize()) {
-      UploadSurface(nullptr, backing->GetFormat(),
-                    IntRect(IntPoint(), backing->GetSize()), IntPoint(), true,
-                    true);
+      if (!UploadSurface(nullptr, backing->GetFormat(),
+                         IntRect(IntPoint(), backing->GetSize()), IntPoint(),
+                         true, true)) {
+        return false;
+      }
+      // Backing texture is zero-initialized.
+      needZero = false;
     }
   }
-  UploadSurface(
-      aData, aHandle->GetFormat(), IntRect(aSrcOffset, aHandle->GetSize()),
-      aHandle->GetBounds().TopLeft(), aHandle->GetSize() == backing->GetSize());
+  IntRect srcRect(aSrcOffset, aHandle->GetSize());
+  if (aZero && needZero) {
+    IntRect dataRect(IntPoint(), aData->GetSize());
+    IntRect handleRect(IntPoint(), aHandle->GetSize());
+    if (!srcRect.SafeIntersect(dataRect).IsEqualEdges(handleRect)) {
+      // Upload won't cover the entire handle, so zero initialize.
+      if (!UploadSurface(nullptr, aHandle->GetFormat(), handleRect,
+                         aHandle->GetBounds().TopLeft(), false, true)) {
+        return false;
+      }
+    }
+  }
+  if (!UploadSurface(aData, aHandle->GetFormat(), srcRect,
+                     aHandle->GetBounds().TopLeft(),
+                     aHandle->GetSize() == backing->GetSize())) {
+    return false;
+  }
   // Signal that we had to upload new data to the texture cache.
   mCurrentTarget->mProfile.OnCacheMiss();
+  return true;
 }
 
 void SharedContextWebgl::BindAndInitRenderTex(const RefPtr<WebGLTexture>& aTex,
@@ -3302,10 +3348,9 @@ bool SharedContextWebgl::DrawRectAccel(
       if (handle) {
         if (aForceUpdate) {
           RefPtr<DataSourceSurface> data = underlyingSurface->GetDataSurface();
-          if (!data) {
+          if (!data || !UploadSurfaceToHandle(data, offset, handle)) {
             break;
           }
-          UploadSurfaceToHandle(data, offset, handle);
           // The size of the texture may change if we update contents.
           mUsedTextureMemory -= handle->UsedBytes();
           handle->UpdateSize(texSize);
@@ -3342,11 +3387,9 @@ bool SharedContextWebgl::DrawRectAccel(
             mTargetHandle
                 ? mTargetHandle->GetBackingTexture()->GetWebGLTexture().get()
                 : nullptr);
-        if (!handle) {
-          MOZ_ASSERT(false);
+        if (!handle || !UploadSurfaceToHandle(data, offset, handle)) {
           break;
         }
-        UploadSurfaceToHandle(data, offset, handle);
         // Link the handle to the surface's user data.
         handle->SetSamplingOffset(offset);
         if (aHandle) {
@@ -3573,15 +3616,11 @@ already_AddRefed<WebGLTexture> SharedContextWebgl::GetFilterInputTexture(
     if (!data) {
       return nullptr;
     }
-    // There is no existing handle. Try to allocate a new one. If the
-    // surface size may change via a forced update, then don't allocate
-    // from a shared texture page.
+    // There is no existing handle. Try to allocate a new one.
     handle = AllocateTextureHandle(mCurrentTarget, format, texSize);
-    if (!handle) {
-      MOZ_ASSERT(false);
+    if (!handle || !UploadSurfaceToHandle(data, offset, handle, true)) {
       return nullptr;
     }
-    UploadSurfaceToHandle(data, offset, handle);
     // Link the handle to the surface's user data.
     handle->SetSamplingOffset(aSourceRect.TopLeft());
     if (aHandle) {
@@ -3827,6 +3866,8 @@ bool SharedContextWebgl::BlurRectPass(
         int(ceil(aDestRect.width)) + blurRadius.width * 2,
         aHorizontal ? bounds.height
                     : int(ceil(aDestRect.height)) + blurRadius.height * 2);
+    // Add a transparent border.
+    targetSize += IntSize(2, 2);
     viewportSize = targetSize;
     // Blur filters need to render to a color target, whereas shadows will only
     // sample alpha.
@@ -3873,9 +3914,9 @@ bool SharedContextWebgl::BlurRectPass(
     xformRect = Rect(IntRect(IntPoint(), viewportSize));
   } else {
     // If doing a final composite, then render to the requested rectangle,
-    // inflated for the blurred margin pixels.
+    // inflated for the blurred margin and transparent border pixels.
     xformRect = aDestRect;
-    xformRect.Inflate(Size(blurRadius));
+    xformRect.Inflate(Size(blurRadius + IntSize(1, 1)));
   }
   Array<float, 4> xformData = {xformRect.width, xformRect.height, xformRect.x,
                                xformRect.y};
@@ -5173,8 +5214,7 @@ bool SharedContextWebgl::DrawWGRPath(
   if (vertexBytes > mPathVertexCapacity - mPathVertexOffset &&
       vertexBytes <= mPathVertexCapacity - sizeof(kRectVertexData)) {
     // If the vertex data is too large to fit in the remaining path vertex
-    // buffer, then orphan the contents of the vertex buffer to make room
-    // for it.
+    // buffer, then replace the vertex buffer to make room for it.
     if (mPathCache) {
       mPathCache->ClearVertexRanges();
     }
@@ -5190,7 +5230,7 @@ bool SharedContextWebgl::DrawWGRPath(
     return false;
   }
   // If there is actually room to fit the vertex data in the vertex buffer
-  // after orphaning as necessary, then upload the data to the next
+  // after replacing as necessary, then upload the data to the next
   // available offset in the buffer.
   PathVertexRange vertexRange(
       uint32_t(mPathVertexOffset / sizeof(WGR::OutputVertex)), uint32_t(vbLen));
@@ -6549,9 +6589,10 @@ bool DrawTargetWebgl::FlushFromSkia() {
     if (!mSkiaLayer) {
       if (PrepareContext(false) && MarkChanged()) {
         if (RefPtr<DataSourceSurface> data = skiaSnapshot->GetDataSurface()) {
-          mSharedContext->UploadSurface(data, mFormat, GetRect(), IntPoint(),
-                                        false, false, mTex);
-          return true;
+          if (mSharedContext->UploadSurface(data, mFormat, GetRect(),
+                                            IntPoint(), false, false, mTex)) {
+            return true;
+          }
         }
       }
       // Failed to upload the Skia snapshot.
@@ -6755,10 +6796,11 @@ already_AddRefed<SourceSurface> SharedContextWebgl::ImportSurfaceDescriptor(
   if (!backing->IsInitialized()) {
     backing->MarkInitialized();
     InitTexParameters(tex);
-    if (handle->GetSize() != backing->GetSize()) {
-      UploadSurface(nullptr, backing->GetFormat(),
-                    IntRect(IntPoint(), backing->GetSize()), IntPoint(), true,
-                    true);
+    if (handle->GetSize() != backing->GetSize() &&
+        !UploadSurface(nullptr, backing->GetFormat(),
+                       IntRect(IntPoint(), backing->GetSize()), IntPoint(),
+                       true, true)) {
+      return nullptr;
     }
   }
 

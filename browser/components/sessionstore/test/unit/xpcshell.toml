@@ -3,7 +3,6 @@ run-if = [
   "os != 'android'",
 ]
 head = "head.js"
-tags = "condprof"
 firefox-appdir = "browser"
 support-files = [
   "data/sessionCheckpoints_all.json",
@@ -12,16 +11,10 @@ support-files = [
 ]
 
 ["test_backup_once.js"]
-skip-if = [
-  "condprof", # Bug 1769154
-]
 
 ["test_empty_session_write.js"]
 
 ["test_encryption.js"]
-skip-if = [
-  "condprof",
-]
 
 ["test_encryption_pref_locked.js"]
 
@@ -34,13 +27,20 @@ skip-if = [
 ["test_histogram_corrupt_files.js"]
 
 ["test_migration_lz4compression.js"]
-skip-if = [
-  "condprof", # Bug 1769154
-]
 
 ["test_restore_session_suggestion_count.js"]
 
 ["test_session_availability.js"]
+
+["test_session_availability_clears_history.js"]
+
+["test_session_availability_no_checkpoints.js"]
+
+["test_session_availability_push_run.js"]
+
+["test_session_availability_push_run_quit.js"]
+
+["test_session_availability_unloadable_files.js"]
 
 ["test_session_migration_encryption.js"]
 
@@ -60,14 +60,8 @@ support-files = [
 ["test_split_view_state.js"]
 
 ["test_startup_invalid_session.js"]
-skip-if = [
-  "condprof", # Bug 1769154
-]
 
 ["test_startup_nosession_async.js"]
-skip-if = [
-  "condprof", # Bug 1769154
-]
 
 ["test_startup_pinned_tabs_no_savedgroups.js"]
 

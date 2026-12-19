@@ -81,7 +81,6 @@ class mock_test(PageloaderTest):
         "alert_threshold",
         "unit",
         "webextensions",
-        "profile",
         "tpmozafterpaint",
         "url",
     ]
@@ -107,10 +106,10 @@ class PyTest_get_active_tests:
 
 class PyTest_get_test:
     global_overrides = {
-        "tpmozafterpaint": "overriden",
-        "firstpaint": "overriden",
-        "userready": "overriden",
-        "fnbpaint": "overriden",
+        "tpmozafterpaint": "overridden",
+        "firstpaint": "overridden",
+        "userready": "overridden",
+        "fnbpaint": "overridden",
     }
 
     config = {"webserver": "test_webserver"}
@@ -124,16 +123,16 @@ class PyTest_get_test:
         assert test_dict["userready"] == "value"
         assert test_dict["fnbpaint"] == "value"
 
-        # nulls still get overriden
+        # nulls still get overridden
         test_instance = mock_test(
             tpmozafterpaint=None, firstpaint=None, userready=None, fnbpaint=None
         )
         test_dict = get_test({}, self.global_overrides, [], test_instance)
 
-        assert test_dict["tpmozafterpaint"] == "overriden"
-        assert test_dict["firstpaint"] == "overriden"
-        assert test_dict["userready"] == "overriden"
-        assert test_dict["fnbpaint"] == "overriden"
+        assert test_dict["tpmozafterpaint"] == "overridden"
+        assert test_dict["firstpaint"] == "overridden"
+        assert test_dict["userready"] == "overridden"
+        assert test_dict["fnbpaint"] == "overridden"
 
     @mock.patch("talos.config.open", create=True)
     def test_interpolate_keys(self, mock_open):
@@ -266,9 +265,6 @@ class PyTest_get_config:
         cls.argv_ts_paint_webext = (
             "--activeTests ts_paint_webext -e /some/random/path".split()
         )
-        cls.argv_ts_paint_heavy = (
-            "--activeTests ts_paint_heavy -e /some/random/path".split()
-        )
         cls.argv_sessionrestore = (
             "--activeTests sessionrestore -e /some/random/path".split()
         )
@@ -308,14 +304,12 @@ class PyTest_get_config:
         cls.argv_tp5o_scroll_paint_skip = (
             "--activeTests tp5o_scroll_paint_skip -e /some/random/path".split()
         )
-        cls.argv_v8_7 = "--activeTests v8_7 -e /some/random/path".split()
         cls.argv_kraken = "--activeTests kraken -e /some/random/path".split()
         cls.argv_basic_compositor_video = (
             "--activeTests basic_compositor_video -e /some/random/path".split()
         )
         cls.argv_dromaeo_css = "--activeTests dromaeo_css -e /some/random/path".split()
         cls.argv_dromaeo_dom = "--activeTests dromaeo_dom -e /some/random/path".split()
-        cls.argv_tsvgm = "--activeTests tsvgm -e /some/random/path".split()
         cls.argv_tsvgx = "--activeTests tsvgx -e /some/random/path".split()
         cls.argv_tsvg_static = "--activeTests tsvg_static -e /some/random/path".split()
         cls.argv_tsvgr_opacity = (
@@ -352,7 +346,7 @@ class PyTest_get_config:
         assert config["suite"] == "other"
         assert config["mainthread"] is True
 
-        # default values overriden
+        # default values overridden
         config = get_config(self.argv_overrides_defaults)
         assert config["basetest"] == ORIGINAL_DEFAULTS["basetest"]
 
@@ -410,33 +404,12 @@ class PyTest_get_config:
         assert test_config["tpmozafterpaint"] is True
         # assert test_config['mainthread'] is False
         # assert test_config['unit'] == 'ms'
-        # TODO: this isn't overriden
+        # TODO: this isn't overridden
         # assert test_config['webextensions'] != '${talos}/webextensions/dummy/dummy-signed.xpi'
         assert test_config["preferences"] == {
             "xpinstall.signatures.required": False,
             "extensions.blocklist.enabled": True,
         }
-
-    def test_ts_paint_heavy_has_expected_attributes(self):
-        config = get_config(self.argv_ts_paint_heavy)
-        test_config = config["tests"][0]
-
-        assert test_config["name"] == "ts_paint_heavy"
-        assert test_config["cycles"] == 20
-        assert test_config["timeout"] == 150
-        assert test_config["gecko_profile_startup"] is True
-        assert test_config["gecko_profile_entries"] == DEFAULT_GECKO_PROFILE_ENTRIES
-        assert (
-            test_config["url"] != "startup_test/tspaint_test.html"
-        )  # interpolation was done
-        assert test_config["xperf_counters"] == []
-        # TODO: this doesn't work; is this a bug?
-        # assert test_config['win7_counters'] == []
-        assert test_config["filters"] is not None
-        assert test_config["tpmozafterpaint"] is True
-        # assert test_config['mainthread'] is False
-        # assert test_config['unit'] == 'ms'
-        assert test_config["profile"] == "simple"
 
     def test_sessionrestore_has_expected_attributes(self):
         config = get_config(self.argv_sessionrestore)
@@ -564,8 +537,8 @@ class PyTest_get_config:
         assert test_config["gecko_profile_entries"] == DEFAULT_GECKO_PROFILE_ENTRIES
         assert test_config["tploadnocache"] is True
         assert test_config["preferences"] == {
-            "addon.test.tabswitch.urlfile": os.path.join(
-                "${talos}", "tests", "tp5o.html"
+            "addon.test.tabswitch.urlfile": str(
+                pathlib.Path("${talos}", "tests", "tp5o.html")
             ),
             "addon.test.tabswitch.webserver": "${webserver}",
             "addon.test.tabswitch.maxurls": -1,
@@ -1073,22 +1046,6 @@ class PyTest_get_config:
         assert test_config["filters"] is not None
         assert test_config["unit"] == "1/FPS"
 
-    def test_v8_7_has_expected_attributes(self):
-        config = get_config(self.argv_v8_7)
-        test_config = config["tests"][0]
-
-        assert test_config["name"] == "v8_7"
-        assert test_config["tpmanifest"] != "${talos}/tests/v8_7/v8.manifest"
-        assert test_config["gecko_profile_interval"] == 1
-        assert test_config["gecko_profile_entries"] == DEFAULT_GECKO_PROFILE_ENTRIES
-        assert test_config["tpcycles"] == 1
-        assert test_config["resolution"] == 20
-        assert test_config["tpmozafterpaint"] is False
-        assert test_config["preferences"] == {"dom.send_after_paint_to_content": False}
-        assert test_config["filters"] is not None
-        assert test_config["unit"] == "score"
-        assert test_config["lower_is_better"] is False
-
     def test_kraken_has_expected_attributes(self):
         config = get_config(self.argv_kraken)
         test_config = config["tests"][0]
@@ -1160,26 +1117,6 @@ class PyTest_get_config:
         assert test_config["gecko_profile_entries"] == DEFAULT_GECKO_PROFILE_ENTRIES
         assert test_config["tpmanifest"] != "${talos}/tests/dromaeo/dom.manifest"
         assert test_config["unit"] == "score"
-
-    def test_tsvgm_has_expected_attributes(self):
-        config = get_config(self.argv_tsvgm)
-        test_config = config["tests"][0]
-
-        assert test_config["name"] == "tsvgm"
-        assert test_config["tpmanifest"] != "${talos}/tests/svgx/svgm.manifest"
-        assert test_config["tpcycles"] == 1
-        assert test_config["tppagecycles"] == 7
-        assert test_config["tpmozafterpaint"] is False
-        assert test_config["tpchrome"] is False
-        assert test_config["gecko_profile_interval"] == 10
-        assert test_config["gecko_profile_entries"] == DEFAULT_GECKO_PROFILE_ENTRIES
-        assert test_config["preferences"] == {
-            "layout.frame_rate": 0,
-            "docshell.event_starvation_delay_hint": 1,
-            "dom.send_after_paint_to_content": False,
-        }
-        assert test_config["filters"] is not None
-        assert test_config["unit"] == "ms"
 
     def test_tsvgx_has_expected_attributes(self):
         config = get_config(self.argv_tsvgx)
@@ -1483,8 +1420,8 @@ def test_determine_local_symbols_path_defaults_only_in_develop_mode(tmp_path):
     with mock.patch.dict(os.environ, env):
         config = {"symbols_path": None, "develop": True}
         determine_local_symbols_path(config)
-        assert config["symbols_path"] == os.path.join(
-            str(tmp_path), "dist", "crashreporter-symbols"
+        assert config["symbols_path"] == str(
+            pathlib.Path(tmp_path, "dist", "crashreporter-symbols")
         )
 
         config = {"symbols_path": "/symbols", "develop": True}

@@ -2,14 +2,24 @@
 # License, v. 2.0. If a copy of the MPL was not distributed with this
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
+import functools
 import os
+import shutil
+import subprocess
+import tarfile
 import tempfile
+import unittest
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from io import BytesIO
 from unittest import TestCase, mock
 
 import buildconfig
 import mozpack.path as mozpath
 import mozunit
+from mach.util import UserError
+from taskcluster.exceptions import TaskclusterRestFailure
 
 from mozbuild.artifacts import (
     AndroidArtifactJob,
@@ -18,6 +28,7 @@ from mozbuild.artifacts import (
     GeckoJobConfiguration,
     LinuxArtifactJob,
     MacArtifactJob,
+    TaskCache,
     ThunderbirdJobConfiguration,
     UnfilteredProjectPackageArtifactJob,
     WinArtifactJob,
@@ -106,6 +117,116 @@ class TestLicensesArtifact(TestCase):
             job.process_artifact(downloaded, downloaded + ".jar")
             with zipfile.ZipFile(downloaded + ".jar") as zf:
                 self.assertEqual(zf.namelist(), ["licenses.artifact.json"])
+
+
+class TestLinuxPackageArtifact(TestCase):
+    def setUp(self):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        self.package = os.path.join(tmpdir.name, "target.tar.xz")
+        self.processed = self.package + ".jar"
+        with tarfile.open(self.package, "w:xz") as tar:
+            self._add_to_tar(tar, "firefox/dependentlibs.list", b"libxul.so\n")
+            self._add_to_tar(tar, "firefox/libxul.so", b"xul" * 100000, 0o755)
+            self._add_to_tar(tar, "firefox/omni.ja", b"omni")
+            self._add_to_tar(tar, "firefox/gmp-clearkey/0.1/libclearkey.so", b"ck")
+
+    def _add_to_tar(self, tar, name, data, mode=0o644):
+        info = tarfile.TarInfo(name)
+        info.size = len(data)
+        info.mode = mode
+        tar.addfile(info, BytesIO(data))
+
+    def _process(self):
+        with mock.patch("subprocess.Popen", wraps=subprocess.Popen) as popen:
+            LinuxArtifactJob().process_artifact(self.package, self.processed)
+        return popen
+
+    def _assert_processed(self):
+        with zipfile.ZipFile(self.processed) as zf:
+            self.assertEqual(
+                zf.namelist(),
+                [
+                    "bin/dependentlibs.list",
+                    "bin/libxul.so",
+                    "bin/gmp-clearkey/0.1/libclearkey.so",
+                ],
+            )
+            self.assertEqual(zf.read("bin/libxul.so"), b"xul" * 100000)
+            self.assertEqual(zf.getinfo("bin/libxul.so").external_attr >> 16, 0o100755)
+
+    @unittest.skipUnless(shutil.which("xz"), "needs the xz tool")
+    def test_with_xz_tool(self):
+        popen = self._process()
+        self.assertEqual(popen.call_count, 1)
+        self.assertEqual(popen.call_args.args[0][0], shutil.which("xz"))
+        self._assert_processed()
+
+    def test_without_xz_tool(self):
+        with mock.patch("shutil.which", return_value=None):
+            popen = self._process()
+        popen.assert_not_called()
+        self._assert_processed()
+
+    @unittest.skipUnless(shutil.which("xz"), "needs the xz tool")
+    def test_xz_failure_after_the_end_of_the_tar_archive(self):
+        # The whole tar archive is decompressed, so only xz's exit status
+        # tells that the file is corrupted.
+        with open(self.package, "ab") as fh:
+            fh.write(b"garbage")
+        with self.assertRaises(subprocess.CalledProcessError):
+            self._process()
+
+
+class TestWinPackageArtifact(TestCase):
+    def test_win_package(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            package = os.path.join(tmpdir, "target.zip")
+            with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("firefox/firefox.exe", b"exe")
+                zf.writestr("firefox/omni.ja", b"omni")
+                zf.writestr("firefox/gmp-clearkey/0.1/clearkey.dll", b"ck")
+                zf.writestr("firefox/xul.dll", os.urandom(100000))
+
+            extracted = []
+
+            @contextmanager
+            def record_extract(name, text, log=None):
+                extracted.append(text)
+                yield
+
+            # With a single thread, the members are extracted in the order
+            # they are submitted.
+            with mock.patch(
+                "mozbuild.artifacts.ThreadPoolExecutor",
+                functools.partial(ThreadPoolExecutor, max_workers=1),
+            ), mock.patch("mozbuild.artifacts.build_marker", record_extract):
+                WinArtifactJob().process_artifact(package, package + ".jar")
+
+            self.assertEqual(extracted[0], "bin/xul.dll")
+            with zipfile.ZipFile(package + ".jar") as zf, zipfile.ZipFile(
+                package
+            ) as original:
+                self.assertEqual(
+                    zf.namelist(),
+                    [
+                        "bin/firefox.exe",
+                        "bin/gmp-clearkey/0.1/clearkey.dll",
+                        "bin/xul.dll",
+                    ],
+                )
+                self.assertEqual(
+                    zf.read("bin/xul.dll"), original.read("firefox/xul.dll")
+                )
+
+    def test_win_package_without_matching_member(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            package = os.path.join(tmpdir, "target.zip")
+            with zipfile.ZipFile(package, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.writestr("firefox/omni.ja", b"omni")
+            with self.assertRaisesRegex(ValueError, "Archive format changed!"):
+                WinArtifactJob().process_artifact(package, package + ".jar")
+            self.assertFalse(os.path.exists(package + ".jar"))
 
 
 class TestTestArtifactPatterns(TestCase):
@@ -373,6 +494,74 @@ class TestShallowCloneRevisions(TestCase):
 
         self.assertEqual(revs, ["a", "b"])
         self.assertEqual(fetches, [])
+
+
+class TestArtifactBuildJob(TestCase):
+    NOT_FOUND = TaskclusterRestFailure("not found", None, status_code=404)
+
+    def make_artifacts(self, substs, job=None):
+        tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(tmpdir.cleanup)
+        return Artifacts(
+            "mozilla-central",
+            {"TARGET_CPU": "x86_64", **substs},
+            {"XP_LINUX": 1},
+            job,
+            git="git",
+            cache_dir=tmpdir.name,
+        )
+
+    def test_job_from_build_configuration(self):
+        artifacts = self.make_artifacts({"MOZ_ARTIFACT_JOB": "linux64-gcc-opt"})
+        self.assertEqual(artifacts._job, "linux64-gcc-opt")
+        self.assertIsInstance(artifacts._artifact_job, LinuxArtifactJob)
+
+    def test_unknown_platform_is_rejected(self):
+        with self.assertRaisesRegex(UserError, "Unknown platform in job"):
+            self.make_artifacts({}, job="solaris-opt")
+
+    def test_job_for_different_os_is_rejected(self):
+        with self.assertRaisesRegex(UserError, "doesn't match the target OS"):
+            self.make_artifacts({"MOZ_ARTIFACT_JOB": "android-aarch64-opt"})
+
+    @mock.patch("mozbuild.artifacts.get_taskcluster_client")
+    def test_non_default_job_tries_plain_index(self, client):
+        client.return_value.findTask.side_effect = self.NOT_FOUND
+        with tempfile.TemporaryDirectory() as tmpdir, self.assertRaises(ValueError):
+            TaskCache(tmpdir, skip_cache=True).artifacts(
+                "mozilla-central", "linux64-gcc-opt", GeckoJobConfiguration, "REV"
+            )
+        client.return_value.findTask.assert_any_call(
+            "gecko.v2.mozilla-central.revision.REV.firefox.linux64-gcc-opt"
+        )
+
+    @mock.patch("mozbuild.artifacts.get_taskcluster_client")
+    def test_unknown_job_is_rejected(self, client):
+        client.return_value.findTask.side_effect = self.NOT_FOUND
+        artifacts = self.make_artifacts({"MOZ_ARTIFACT_JOB": "linux64-nosuch-opt"})
+        with self.assertRaisesRegex(UserError, "Unknown build job"):
+            artifacts._check_job_is_indexed(["mozilla-central"])
+
+    @mock.patch("mozbuild.artifacts.get_taskcluster_client")
+    def test_indexed_job_is_accepted(self, client):
+        client.return_value.findTask.side_effect = [self.NOT_FOUND, {"taskId": "FOUND"}]
+        artifacts = self.make_artifacts({"MOZ_ARTIFACT_JOB": "linux64-gcc-opt"})
+        artifacts._check_job_is_indexed(["mozilla-central"])
+
+    @mock.patch("mozbuild.artifacts.get_taskcluster_client")
+    def test_listed_job_makes_no_index_call(self, client):
+        artifacts = self.make_artifacts({"MOZ_ARTIFACT_JOB": "linux64-aarch64-opt"})
+        artifacts._check_job_is_indexed(["mozilla-central"])
+        client.assert_not_called()
+
+    @mock.patch.object(Artifacts, "check_git_output")
+    @mock.patch("mozbuild.artifacts.get_taskcluster_client")
+    def test_pinned_revision_rejects_unknown_job(self, client, git):
+        client.return_value.findTask.side_effect = self.NOT_FOUND
+        git.side_effect = subprocess.CalledProcessError(1, "")
+        artifacts = self.make_artifacts({"MOZ_ARTIFACT_JOB": "linux64-nosuch-opt"})
+        with self.assertRaisesRegex(UserError, "Unknown build job .* try"):
+            artifacts.install_from_revset("a" * 40, "distdir")
 
 
 if __name__ == "__main__":

@@ -27,6 +27,8 @@ const SELECTABLE_ELEMENT_SELECTOR = "[role=button], [selectable], a";
 const KEYBOARD_SELECTABLE_ELEMENT_SELECTOR =
   '[role=button]:not([keyboard-inaccessible]):not([aria-disabled="true"]), [selectable], a';
 
+const ACORN_ICON_REGEX = /^chrome:\/\/(?!activity-stream\/)/;
+
 const RESULT_MENU_COMMANDS = {
   DISMISS: "dismiss",
   HELP: "help",
@@ -398,7 +400,8 @@ export class UrlbarView {
         }
         if (
           result.source == UrlbarShared.RESULT_SOURCE.OTHER_LOCAL &&
-          result.heuristic
+          (result.heuristic ||
+            result.providerName == "UrlbarProviderSearchModeUrl")
         ) {
           return "visiturl";
         }
@@ -1295,7 +1298,7 @@ export class UrlbarView {
   #l10nCache;
   /** @type {?SelectableElement} */
   #mousedownSelectedElement;
-  /** @type {?object} */
+  /** @type {?WeakKey} */
   #openPanelInstance = null;
   #oneOffSearchButtons;
   #overflowObserver;
@@ -2645,7 +2648,7 @@ export class UrlbarView {
     let favicon = /** @type {HTMLImageElement} */ (
       item._elements.get("favicon")
     );
-    favicon.src = this.#iconForResult(result);
+    this.#updateIconForResult(item, favicon, result);
 
     let title = item._elements.get("title");
     this.#setResultTitle(result, title);
@@ -3008,6 +3011,12 @@ export class UrlbarView {
         );
       }
     }
+
+    let icon = item._content.querySelector(":scope > .urlbarView-favicon");
+    item.toggleAttribute(
+      "acorn-icon",
+      ACORN_ICON_REGEX.test(icon?.getAttribute("src") ?? "")
+    );
   }
 
   /**
@@ -3101,7 +3110,7 @@ export class UrlbarView {
     let favicon = /** @type {HTMLImageElement} */ (
       item._elements.get("favicon")
     );
-    favicon.src = this.#iconForResult(result);
+    this.#updateIconForResult(item, favicon, result);
     if (result.richSuggestionIconSize) {
       let iconSize = String(result.richSuggestionIconSize);
       item.setAttribute("icon-size", iconSize);
@@ -3283,6 +3292,12 @@ export class UrlbarView {
     return label;
   }
 
+  #updateIconForResult(item, favicon, result, iconOverride = null) {
+    let src = this.#iconForResult(result, iconOverride);
+    favicon.src = src;
+    item.toggleAttribute("acorn-icon", ACORN_ICON_REGEX.test(src));
+  }
+
   /**
    * Returns the group label to use for a row. Designed to be called iteratively
    * over each row.
@@ -3330,7 +3345,13 @@ export class UrlbarView {
       return { id: "urlbar-group-shortcuts" };
     }
 
-    if (!this.#queryContext?.searchString || row.result.heuristic) {
+    if (
+      !this.#queryContext?.searchString ||
+      row.result.heuristic ||
+      // The result to visit a URL typed in search mode goes with the heuristic
+      // search for it.
+      row.result.providerName == "UrlbarProviderSearchModeUrl"
+    ) {
       return null;
     }
 
@@ -3462,7 +3483,11 @@ export class UrlbarView {
       // Keep the selected row in view in the inputs whose results list is
       // scrollable. `block: "nearest"` is a no-op when the row is already
       // visible. Scoped to those to avoid changing classic urlbar behavior.
-      if (["smartbar", "newtab_searchbar"].includes(this.input.sapName)) {
+      if (
+        ["smartbar", "newtab_searchbar", "private_newtab_searchbar"].includes(
+          this.input.sapName
+        )
+      ) {
         (row ?? element).scrollIntoView({ block: "nearest" });
       }
     }
@@ -4841,7 +4866,7 @@ export class UrlbarView {
         // icon, then make sure the result now uses the new engine's icon or
         // failing that the default icon.  If we changed it back to the original
         // engine, go back to the original or default icon.
-        favicon.src = this.#iconForResult(result, iconOverride);
+        this.#updateIconForResult(item, favicon, result, iconOverride);
       }
     }
   }

@@ -267,7 +267,10 @@ ChromeUtils.defineLazyGetter(
   LoginManagerAuthPromptFactory.prototype,
   "log",
   () => {
-    let logger = lazy.LoginHelper.createLogger("LoginManagerAuthPromptFactory");
+    let logger = console.createInstance({
+      logModule: "LoginManagerAuthPromptFactory",
+      maxLogLevelPref: "signon.loglevel",
+    });
     return logger.log.bind(logger);
   }
 );
@@ -303,20 +306,6 @@ LoginManagerAuthPrompter.prototype = {
   _factory: null,
   _chromeWindow: null,
   _browser: null,
-
-  __strBundle: null, // String bundle for L10N
-  get _strBundle() {
-    if (!this.__strBundle) {
-      this.__strBundle = Services.strings.createBundle(
-        "chrome://passwordmgr/locale/passwordmgr.properties"
-      );
-      if (!this.__strBundle) {
-        throw new Error("String bundle for Login Manager not present!");
-      }
-    }
-
-    return this.__strBundle;
-  },
 
   // Whether we are in private browsing mode
   get _inPrivateBrowsing() {
@@ -957,24 +946,6 @@ LoginManagerAuthPrompter.prototype = {
   },
 
   /**
-   * Can be called as:
-   *   _getLocalizedString("key1");
-   *   _getLocalizedString("key2", ["arg1"]);
-   *   _getLocalizedString("key3", ["arg1", "arg2"]);
-   *   (etc)
-   *
-   * Returns the localized string for the specified key,
-   * formatted if required.
-   *
-   */
-  _getLocalizedString(key, formatArgs) {
-    if (formatArgs) {
-      return this._strBundle.formatStringFromName(key, formatArgs);
-    }
-    return this._strBundle.GetStringFromName(key);
-  },
-
-  /**
    * Sanitizes the specified username, by stripping quotes and truncating if
    * it's too long. This helps prevent an evil site from messing with the
    * "save password?" prompt too much.
@@ -1088,6 +1059,9 @@ LoginManagerAuthPrompter.prototype = {
 }; // end of LoginManagerAuthPrompter implementation
 
 ChromeUtils.defineLazyGetter(LoginManagerAuthPrompter.prototype, "log", () => {
-  let logger = lazy.LoginHelper.createLogger("LoginManagerAuthPrompter");
+  let logger = console.createInstance({
+    logModule: "LoginManagerAuthPrompter",
+    maxLogLevelPref: "signon.loglevel",
+  });
   return logger.log.bind(logger);
 });

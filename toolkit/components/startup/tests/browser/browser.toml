@@ -11,3 +11,8 @@ support-files = [
 ["browser_bug537449.js"]
 
 ["browser_crash_detection.js"]
+
+["browser_launchNewInstance_macOS.js"]
+run-if = ["os == 'mac'"]
+
+["browser_quit_request_chokepoints.js"]

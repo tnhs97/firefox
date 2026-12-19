@@ -6,7 +6,7 @@
 /**
  * The current SQLite database schema version
  */
-export const CURRENT_SCHEMA_VERSION = 13;
+export const CURRENT_SCHEMA_VERSION = 14;
 
 /**
  * The name of the SQLite database file
@@ -17,6 +17,10 @@ export const DB_FILE_NAME = "chat-store.sqlite";
  * Preference branch for the Chat storage location
  */
 export const PREF_BRANCH = "browser.smartwindow.chatHistory";
+
+export const AIWINDOW_TOPIC = Object.freeze({
+  CONVERSATION_SAVED: "smartwindow-conversation-saved",
+});
 
 export {
   CONVERSATION_STATUS,

@@ -19,6 +19,7 @@ const lazy = XPCOMUtils.declareLazy({
     "moz-src:///toolkit/components/search/OpenSearchLoader.sys.mjs",
   PlacesUtils: "resource://gre/modules/PlacesUtils.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
+  Sanitizer: "resource:///modules/Sanitizer.sys.mjs",
   SearchService: "moz-src:///toolkit/components/search/SearchService.sys.mjs",
   SearchUIUtils: "moz-src:///browser/components/search/SearchUIUtils.sys.mjs",
   UrlbarPrefs: "moz-src:///browser/components/urlbar/UrlbarPrefs.sys.mjs",
@@ -290,14 +291,16 @@ class ProviderContextualSearch extends ActionsProvider {
     }
 
     let db = await lazy.PlacesUtils.promiseLargeCacheDBConnection();
-    let rows = await db.executeCached(
-      `
-      SELECT 1 FROM moz_places
-        WHERE rev_host BETWEEN get_unreversed_host(:host || '.') || '.' AND get_unreversed_host(:host || '.') || '/'
-        AND (foreign_count > 0
-          OR last_visit_date > strftime('%s','now','localtime','start of day','-30 days','utc') * 1000000)
-      LIMIT 1;`,
-      { host }
+    let rows = await lazy.PlacesUtils.runInLargeCacheDBCriticalSection(() =>
+      db.executeCached(
+        `
+        SELECT 1 FROM moz_places
+          WHERE rev_host BETWEEN get_unreversed_host(:host || '.') || '.' AND get_unreversed_host(:host || '.') || '/'
+          AND (foreign_count > 0
+            OR last_visit_date > strftime('%s','now','localtime','start of day','-30 days','utc') * 1000000)
+        LIMIT 1;`,
+        { host }
+      )
     );
 
     let visited = !!rows.length;
@@ -315,11 +318,9 @@ class ProviderContextualSearch extends ActionsProvider {
     // If we do not store history we cannot check whether an engine has been
     // visited, in that case we show the engines when matching.
     return (
-      Services.prefs.getBoolPref("places.history.enabled", true) &&
-      !(
-        Services.prefs.getBoolPref("privacy.clearOnShutdown.history") ||
-        lazy.PrivateBrowsingUtils.permanentPrivateBrowsing
-      )
+      !Services.prefs.getBoolPref("places.history.enabled", true) ||
+      lazy.PrivateBrowsingUtils.permanentPrivateBrowsing ||
+      lazy.Sanitizer.willClearOnShutdown("browsingHistoryAndDownloads")
     );
   }
 

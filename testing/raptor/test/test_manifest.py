@@ -2,6 +2,7 @@ import json
 import os
 import re
 import sys
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 from urllib.parse import parse_qs, urlsplit
 
@@ -10,9 +11,9 @@ import mozunit
 import pytest
 
 # need this so raptor imports work both from /raptor and via mach
-here = os.path.abspath(os.path.dirname(__file__))
+here = Path(__file__).absolute().parent
 
-raptor_dir = os.path.join(os.path.dirname(here), "raptor")
+raptor_dir = str(here.parent / "raptor")
 sys.path.insert(0, raptor_dir)
 
 import manifest
@@ -294,6 +295,40 @@ def test_get_raptor_test_list_extra_profiler_run_enabled(mock_info, create_args)
 
 
 @patch("logger.logger.RaptorLogger.info")
+@pytest.mark.parametrize(
+    "test, cold, browser_cycles, expected",
+    [
+        ("speedometer3", False, None, 25),
+        # Tests that already run more browser cycles than that keep them.
+        ("amazon", True, None, 25),
+        # The command line still has the last word.
+        ("speedometer3", False, 3, 3),
+        # These don't restart the browser, so there are no cycles to add.
+        ("amazon", False, None, 1),
+        ("stylebench", False, None, 1),
+    ],
+)
+def test_get_raptor_test_list_detect_mode_browser_cycles(
+    mock_info, create_args, test, cold, browser_cycles, expected
+):
+    settings = {
+        "test": test,
+        "cold": cold,
+        "etw_profile": False,
+        "samply_profile": False,
+        "perf_profile": False,
+        "simpleperf": False,
+    }
+    args = create_args(
+        browser_cycles=browser_cycles, detect_mode="sequence", **settings
+    )
+
+    test_list = get_raptor_test_list(args, mozinfo.os)
+    assert len(test_list) == 1
+    assert test_list[0]["browser_cycles"] == expected
+
+
+@patch("logger.logger.RaptorLogger.info")
 def test_get_raptor_test_list_extra_profiler_run_disabled(mock_info, create_args):
     args = create_args(test="amazon", browser_cycles=1)
 
@@ -566,7 +601,7 @@ def _write_and_load(tmp_path, details, oskey="linux"):
     args = MagicMock(host="127.0.0.1")
     with patch("manifest.tests_dir", str(tmp_path)):
         write_test_settings_json(args, details, oskey)
-    with open(os.path.join(str(tmp_path), "json", details["name"] + ".json")) as fh:
+    with open(tmp_path / "json" / (details["name"] + ".json")) as fh:
         return json.load(fh)["raptor-options"]
 
 
@@ -659,7 +694,7 @@ def test_write_test_settings_json_scenario(tmp_path, extra, expected_background)
 
 def test_write_test_settings_json_existing_dir(tmp_path):
     """Check that settings are written when the json directory already exists."""
-    os.mkdir(os.path.join(str(tmp_path), "json"))
+    (tmp_path / "json").mkdir()
     details = _settings_details(type="benchmark")
 
     options = _write_and_load(tmp_path, details)
@@ -717,15 +752,15 @@ def test_get_raptor_test_list_manifest_match(tmp_path, create_args):
     """Check that a manifest file name selects all of its subtests."""
     args = create_args(test="suite", browser_cycles=None)
     available = [
-        _entry(name="one", manifest=os.path.join("dir", "suite.toml")),
-        _entry(name="two", manifest=os.path.join("dir", "suite.toml")),
-        _entry(name="three", manifest=os.path.join("dir", "other.toml")),
+        _entry(name="one", manifest=str(Path("dir", "suite.toml"))),
+        _entry(name="two", manifest=str(Path("dir", "suite.toml"))),
+        _entry(name="three", manifest=str(Path("dir", "other.toml"))),
     ]
 
     test_list = _run_test_list(tmp_path, args, available)
 
     assert [t["name"] for t in test_list] == ["one", "two"]
-    assert sorted(os.listdir(os.path.join(str(tmp_path), "json"))) == [
+    assert sorted(os.listdir(tmp_path / "json")) == [
         "one.json",
         "two.json",
     ]
@@ -857,9 +892,7 @@ def test_get_raptor_test_list_live_sites_youtube_and_hero(tmp_path, create_args)
     assert test_list[0]["page_timeout"] == 1000 * manifest.LIVE_SITE_TIMEOUT_MULTIPLIER
     assert test_list[0]["measure"] == ["fcp"]
     assert "hero" not in test_list[0]
-    assert os.path.exists(
-        os.path.join(str(tmp_path), "json", "raptor-youtube-playback-h264-live.json")
-    )
+    assert (tmp_path / "json" / "raptor-youtube-playback-h264-live.json").exists()
 
 
 def test_get_raptor_test_list_playback_pageset_transformed(tmp_path, create_args):
@@ -885,7 +918,7 @@ def test_get_raptor_test_list_browsertime_manifest_requires_browsertime(
 ):
     """Check that browsertime manifests fail without --browsertime."""
     args = create_args(test="synthetic", browsertime=False, browser_cycles=None)
-    available = [_entry(manifest=os.path.join("browsertime", "synthetic.toml"))]
+    available = [_entry(manifest=str(Path("browsertime", "synthetic.toml")))]
 
     with pytest.raises(
         Exception, match="^synthetic test can only be run with --browsertime$"
@@ -934,7 +967,7 @@ def test_get_raptor_test_list_invalid_test_last_removed(tmp_path, create_args):
     test_list = _run_test_list(tmp_path, args, [valid, invalid])
 
     assert [t["name"] for t in test_list] == ["good"]
-    assert os.listdir(os.path.join(str(tmp_path), "json")) == ["good.json"]
+    assert os.listdir(tmp_path / "json") == ["good.json"]
 
 
 if __name__ == "__main__":

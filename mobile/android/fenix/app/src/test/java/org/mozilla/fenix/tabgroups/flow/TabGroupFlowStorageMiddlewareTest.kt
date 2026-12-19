@@ -20,6 +20,8 @@ import mozilla.components.browser.state.state.createTab
 import mozilla.components.browser.state.store.BrowserStore
 import mozilla.components.concept.engine.utils.ABOUT_HOME_URL
 import mozilla.components.feature.session.SessionUseCases
+import mozilla.components.feature.tab.settings.data.TabSettings
+import mozilla.components.feature.tab.settings.fakes.FakeTabSettingsRepository
 import mozilla.components.feature.tabdata.coordinator.DefaultTabDataCoordinator
 import mozilla.components.feature.tabgroups.storage.data.TabGroup
 import mozilla.components.feature.tabgroups.storage.data.TabGroupData
@@ -30,6 +32,7 @@ import mozilla.components.support.utils.FakeDateTimeProvider
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.mozilla.fenix.components.AppStore
+import org.mozilla.fenix.components.metrics.MetricsUtils.TabGroupAccessPoint
 import org.mozilla.fenix.components.tabs.DefaultTabRepository
 import org.mozilla.fenix.components.usecases.FenixBrowserUseCases
 import org.mozilla.fenix.tabstray.data.TabGroupTheme
@@ -253,7 +256,11 @@ class TabGroupFlowStorageMiddlewareTest {
             val store =
                 createStore(
                     repository = repository,
-                    entryPoint = TabGroupFlowEntryPoint.EditGroup(groupId = GROUP_ID),
+                    entryPoint =
+                        TabGroupFlowEntryPoint.EditGroup(
+                            groupId = GROUP_ID,
+                            accessPoint = TabGroupAccessPoint.GROUP_STRIP,
+                        ),
                     formState = TabGroupFormState(tabGroupId = GROUP_ID, name = "Renamed", theme = TabGroupTheme.Pink),
                 )
 
@@ -487,8 +494,10 @@ class TabGroupFlowStorageMiddlewareTest {
                         fenixBrowserUseCases = fenixBrowserUseCases,
                     ),
                 tabGroupRepository = repository,
-                isInactiveTabsEnabled = { false },
-                isTabGroupsEnabled = { true },
+                tabSettingsRepository =
+                    FakeTabSettingsRepository(
+                        initialSettingsSnapshot = TabSettings(tabGroupsEnabled = true, inactiveTabsEnabled = false)
+                    ),
                 scope = backgroundScope,
                 dispatcher = StandardTestDispatcher(testScheduler),
                 dateTimeProvider = fakeDateTimeProvider,

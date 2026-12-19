@@ -85,6 +85,15 @@ static_libs=0
 clang_cl=0
 
 gyp_params=(--depth="$cwd" --generator-output=".")
+
+relative_to_cwd()
+{
+    local py
+    for py in "$python" python3 python; do
+        [ -n "$py" ] && command -v "$py" >/dev/null 2>&1 && break
+    done
+    "$py" -c 'import os, sys; print(os.path.relpath(sys.argv[1], sys.argv[2]))' "$1" "$cwd"
+}
 ninja_params=()
 
 # Assume that MSVC is wanted if this is running on windows.
@@ -120,6 +129,8 @@ while [ $# -gt 0 ]; do
         --android-api=*) android_api="${1#*=}" ;;
         --ios-sdk=*) ios_sdk="${1#*=}" ;;
         --ios-version-min=*) ios_version_min="${1#*=}" ;;
+        --macos-sdk=*) macos_sdk="${1#*=}" ;;
+        --macos-version-min=*) macos_version_min="${1#*=}" ;;
         --clang) export CC=clang; export CCC=clang++; export CXX=clang++; msvc=0 ;;
         --gcc) export CC=gcc; export CCC=g++; export CXX=g++; msvc=0 ;;
         --msvc) msvc=1 ;;
@@ -190,15 +201,19 @@ case "$target_os" in
     "") ;;
     android) source "$cwd/coreconf/android.sh" ;;
     ios) source "$cwd/coreconf/ios.sh" ;;
+    macos) source "$cwd/coreconf/macos.sh" ;;
     *)
-        echo "Unknown --target-os: $target_os; use android or ios." 1>&2
+        echo "Unknown --target-os: $target_os; use android, ios or macos." 1>&2
         exit 2
         ;;
 esac
 
+# Detected once here, as the gyp files would otherwise run the script in
+# each directory.
+host_arch=$(${python:-python3} "$cwd/coreconf/detect_host_arch.py")
+gyp_params+=(-Dhost_arch="$host_arch")
 if [ -z "$target_arch" ]; then
     # Assume that the target architecture is the same as the host by default.
-    host_arch=$(${python:-python3} "$cwd/coreconf/detect_host_arch.py")
     target_arch=$host_arch
 fi
 
@@ -269,7 +284,9 @@ fi
 target_dir="$cwd/out/$target$out_dir_suffix"
 mkdir -p "$target_dir"
 dist_dir=$(mkdir -p "$dist_dir"; cd "$dist_dir"; pwd -P)
-gyp_params+=(-Dnss_dist_dir="$dist_dir")
+# Pass include directories to gyp relative to the checkout, so that compile
+# commands carry no absolute paths and compiler caches hit across checkouts.
+gyp_params+=(-Dnss_dist_dir="<(DEPTH)/$(relative_to_cwd "$dist_dir")")
 
 # This saves a canonical representation of arguments that we are passing to gyp
 # or the NSPR build so that we can work out if a rebuild is needed.
@@ -312,7 +329,9 @@ if check_config "$nspr_config" \
     rebuild_nspr=1
 fi
 
-if check_config "$gyp_config" "$(Q "${gyp_params[@]}")" gyp_format="$gyp_format"; then
+if check_config "$gyp_config" "$(Q "${gyp_params[@]}")" gyp_format="$gyp_format" \
+                 CPPFLAGS="$(Q "$CPPFLAGS")" CFLAGS="$(Q "$CFLAGS")" \
+                 CXXFLAGS="$(Q "$CXXFLAGS")" LDFLAGS="$(Q "$LDFLAGS")"; then
     rebuild_gyp=1
 fi
 
@@ -416,6 +435,13 @@ generate_pkg_config()
                "${dump_params[@]}" "$cwd/nss.gyp" &&
            static_libs_flags=$(${python:-python3} "$cwd/coreconf/static_libs.py" \
                "$target_dir/dump.json" "$obj_dir/lib"); then
+            # The archives refer to one another in cycles, which GNU ld can't
+            # resolve in a single pass. Group them, as gyp does when it links
+            # NSS's own executables; ld64 and link.exe don't need this.
+            case "${target_os:-$platform}" in
+                Linux|FreeBSD|NetBSD|OpenBSD|DragonFly)
+                    static_libs_flags="-Wl,--start-group $static_libs_flags -Wl,--end-group" ;;
+            esac
             sed -e "s|%prefix%|$obj_dir|g" \
                 -e "s|%exec_prefix%|\${prefix}|g" \
                 -e "s|%libdir%|\${exec_prefix}/lib|g" \

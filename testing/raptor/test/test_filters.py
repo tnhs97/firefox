@@ -3,16 +3,16 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import math
-import os
 import sys
+from pathlib import Path
 
 import mozunit
 import pytest
 
 # need this so raptor imports work both from /raptor and via mach
-here = os.path.abspath(os.path.dirname(__file__))
+here = Path(__file__).absolute().parent
 
-raptor_dir = os.path.join(os.path.dirname(here), "raptor")
+raptor_dir = str(here.parent / "raptor")
 sys.path.insert(0, raptor_dir)
 
 import filters
@@ -84,7 +84,6 @@ def test_registry_contains_all_filters():
         "ignore_max",
         "ignore_min",
         "ignore_negative",
-        "v8_subtest",
     }
 
 
@@ -266,25 +265,6 @@ def test_ignore_negative(series, expected):
     original = list(series)
     assert filters.ignore_negative(series) == expected
     assert series == original
-
-
-@pytest.mark.parametrize(
-    "name, series, expected",
-    [
-        ("Splay", [4.0, 16.0], 81491.0 / 8.0),
-        ("Richards", [35302.0], 1.0),
-        ("Encrypt", [1.0, 100.0], 266181.0 / 10.0),
-    ],
-)
-def test_v8_subtest(name, series, expected):
-    """Check that v8_subtest divides the reference score by the geometric mean."""
-    assert filters.v8_subtest(series, name) == pytest.approx(expected)
-
-
-def test_v8_subtest_unknown_name_raises():
-    """Check that v8_subtest raises KeyError for an unknown benchmark name."""
-    with pytest.raises(KeyError):
-        filters.v8_subtest([1.0], "Crypto")
 
 
 if __name__ == "__main__":

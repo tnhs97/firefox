@@ -294,6 +294,18 @@ void nsTreeBodyFrame::Init(nsIContent* aContent, nsContainerFrame* aParent,
   }
 }
 
+// FIXME(emilio): This is rather insane. The XULTreeElement already has a view
+// reference, we should just use that and not mess around with it from
+// nsTreeBodyFrame.
+static void ClearViewTreeReference(nsITreeView* aView) {
+  nsCOMPtr<nsITreeSelection> sel;
+  aView->GetSelection(getter_AddRefs(sel));
+  if (sel) {
+    sel->SetTree(nullptr);
+  }
+  aView->SetTree(nullptr);
+}
+
 void nsTreeBodyFrame::Destroy(DestroyContext& aContext) {
   if (mScrollbarActivity) {
     mScrollbarActivity->Destroy();
@@ -311,24 +323,15 @@ void nsTreeBodyFrame::Destroy(DestroyContext& aContext) {
     mColumns->SetTree(nullptr);
   }
 
-  RefPtr tree = mTree;
-
-  if (nsCOMPtr<nsITreeView> view = std::move(mView)) {
-    nsCOMPtr<nsITreeSelection> sel;
-    view->GetSelection(getter_AddRefs(sel));
-    if (sel) {
-      sel->SetTree(nullptr);
-    }
-    view->SetTree(nullptr);
-  }
-
-  // Make this call now because view->SetTree can run js which can undo this
-  // call.
-  if (tree) {
-    tree->BodyDestroyed(mTopRowIndex);
-  }
-  if (mTree && mTree != tree) {
+  if (mTree) {
     mTree->BodyDestroyed(mTopRowIndex);
+  }
+
+  // Clear the tree reference from our view.
+  if (mView) {
+    nsContentUtils::AddScriptRunner(NS_NewRunnableFunction(
+        "nsTreeBodyFrame::Destroy",
+        [view = nsCOMPtr{mView.forget()}] { ClearViewTreeReference(view); }));
   }
 
   SimpleXULLeafFrame::Destroy(aContext);
@@ -469,14 +472,7 @@ nsresult nsTreeBodyFrame::SetView(nsITreeView* aView) {
   nsCOMPtr<nsITreeView> oldView = std::move(mView);
   if (oldView) {
     AutoWeakFrame weakFrame(this);
-
-    nsCOMPtr<nsITreeSelection> sel;
-    oldView->GetSelection(getter_AddRefs(sel));
-    if (sel) {
-      sel->SetTree(nullptr);
-    }
-    oldView->SetTree(nullptr);
-
+    ClearViewTreeReference(oldView);
     NS_ENSURE_STATE(weakFrame.IsAlive());
 
     // Only reset the top row index and delete the columns if we had an old
@@ -2436,7 +2432,8 @@ class nsDisplayTreeBody final : public nsPaintedDisplayItem {
   void Paint(nsDisplayListBuilder* aBuilder, gfxContext* aCtx) override {
     MOZ_ASSERT(aBuilder);
     (void)static_cast<nsTreeBodyFrame*>(mFrame)->PaintTreeBody(
-        *aCtx, GetPaintRect(aBuilder, aCtx), ToReferenceFrame(), aBuilder);
+        *aCtx, GetPaintRect(aBuilder, aCtx), ToReferenceFrame(),
+        aBuilder->UseHighQualityScaling());
   }
 
   NS_DISPLAY_DECL_NAME("XULTreeBody", TYPE_XUL_TREE_BODY)
@@ -2461,9 +2458,7 @@ void nsTreeBodyFrame::BuildDisplayList(nsDisplayListBuilder* aBuilder,
   // Handles painting our background, border, and outline.
   SimpleXULLeafFrame::BuildDisplayList(aBuilder, aLists);
 
-  // Bail out now if there's no view or we can't run script because the
-  // document is a zombie
-  if (!mView || !GetContent()->GetComposedDoc()->GetWindow()) {
+  if (!ShouldDisplayTreeBody()) {
     return;
   }
 
@@ -2471,10 +2466,12 @@ void nsTreeBodyFrame::BuildDisplayList(nsDisplayListBuilder* aBuilder,
   aLists.Content()->AppendToTop(item);
 }
 
+bool nsTreeBodyFrame::ShouldDisplayTreeBody() const { return !!mView; }
+
 ImgDrawResult nsTreeBodyFrame::PaintTreeBody(gfxContext& aRenderingContext,
                                              const nsRect& aDirtyRect,
                                              nsPoint aPt,
-                                             nsDisplayListBuilder* aBuilder) {
+                                             bool aHighQualityScaling) {
   // Update our available height and our page count.
   CalcInnerBox();
 
@@ -2533,7 +2530,7 @@ ImgDrawResult nsTreeBodyFrame::PaintTreeBody(gfxContext& aRenderingContext,
     if (dirtyRect.IntersectRect(aDirtyRect, rowRect + aPt) &&
         rowRect.y < (mInnerBox.y + mInnerBox.height)) {
       result &= PaintRow(i, rowRect + aPt, PresContext(), aRenderingContext,
-                         aDirtyRect, aPt, aBuilder);
+                         aDirtyRect, aPt, aHighQualityScaling);
     }
   }
 
@@ -2596,7 +2593,7 @@ ImgDrawResult nsTreeBodyFrame::PaintRow(int32_t aRowIndex,
                                         nsPresContext* aPresContext,
                                         gfxContext& aRenderingContext,
                                         const nsRect& aDirtyRect, nsPoint aPt,
-                                        nsDisplayListBuilder* aBuilder) {
+                                        bool aHighQualityScaling) {
   // We have been given a rect for our row.  We treat this row like a full-blown
   // frame, meaning that it can have borders, margins, padding, and a
   // background.
@@ -2662,9 +2659,9 @@ ImgDrawResult nsTreeBodyFrame::PaintRow(int32_t aRowIndex,
         nsRect checkRect(cellRect.x, originalRowRect.y, cellRect.width,
                          originalRowRect.height);
         if (dirtyRect.IntersectRect(aDirtyRect, checkRect)) {
-          result &=
-              PaintCell(aRowIndex, primaryCol, cellRect, aPresContext,
-                        aRenderingContext, aDirtyRect, primaryX, aPt, aBuilder);
+          result &= PaintCell(aRowIndex, primaryCol, cellRect, aPresContext,
+                              aRenderingContext, aDirtyRect, primaryX, aPt,
+                              aHighQualityScaling);
         }
       }
 
@@ -2734,9 +2731,9 @@ ImgDrawResult nsTreeBodyFrame::PaintRow(int32_t aRowIndex,
         nsRect dirtyRect;
         nscoord dummy;
         if (dirtyRect.IntersectRect(aDirtyRect, checkRect)) {
-          result &=
-              PaintCell(aRowIndex, currCol, cellRect, aPresContext,
-                        aRenderingContext, aDirtyRect, dummy, aPt, aBuilder);
+          result &= PaintCell(aRowIndex, currCol, cellRect, aPresContext,
+                              aRenderingContext, aDirtyRect, dummy, aPt,
+                              aHighQualityScaling);
         }
       }
     }
@@ -2788,7 +2785,7 @@ ImgDrawResult nsTreeBodyFrame::PaintCell(
     int32_t aRowIndex, nsTreeColumn* aColumn, const nsRect& aCellRect,
     nsPresContext* aPresContext, gfxContext& aRenderingContext,
     const nsRect& aDirtyRect, nscoord& aCurrX, nsPoint aPt,
-    nsDisplayListBuilder* aBuilder) {
+    bool aHighQualityScaling) {
   MOZ_ASSERT(aColumn && aColumn->GetFrame(), "invalid column passed");
 
   // Now obtain the properties for our cell.
@@ -2944,7 +2941,7 @@ ImgDrawResult nsTreeBodyFrame::PaintCell(
   if (dirtyRect.IntersectRect(aDirtyRect, iconRect)) {
     result &= PaintImage(aRowIndex, aColumn, iconRect, aPresContext,
                          aRenderingContext, aDirtyRect, remainingWidth, currX,
-                         aBuilder);
+                         aHighQualityScaling);
   }
 
   // Now paint our element, but only if we aren't a cycler column.
@@ -3065,7 +3062,7 @@ ImgDrawResult nsTreeBodyFrame::PaintImage(
     int32_t aRowIndex, nsTreeColumn* aColumn, const nsRect& aImageRect,
     nsPresContext* aPresContext, gfxContext& aRenderingContext,
     const nsRect& aDirtyRect, nscoord& aRemainingWidth, nscoord& aCurrX,
-    nsDisplayListBuilder* aBuilder) {
+    bool aHighQualityScaling) {
   MOZ_ASSERT(aColumn && aColumn->GetFrame(), "invalid column passed");
 
   bool isRTL = StyleVisibility()->mDirection == StyleDirection::Rtl;
@@ -3207,7 +3204,7 @@ ImgDrawResult nsTreeBodyFrame::PaintImage(
                                               styleEffects->mOpacity);
     }
 
-    uint32_t drawFlags = aBuilder && aBuilder->UseHighQualityScaling()
+    uint32_t drawFlags = aHighQualityScaling
                              ? imgIContainer::FLAG_HIGH_QUALITY_SCALING
                              : imgIContainer::FLAG_NONE;
     result &= nsLayoutUtils::DrawImage(

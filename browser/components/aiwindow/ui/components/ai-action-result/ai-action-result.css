@@ -42,7 +42,6 @@
   background: transparent;
   border: none;
   color: var(--ai-action-text-color);
-  cursor: pointer;
   display: flex;
   font: inherit;
   gap: var(--space-small);
@@ -52,7 +51,11 @@
   text-align: start;
 }
 
-.action-result-header::after {
+button.action-result-header {
+  cursor: pointer;
+}
+
+button.action-result-header::after {
   background-image: url("chrome://global/skin/icons/arrow-right-12.svg");
   background-size: var(--icon-size);
   background-repeat: no-repeat;
@@ -67,15 +70,15 @@
   transition: transform 150ms ease;
 }
 
-:host([is-expanded]) .action-result-header::after {
+:host([is-expanded]) button.action-result-header::after {
   transform: rotate(90deg);
 }
 
-:host(:dir(rtl)) .action-result-header::after {
+:host(:dir(rtl)) button.action-result-header::after {
   background-image: url("chrome://global/skin/icons/arrow-left-12.svg");
 }
 
-:host(:dir(rtl)[is-expanded]) .action-result-header::after {
+:host(:dir(rtl)[is-expanded]) button.action-result-header::after {
   transform: rotate(-90deg);
 }
 
@@ -84,6 +87,7 @@
      connector (which is centered on the left of the slot). */
   background-position: left center;
   background-repeat: no-repeat;
+  align-self: flex-start;
   flex-shrink: 0;
   height: var(--icon-size);
   width: var(--icon-size);
@@ -196,6 +200,17 @@
   }
 }
 
+.action-result-expanded-row-text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.action-result-expanded-row-detail {
+  font-size: var(--font-size-small);
+  overflow-wrap: anywhere;
+}
+
 .action-result-expanded-row-header {
   align-items: center;
   display: flex;
@@ -217,11 +232,13 @@
   align-self: flex-start;
   --button-border-radius: var(--border-radius-circle);
   --button-font-weight: var(--font-weight);
-  --button-background-color: light-dark(var(--color-violet-0), var(--color-gray-80));
-  --button-background-color-active: light-dark(color-mix(in srgb, var(--color-violet-50) 25%, transparent), color-mix(in srgb, white 15%, transparent));
-  --button-background-color-disabled: var(--color-gray-20);
-  --button-background-color-hover: light-dark(color-mix(in srgb, var(--color-violet-50) 15%, transparent), color-mix(in srgb, white 10%, transparent));
-  --button-background-color-selected: light-dark(color-mix(in srgb, var(--color-violet-50) 25%, transparent), color-mix(in srgb, white 15%, transparent));
+  @media not (forced-colors) {
+    --button-background-color: light-dark(var(--color-violet-0), var(--color-gray-80));
+    --button-background-color-active: light-dark(color-mix(in srgb, var(--color-violet-50) 25%, transparent), color-mix(in srgb, white 15%, transparent));
+    --button-background-color-disabled: var(--color-gray-20);
+    --button-background-color-hover: light-dark(color-mix(in srgb, var(--color-violet-50) 15%, transparent), color-mix(in srgb, white 10%, transparent));
+    --button-background-color-selected: light-dark(color-mix(in srgb, var(--color-violet-50) 25%, transparent), color-mix(in srgb, white 15%, transparent));
+  }
   --button-font-size: var(--font-size-small);
   --button-padding: var(--space-small);
   --button-text-color: var(--smartwindow-brand-accent);

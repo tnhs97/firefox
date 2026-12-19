@@ -66,6 +66,7 @@
 #include "nsHtml5FragmentFastPath.h"
 #include "nsIDocShell.h"
 #include "nsIFrame.h"
+#include "nsIGtkIMETester.h"
 #include "nsIObjectLoadingContent.h"
 #include "nsIWidget.h"
 #include "nsJSEnvironment.h"
@@ -1130,6 +1131,28 @@ nsDOMWindowUtils::SendNativeTouchpadDoubleTap(int32_t aScreenX,
 }
 
 NS_IMETHODIMP
+nsDOMWindowUtils::SendNativeTouchpadPressureStage(
+    int32_t aScreenX, int32_t aScreenY, int32_t aStage,
+    nsISynthesizedEventCallback* aCallback) {
+  if (aStage < 0 || aStage > 2) {
+    return NS_ERROR_INVALID_ARG;
+  }
+
+  nsCOMPtr<nsIWidget> widget = GetWidget();
+  if (!widget) {
+    return NS_ERROR_FAILURE;
+  }
+
+  NS_DispatchToMainThread(NativeInputRunnable::Create(
+      NewRunnableMethod<LayoutDeviceIntPoint, int32_t,
+                        nsISynthesizedEventCallback*>(
+          "nsIWidget::SynthesizeNativeTouchpadPressureStage", widget,
+          &nsIWidget::SynthesizeNativeTouchpadPressureStage,
+          LayoutDeviceIntPoint(aScreenX, aScreenY), aStage, aCallback)));
+  return NS_OK;
+}
+
+NS_IMETHODIMP
 nsDOMWindowUtils::SendNativeTouchpadPan(
     uint32_t aEventPhase, int32_t aScreenX, int32_t aScreenY, double aDeltaX,
     double aDeltaY, int32_t aModifierFlags,
@@ -1148,6 +1171,49 @@ nsDOMWindowUtils::SendNativeTouchpadPan(
           (nsIWidget::TouchpadGesturePhase)aEventPhase,
           LayoutDeviceIntPoint(aScreenX, aScreenY), aDeltaX, aDeltaY,
           aModifierFlags, aCallback)));
+  return NS_OK;
+}
+
+NS_IMETHODIMP nsDOMWindowUtils::AttachGtkIMEEmulator(
+    nsIGtkIMContextEmulator* aEmulator, JSContext* aCx,
+    nsIGtkIMETester** aTester) {
+  MOZ_ASSERT(aEmulator);
+
+  nsPresContext* presContext = GetPresContext();
+  if (NS_WARN_IF(!presContext)) {
+    return NS_ERROR_FAILURE;
+  }
+
+  nsIWidget* widget = presContext->GetTextInputHandlingWidget();
+  if (NS_WARN_IF(!widget)) {
+    return NS_ERROR_FAILURE;
+  }
+
+  nsCOMPtr<nsIGtkIMETester> tester =
+      widget->AttachGtkIMEEmulator(aEmulator, aCx);
+  if (NS_WARN_IF(!tester)) {
+    return NS_ERROR_FAILURE;
+  }
+
+  tester.forget(aTester);
+  return NS_OK;
+}
+
+NS_IMETHODIMP nsDOMWindowUtils::DetachGtkIMEEmulator(
+    nsIGtkIMContextEmulator* aEmulator) {
+  MOZ_ASSERT(aEmulator);
+
+  nsPresContext* presContext = GetPresContext();
+  if (NS_WARN_IF(!presContext)) {
+    return NS_ERROR_FAILURE;
+  }
+
+  nsIWidget* widget = presContext->GetTextInputHandlingWidget();
+  if (NS_WARN_IF(!widget)) {
+    return NS_ERROR_FAILURE;
+  }
+
+  widget->DetachGtkIMEEmulator(aEmulator);
   return NS_OK;
 }
 

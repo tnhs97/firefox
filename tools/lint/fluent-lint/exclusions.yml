@@ -150,6 +150,8 @@ CO01:
         - customkeys-dev-network
         # browser/installer/custom.ftl (terms aren't supported by the installer)
         - un-survey-checkbox-label
+        # browser/updater/updater.ftl (terms aren't supported by the updater)
+        - updater-maintenance-service-description
         # browser/newtab/onboarding.ftl
         - mr1-onboarding-welcome-image-caption
         - mr2022-onboarding-gratitude-subtitle
@@ -188,7 +190,6 @@ CO01:
         - recommended-theme-1
         # toolkit/about/aboutSupport.ftl
         - app-basics-key-mozilla
-        - virtual-monitor-disp
         # toolkit/about/aboutTelemetry.ftl
         - about-telemetry-firefox-data-doc
         - about-telemetry-telemetry-client-doc
@@ -200,10 +201,15 @@ CO01:
         # toolkit/neterror/certError.ftl
         - cert-error-mitm-mozilla
         - cert-error-mitm-connection
+        # security/pipnss/pipnss.ftl (PKCS#11 manufacturer ID)
+        - pipnss-manufacturer-id
         # browser/search.ftl
         - add-engine-name-placeholder
         # browser/appmenu.ftl
         - appmenu-other-protection-header2
+        # browser/locales-preview/widgets.ftl
+        - experimental-features-custom-widgets-description
+        - preferences-ai-controls-custom-widgets-group
     files:
         - browser/locales/en-US/browser/profile/default-bookmarks.ftl
         - toolkit/locales/en-US/toolkit/about/aboutMozilla.ftl
@@ -217,7 +223,21 @@ TE02:
     messages: []
     files: []
 TE03:
-    messages: []
+    messages:
+        # dom/csp.ftl
+        # CSP keywords and sources include single quotes.
+        - csp-inline-style-violation
+        - csp-report-only-inline-style-violation
+        - csp-inline-script-violation
+        - csp-report-only-inline-script-violation
+        - csp-event-handler-violation
+        - csp-report-only-event-handler-violation
+        - csp-eval-violation
+        - csp-report-only-eval-violation
+        - csp-wasm-eval-violation
+        - csp-report-only-wasm-eval-violation
+        # dom/deprecations.ftl
+        - dom-deprecated-mathml-math-variant
     files: []
 TE04:
     messages: []

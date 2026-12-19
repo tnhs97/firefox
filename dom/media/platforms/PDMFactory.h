@@ -54,16 +54,16 @@ class PDMFactory final {
   RefPtr<PDMSupportsDecoderPromise> SupportsAsync(
       const SupportDecoderParams& aParams) const;
 
-  // Strictest support query: actually creates the decoder that would handle
-  // aParams, initializes it, and reports support reflecting whether that
-  // decoder is hardware-accelerated. Whereas SupportsAsync() trusts the
-  // reported codec support, this verifies it by briefly creating (and
-  // immediately destroying) a real decoder, so it is correspondingly more
-  // expensive. Resolves with an empty DecodeSupportSet if the decoder cannot
-  // be created or initialized. aPolicy throttles concurrent allocations; when
-  // null the per-track GlobalAllocPolicy is used. Must be called off the main
-  // thread.
-  static RefPtr<PDMSupportsDecoderPromise> StrictSupportsAsync(
+  // Strictest support query: reports the support of the decoder that would
+  // handle aParams, with the config MediaChangeMonitor would create it with,
+  // trying the modules in the same order as CreateDecoder(). Each module
+  // answers with PlatformDecoderModule::QueryDecodeSupport(), and when it
+  // cannot, its decoder is created, initialized and shut down to see whether it
+  // is hardware-accelerated. Resolves with an empty DecodeSupportSet if no
+  // module supports aParams. aParams must not have a CDM or a media engine.
+  // aPolicy throttles the decoders created here; when null the per-track
+  // GlobalAllocPolicy is used. Must be called off the main thread.
+  RefPtr<PDMSupportsDecoderPromise> CheckDecodeSupport(
       const CreateDecoderParams& aParams, AllocPolicy* aPolicy = nullptr);
 
   // Creates a PlatformDecoderModule that uses a CDMProxy to decrypt or
@@ -85,12 +85,18 @@ class PDMFactory final {
 
   static bool AllDecodersAreRemote();
 
+#  ifdef ENABLE_TESTS
   // For GTests
   class MOZ_RAII AutoForcePDM {
    public:
     explicit AutoForcePDM(PlatformDecoderModule* aPDM) { ForcePDM(aPDM); }
     ~AutoForcePDM() { ForcePDM(nullptr); }
+    AutoForcePDM(const AutoForcePDM&) = delete;
+    AutoForcePDM(AutoForcePDM&&) = delete;
+    AutoForcePDM& operator=(const AutoForcePDM&) = delete;
+    AutoForcePDM& operator=(AutoForcePDM&&) = delete;
   };
+#  endif
 
  private:
   ~PDMFactory();
@@ -116,6 +122,12 @@ class PDMFactory final {
   RefPtr<PDMCreateDecoderPromise> CheckAndMaybeCreateDecoder(
       CreateDecoderParamsForAsync&& aParams, uint32_t aIndex,
       Maybe<MediaResult> aEarlierError = Nothing());
+  RefPtr<PDMSupportsDecoderPromise> CheckDecodeSupportFrom(
+      CreateDecoderParamsForAsync&& aParams, uint32_t aIndex,
+      RefPtr<AllocPolicy> aPolicy);
+  RefPtr<PDMSupportsDecoderPromise> CreateDecoderToCheckSupport(
+      CreateDecoderParamsForAsync&& aParams, uint32_t aIndex,
+      RefPtr<AllocPolicy> aPolicy);
 
   nsTArray<RefPtr<PlatformDecoderModule>> mCurrentPDMs;
   RefPtr<PlatformDecoderModule> mEMEPDM;
@@ -127,7 +139,9 @@ class PDMFactory final {
 
   friend class RemoteVideoDecoderParent;
   static void EnsureInit();
+#  ifdef ENABLE_TESTS
   static void ForcePDM(PlatformDecoderModule* aPDM);
+#  endif
 };
 
 }  // namespace mozilla

@@ -4,18 +4,23 @@
 
 import json
 import math
+from collections import defaultdict
 from datetime import datetime
 from time import mktime
 
 import pytest
+import requests
 from mozunit import main
-from taskgraph.optimize.base import registry
+from taskgraph.graph import Graph
+from taskgraph.optimize.base import OptimizationStrategy, registry
 from taskgraph.task import Task
+from taskgraph.taskgraph import TaskGraph
 from taskgraph.util.copy import deepcopy
 from taskgraph.util.python_path import find_object
 from taskgraph.util.yaml import load_yaml
 
 from gecko_taskgraph import GECKO
+from gecko_taskgraph.optimize import bugbug as bugbug_strategies
 from gecko_taskgraph.optimize import experimental, perf_batching, project, tryselect
 from gecko_taskgraph.optimize.backstop import SkipUnlessBackstop, SkipUnlessPushInterval
 from gecko_taskgraph.optimize.bugbug import (
@@ -23,7 +28,7 @@ from gecko_taskgraph.optimize.bugbug import (
     BugBugPushSchedules,
     DisperseGroups,
     SkipUnlessDebug,
-    merge_bugbug_replies,
+    _fallback_cost,
 )
 from gecko_taskgraph.optimize.docs import SkipUnlessSphinxJs
 from gecko_taskgraph.optimize.mozlint import SkipUnlessMozlint
@@ -34,6 +39,7 @@ from gecko_taskgraph.optimize.perf_batching import (
     SkipUnlessTimeSinceLastBatch,
 )
 from gecko_taskgraph.optimize.strategies import SkipUnlessMissing, SkipUnlessSchedules
+from gecko_taskgraph.util import bugbug, chunking
 from gecko_taskgraph.util.backstop import BACKSTOP_PUSH_INTERVAL
 from gecko_taskgraph.util.bugbug import (
     BUGBUG_BASE_URL,
@@ -42,6 +48,8 @@ from gecko_taskgraph.util.bugbug import (
     CT_VERY_HIGH,
     CT_VERY_LOW,
     BugbugTimeoutException,
+    merge_bugbug_replies,
+    previous_push_schedules,
     push_schedules,
 )
 
@@ -49,12 +57,15 @@ from gecko_taskgraph.util.bugbug import (
 @pytest.fixture(autouse=True)
 def clear_push_schedules_memoize():
     push_schedules.cache_clear()
+    previous_push_schedules.cache_clear()
 
 
 @pytest.fixture
 def params():
     return {
         "branch": "autoland",
+        "bugbug_confidence_threshold": "low",
+        "bugbug_num_pushes": 1,
         "head_repository": "https://hg.mozilla.org/integration/autoland",
         "head_rev": "abcdef",
         "project": "autoland",
@@ -435,19 +446,371 @@ def test_bugbug_max_groups_and_tasks(responses, params):
     ]
 
 
-def test_bugbug_multiple_pushes(responses, params):
-    pushes = {str(pid): {"changesets": [f"c{pid}"]} for pid in range(8, 10)}
+# Tasks used by the tests of the fallback of the configuration selection.
+# Browser-chrome tasks (BC_*) run a/browser.toml, plain mochitest tasks run
+# c/mochitest.toml and web-platform-tests tasks (WPT_*) run the /dom/foo group.
+BC_LINUX_X11_OPT = "test-linux2404-64/opt-mochitest-browser-chrome-1"
+BC_LINUX_X11_DEBUG = "test-linux2404-64/debug-mochitest-browser-chrome-1"
+BC_LINUX_WAYLAND_OPT = "test-linux2404-64-wayland/opt-mochitest-browser-chrome-1"
+BC_WINDOWS_OPT = "test-windows11-64-24h2/opt-mochitest-browser-chrome-1"
+BC_MAC_OPT = "test-macosx1500-aarch64/opt-mochitest-browser-chrome-1"
+PLAIN_LINUX_OPT = "test-linux2404-64/opt-mochitest-plain-1"
+PLAIN_GPU_LINUX_OPT = "test-linux2404-64/opt-mochitest-plain-gpu-1"
+WPT_LINUX_OPT = "test-linux2404-64/opt-web-platform-tests-1"
+WPT_WINDOWS_OPT = "test-windows11-64-24h2/opt-web-platform-tests-1"
 
+
+def _config_selection_task(
+    label,
+    os_name,
+    os_version,
+    build_type,
+    suite="mochitest-browser-chrome",
+    manifests=("a/browser.toml",),
+    **platform,
+):
+    return {
+        "label": label,
+        "attributes": {
+            "test_manifests": list(manifests),
+            "unittest_suite": suite,
+        },
+        "task": {
+            "extra": {
+                "test-setting": {
+                    "platform": {
+                        "arch": "x86_64",
+                        "os": {"name": os_name, "version": os_version},
+                        **platform,
+                    },
+                    "build": {"type": build_type},
+                    "runtime": {},
+                }
+            },
+            "payload": {"env": {}},
+        },
+    }
+
+
+config_selection_tasks = list(
+    generate_tasks(
+        _config_selection_task(BC_LINUX_X11_OPT, "linux", "2404", "opt", display="x11"),
+        _config_selection_task(
+            BC_LINUX_X11_DEBUG, "linux", "2404", "debug", display="x11"
+        ),
+        _config_selection_task(
+            BC_LINUX_WAYLAND_OPT, "linux", "2404", "opt", display="wayland"
+        ),
+        _config_selection_task(BC_WINDOWS_OPT, "windows", "11", "opt"),
+        _config_selection_task(BC_MAC_OPT, "macosx", "1500", "opt", arch="aarch64"),
+        _config_selection_task(
+            PLAIN_LINUX_OPT,
+            "linux",
+            "2404",
+            "opt",
+            suite="mochitest-plain",
+            manifests=["c/mochitest.toml"],
+            display="x11",
+        ),
+        _config_selection_task(
+            PLAIN_GPU_LINUX_OPT,
+            "linux",
+            "2404",
+            "opt",
+            suite="mochitest-plain-gpu",
+            manifests=["c/mochitest.toml"],
+            display="x11",
+        ),
+        _config_selection_task(
+            WPT_LINUX_OPT,
+            "linux",
+            "2404",
+            "opt",
+            suite="web-platform-tests",
+            manifests=["/dom/foo"],
+            display="x11",
+        ),
+        _config_selection_task(
+            WPT_WINDOWS_OPT,
+            "windows",
+            "11",
+            "opt",
+            suite="web-platform-tests",
+            manifests=["/dom/foo"],
+        ),
+    )
+)
+
+# Only BC_LINUX_WAYLAND_OPT and BC_MAC_OPT run the tests with this annotation.
+WAYLAND_AND_MAC_ONLY = {
+    "skip-if": "debug\nos == 'linux' && display == 'x11'\nos == 'win'"
+}
+
+
+def _test(path, manifest, **annotations):
+    return {
+        "name": path,
+        "srcdir_relpath": path,
+        "manifest_relpath": manifest,
+        **annotations,
+    }
+
+
+# The tests run by each suite, as returned by DefaultLoader.get_tests.
+config_selection_tests = {
+    "mochitest-browser-chrome": [
+        _test("a/browser_runs_everywhere.js", "a/browser.toml"),
+        _test(
+            "a/browser_wayland_and_mac_only.js",
+            "a/browser.toml",
+            **WAYLAND_AND_MAC_ONLY,
+        ),
+        _test(
+            "a/browser_skipped_everywhere.js", "a/browser.toml", **{"skip-if": "true"}
+        ),
+        # A test listed in a/browser.toml from outside of its directory.
+        _test(
+            "shared/browser_wayland_and_mac_only.js",
+            "a/browser.toml",
+            **WAYLAND_AND_MAC_ONLY,
+        ),
+    ],
+    # c/mochitest.toml contains tests run by different suites.
+    "mochitest-plain": [_test("c/test_plain.html", "c/mochitest.toml")],
+    "mochitest-plain-gpu": [
+        _test("c/test_gpu.html", "c/mochitest.toml", subsuite="gpu"),
+    ],
+    "web-platform-tests": [
+        {
+            "name": "/dom/foo/test.html",
+            "srcdir_relpath": "testing/web-platform/tests/dom/foo/test.html",
+            "manifest": "/dom/foo",
+            "manifest_relpath": "testing/web-platform/tests/dom/foo",
+        }
+    ],
+}
+
+
+class FakeLoader:
+    def get_tests(self, suite):
+        return config_selection_tests.get(suite, [])
+
+
+@pytest.fixture
+def config_selection_metadata(monkeypatch):
+    # Like the real tests metadata, it doesn't contain web-platform-tests.
+    tests_by_path = defaultdict(list)
+    for suite, tests in config_selection_tests.items():
+        if suite != "web-platform-tests":
+            for test in tests:
+                tests_by_path[test["srcdir_relpath"]].append(test)
+
+    monkeypatch.setattr(chunking.resolver, "_tests_by_path", tests_by_path)
+    monkeypatch.setattr(
+        chunking, "get_manifest_loader", lambda name, params: FakeLoader()
+    )
+
+
+# The configurations bugbug selects for each group, unless a test case overrides
+# them. Each matches the Linux x11 opt task of the group, so BC_LINUX_X11_OPT is
+# the only selected task running a/browser.toml.
+DEFAULT_CONFIG_GROUPS = {
+    "a/browser.toml": ["test-linux2404-64/opt-mochitest-browser-chrome"],
+    "c/mochitest.toml": ["test-linux2404-64/opt-mochitest-plain"],
+    "/dom/foo": ["test-linux2404-64/opt-web-platform-tests"],
+}
+
+
+def _add_config_selection_response(responses, params, config_groups):
     responses.add(
         responses.GET,
-        "https://hg.mozilla.org/integration/autoland/json-pushes/?version=2&startID=8&endID=9",
-        json={"pushes": pushes},
+        BUGBUG_BASE_URL + "/push/{branch}/{head_rev}/schedules".format(**params),
+        json={
+            "groups": {g: 0.9 for g in config_groups},
+            "config_groups": config_groups,
+        },
         status=200,
     )
 
+
+def _config_selection_graph():
+    return TaskGraph(
+        {t.label: t for t in config_selection_tasks},
+        Graph(frozenset(t.label for t in config_selection_tasks), frozenset()),
+    )
+
+
+@pytest.mark.parametrize(
+    "files_changed,config_groups,fallback",
+    [
+        pytest.param(
+            ["a/browser_wayland_and_mac_only.js"],
+            {},
+            # The cheapest of the configurations running the test.
+            [BC_LINUX_WAYLAND_OPT],
+            id="modified test skipped on the selected config",
+        ),
+        pytest.param(
+            ["a/browser_wayland_and_mac_only.js"],
+            {
+                "a/browser.toml": [
+                    "test-macosx1500-aarch64/opt-mochitest-browser-chrome"
+                ]
+            },
+            [],
+            id="modified test run on the selected config",
+        ),
+        pytest.param(
+            ["a/browser_runs_everywhere.js", "a/browser_wayland_and_mac_only.js"],
+            {},
+            [],
+            id="one of the modified tests run on the selected config",
+        ),
+        pytest.param(
+            ["a/head.js"],
+            {},
+            [],
+            id="no test of the manifest modified",
+        ),
+        pytest.param(
+            ["a/browser_skipped_everywhere.js"],
+            {},
+            [],
+            id="modified test skipped everywhere",
+        ),
+        pytest.param(
+            ["a/browser_wayland_and_mac_only.js"],
+            {"a/browser.toml": ["test-unknown/opt-mochitest-browser-chrome"]},
+            [BC_LINUX_WAYLAND_OPT],
+            id="selected config matching no task",
+        ),
+        pytest.param(
+            ["shared/browser_wayland_and_mac_only.js"],
+            {},
+            [BC_LINUX_WAYLAND_OPT],
+            id="modified test outside of the manifest directory",
+        ),
+        pytest.param(
+            ["c/test_gpu.html"],
+            {},
+            [PLAIN_GPU_LINUX_OPT],
+            id="modified test of a subsuite the selected config doesn't run",
+        ),
+        pytest.param(
+            ["c/test_plain.html"],
+            {},
+            [],
+            id="modified test of the subsuite the selected config runs",
+        ),
+        pytest.param(
+            ["testing/web-platform/tests/dom/foo/test.html"],
+            {"/dom/foo": ["test-unknown/opt-web-platform-tests"]},
+            [WPT_LINUX_OPT],
+            id="modified web-platform-test, selected config matching no task",
+        ),
+    ],
+)
+def test_bugbug_select_configs_fallback(
+    config_selection_metadata,
+    responses,
+    params,
+    files_changed,
+    config_groups,
+    fallback,
+):
+    """Check the tasks kept, besides the ones matching the configurations
+    selected by bugbug, so that a task runs the modified tests."""
+    params["files_changed"] = files_changed
+    _add_config_selection_response(
+        responses, params, {**DEFAULT_CONFIG_GROUPS, **config_groups}
+    )
+
+    graph = _config_selection_graph()
+    labels = list(graph.tasks)
+    args = {label: {} for label in labels}
+    opt = BugBugPushSchedules(0.1, False, True, None, 1, True)
+    removed_by_config = OptimizationStrategy.should_remove_tasks(
+        opt, graph, labels, params, args
+    )
+    removed = opt.should_remove_tasks(graph, labels, params, args)
+
+    assert removed <= removed_by_config
+    assert sorted(removed_by_config - removed) == sorted(fallback)
+    for label in fallback:
+        assert args[label]
+
+
+def test_bugbug_select_configs_fallback_failure(
+    config_selection_metadata, monkeypatch, responses, params
+):
+    def raise_error(*args, **kwargs):
+        raise KeyError("test-setting")
+
+    monkeypatch.setattr(chunking, "guess_mozinfo_from_task", raise_error)
+    params["files_changed"] = ["a/browser_wayland_and_mac_only.js"]
+    _add_config_selection_response(responses, params, DEFAULT_CONFIG_GROUPS)
+
+    graph = _config_selection_graph()
+    labels = list(graph.tasks)
+    args = {label: {} for label in labels}
+    opt = BugBugPushSchedules(0.1, False, True, None, 1, True)
+
+    assert opt.should_remove_tasks(
+        graph, labels, params, args
+    ) == OptimizationStrategy.should_remove_tasks(opt, graph, labels, params, args)
+
+
+def test_bugbug_select_configs_fallback_cost():
+    def task(label, os, opt=True, tier=1, provisioner="gecko-t", variant=None):
+        return (
+            {
+                "label": label,
+                "attributes": {"unittest_variant": variant},
+                "task": {
+                    "provisionerId": provisioner,
+                    "extra": {"treeherder": {"tier": tier}},
+                },
+            },
+            {"os": os, "opt": opt},
+        )
+
+    tasks = [
+        task("mac-opt", "mac", provisioner="releng-hardware"),
+        task("linux-opt-tier2", "linux", tier=2),
+        task("android-hw-opt", "android", provisioner="proj-autophone"),
+        task("linux-debug", "linux", opt=False),
+        task("android-opt", "android"),
+        task("windows-opt", "win"),
+        task("linux-opt-variant", "linux", variant="headless"),
+        task("linux-opt", "linux"),
+    ]
+    mozinfos = {definition["label"]: mozinfo for definition, mozinfo in tasks}
+    ranked = sorted(
+        generate_tasks(*(definition for definition, _ in tasks)),
+        key=lambda t: _fallback_cost(t, mozinfos[t.label]),
+    )
+
+    assert [t.label for t in ranked] == [
+        "linux-opt",
+        "linux-opt-variant",
+        "windows-opt",
+        "android-opt",
+        "linux-debug",
+        "android-hw-opt",
+        "mac-opt",
+        "linux-opt-tier2",
+    ]
+
+
+def test_bugbug_multiple_pushes(monkeypatch, responses, params):
+    monkeypatch.setenv("TASKCLUSTER_ROOT_URL", "https://tc.example.com")
+    monkeypatch.delenv("TASKCLUSTER_PROXY_URL", raising=False)
+
+    # The results for the previous push come from its decision task.
     responses.add(
         responses.GET,
-        BUGBUG_BASE_URL + "/push/{}/c9/schedules".format(params["branch"]),
+        "https://tc.example.com/api/index/v1/task/gecko.v2.{}.pushlog-id.9.decision"
+        "/artifacts/public/bugbug-push-schedules.json".format(params["project"]),
         json={
             "tasks": {"task-2-label": 0.2, "task-4-label": 0.5},
             "groups": {"foo/test.ini": 0.2, "bar/test.ini": 0.25},
@@ -534,6 +897,45 @@ def test_merge_bugbug_replies_confidence_thresholds():
     merge_bugbug_replies(data, {"tasks": {}, "confidence_thresholds": {}})
     assert data["tasks"] == {"a": 0.5}
     assert data["confidence_thresholds"] == {"tasks": {"low": 0.2}}
+
+
+def test_merge_bugbug_replies_sets():
+    """Merged replies, which hold sets, merge like the replies of bugbug, without
+    sharing their sets."""
+    previous = {}
+    merge_bugbug_replies(
+        previous,
+        {"known_tasks": ["a"], "config_groups": {"foo.toml": ["test-linux*"]}},
+    )
+    data = {}
+    merge_bugbug_replies(data, previous)
+    merge_bugbug_replies(
+        data, {"known_tasks": ["b"], "config_groups": {"foo.toml": ["test-mac*"]}}
+    )
+    assert data["known_tasks"] == {"a", "b"}
+    assert data["config_groups"] == {"foo.toml": {"test-linux*", "test-mac*"}}
+    assert previous["config_groups"] == {"foo.toml": {"test-linux*"}}
+
+
+def test_bugbug_previous_push_known_tasks(monkeypatch, params):
+    """A task bugbug only knows from a previous push is removed if its confidence
+    is below the threshold."""
+    replies = {
+        "rev9": {"tasks": {"task-0-label": 0.1}, "known_tasks": ["task-0-label"]},
+        params["head_rev"]: {"tasks": {}, "known_tasks": ["task-1-label"]},
+    }
+    monkeypatch.setattr(
+        bugbug,
+        "_fetch_decision_push_schedules",
+        lambda _, push_id, deadline: replies["rev9"],
+    )
+    monkeypatch.setattr(bugbug, "push_schedules", lambda _, rev: replies[rev])
+    params.update({"pushlog_id": 10, "bugbug_num_pushes": 2})
+
+    tasks = list(generate_tasks({}, {}, {}))
+    opt = BugBugPushSchedules(None)
+    scheduled = {t.label for t in tasks if not opt.should_remove_task(t, params, {})}
+    assert scheduled == {"task-2-label"}
 
 
 def test_bugbug_timeout(monkeypatch, responses, params):
@@ -643,6 +1045,141 @@ def test_expanded(params):
     assert scheduled == all_labels
 
 
+def test_bugbug_manifest_strategies_use_parameters():
+    """The strategies selecting manifests select them like the manifest loader."""
+    for name, strategy in registry.items():
+        if isinstance(strategy, BugBugPushSchedules) and not strategy.tasks_only:
+            assert strategy.confidence_threshold is None, name
+
+
+@pytest.mark.parametrize(
+    "threshold,num_pushes,expected",
+    [
+        pytest.param("low", 1, {"task-0-label", "task-1-label"}, id="low"),
+        pytest.param("medium", 1, {"task-0-label"}, id="medium"),
+        pytest.param(
+            "very_low",
+            10,
+            {"task-0-label", "task-1-label", "task-2-label"},
+            id="expanded",
+        ),
+    ],
+)
+def test_bugbug_selection_parameters(
+    monkeypatch, params, threshold, num_pushes, expected
+):
+    def fake_get_push_schedules(params, num_pushes):
+        groups = {"foo.toml": 0.9, "bar.toml": 0.75, "baz.toml": 0.35}
+        if num_pushes == 1:
+            del groups["baz.toml"]
+        return {"groups": groups}
+
+    monkeypatch.setattr(
+        bugbug_strategies, "get_push_schedules", fake_get_push_schedules
+    )
+    params.update({
+        "bugbug_confidence_threshold": threshold,
+        "bugbug_num_pushes": num_pushes,
+    })
+    tasks = list(
+        generate_tasks(
+            {"attributes": {"test_manifests": ["foo.toml"]}},
+            {"attributes": {"test_manifests": ["bar.toml"]}},
+            {"attributes": {"test_manifests": ["baz.toml"]}},
+        )
+    )
+    opt = registry["bugbug"]
+    scheduled = {t.label for t in tasks if not opt.should_remove_task(t, params, {})}
+    assert scheduled == expected
+
+
+def test_project_autoland_test_very_low_manifests(monkeypatch, params):
+    """On expanded pushes, the manifests selected below the low threshold run on
+    some configuration."""
+    monkeypatch.setattr(SkipUnlessSchedules, "should_remove_task", lambda *args: False)
+    monkeypatch.setattr(
+        bugbug_strategies,
+        "get_push_schedules",
+        lambda params, num_pushes: {"groups": {"high.toml": 0.95, "low.toml": 0.35}},
+    )
+    disperse = registry["platform-disperse"]
+    monkeypatch.setattr(disperse, "count", defaultdict(int))
+    monkeypatch.setattr(disperse, "seen_configurations", set())
+    params.update({
+        "backstop": False,
+        "bugbug_confidence_threshold": "very_low",
+        "bugbug_num_pushes": 10,
+        "pushlog_id": 10,
+    })
+
+    tasks = list(
+        generate_tasks(
+            {"attributes": {"test_manifests": ["high.toml"], "test_platform": "a"}},
+            {"attributes": {"test_manifests": ["low.toml"], "test_platform": "a"}},
+        )
+    )
+    opt = project.autoland["test"]
+    scheduled = {t.label for t in tasks if not opt.should_remove_task(t, params, {})}
+    assert scheduled == {"task-0-label", "task-1-label"}
+
+
+def test_bugbug_config_selection_at_threshold(monkeypatch, params):
+    """A manifest at the threshold, which the manifest loader keeps, selects its
+    configurations, and one without recommended configurations selects none."""
+    monkeypatch.setattr(
+        bugbug_strategies,
+        "get_push_schedules",
+        lambda params, num_pushes: {
+            "groups": {"foo.toml": CT_LOW, "bar.toml": CT_LOW},
+            "config_groups": {"foo.toml": ["test-linux/opt-*"]},
+        },
+    )
+    tasks = list(
+        generate_tasks(
+            {
+                "label": "test-linux/opt-mochitest-1",
+                "attributes": {"test_manifests": ["foo.toml"]},
+            },
+            {
+                "label": "test-windows/opt-mochitest-1",
+                "attributes": {"test_manifests": ["foo.toml"]},
+            },
+            {
+                "label": "test-linux/opt-mochitest-2",
+                "attributes": {"test_manifests": ["bar.toml"]},
+            },
+        )
+    )
+    opt = registry["bugbug-reduced-manifests-config-selection"]
+    scheduled = {t.label for t in tasks if not opt.should_remove_task(t, params, {})}
+    assert scheduled == {"test-linux/opt-mochitest-1"}
+
+
+def test_bugbug_previous_pushes_unavailable(monkeypatch, params):
+    """The previous pushes whose results can't be retrieved are skipped, rather
+    than using the fallback."""
+    params["pushlog_id"] = 10
+
+    def raise_connection_error(*args):
+        raise requests.ConnectionError("refused")
+
+    monkeypatch.setattr(
+        bugbug, "_fetch_decision_push_schedules", raise_connection_error
+    )
+    monkeypatch.setattr(
+        bugbug,
+        "push_schedules",
+        lambda *args: {"groups": {"foo/test.ini": 0.9}},
+    )
+    monkeypatch.setattr(
+        registry[FALLBACK], "should_remove_task", lambda task, params, _: False
+    )
+
+    opt = BugBugPushSchedules(CT_VERY_LOW, False, False, FALLBACK, 10)
+    assert not opt.should_remove_task(default_tasks[0], params, {})
+    assert opt.should_remove_task(default_tasks[1], params, {})
+
+
 @pytest.mark.parametrize(
     "strategy",
     [
@@ -666,7 +1203,7 @@ def test_tryselect_backstop_expanded(responses, params, strategy):
     )
 
     tasks = list(generate_tasks({}, {}, {}))
-    opt = tryselect.bugbug_reduced_manifests_config_selection_medium[strategy]
+    opt = tryselect.bugbug_reduced_manifests_config_selection[strategy]
     scheduled = {t.label for t in tasks if not opt.should_remove_task(t, params, None)}
     assert scheduled == {"task-0-label"}
 
@@ -689,9 +1226,7 @@ def test_tryselect_changed(responses, params):
     )
 
     tasks = list(generate_tasks({}, {}, {}))
-    opt = tryselect.bugbug_reduced_manifests_config_selection_medium[
-        "skip-unless-changed"
-    ]
+    opt = tryselect.bugbug_reduced_manifests_config_selection["skip-unless-changed"]
     patterns = {
         "task-0-label": ["js/src/**"],
         "task-1-label": ["dom/**"],
@@ -715,7 +1250,7 @@ def test_project_autoland_test(monkeypatch, responses, params):
     monkeypatch.setattr(DisperseGroups, "should_remove_task", lambda *args: False)
 
     def fake_bugbug_should_remove_task(self, task, params, importance):
-        if self.num_pushes > 1:
+        if params["bugbug_num_pushes"] > 1:
             return task.label == "task-4-label"
         return task.label in ("task-2-label", "task-3-label", "task-4-label")
 
@@ -735,6 +1270,8 @@ def test_project_autoland_test(monkeypatch, responses, params):
     # On expanded pushes, some things are optimized.
     params["backstop"] = False
     params["pushlog_id"] = 10
+    params["bugbug_confidence_threshold"] = "very_low"
+    params["bugbug_num_pushes"] = 10
     scheduled = {
         t.label for t in default_tasks if not opt.should_remove_task(t, params, {})
     }
@@ -742,6 +1279,8 @@ def test_project_autoland_test(monkeypatch, responses, params):
 
     # On regular pushes, more things are optimized.
     params["pushlog_id"] = 11
+    params["bugbug_confidence_threshold"] = "low"
+    params["bugbug_num_pushes"] = 1
     scheduled = {
         t.label for t in default_tasks if not opt.should_remove_task(t, params, {})
     }
@@ -1193,6 +1732,19 @@ def test_shadow_scheduler_strategies_resolve():
         overrides = find_object(strategy_path)
         assert isinstance(overrides, dict), name
         assert overrides, name
+
+
+def test_shadow_scheduler_bugbug_parameters():
+    """Every shadow scheduler sets the bugbug parameters, rather than using the
+    ones the decision task sets on expanded pushes."""
+    tasks = load_yaml(
+        GECKO, "taskcluster", "kinds", "source-test", "shadow-scheduler.yml"
+    )
+    defaults = tasks.pop("task-defaults")
+    for name, task in tasks.items():
+        command = task.get("run", {}).get("command", defaults["run"]["command"])
+        assert "--set bugbug_confidence_threshold=" in command, name
+        assert "--set bugbug_num_pushes=" in command, name
 
 
 @pytest.mark.parametrize(

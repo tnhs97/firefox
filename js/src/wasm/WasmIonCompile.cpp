@@ -251,7 +251,6 @@ struct CallCompileState {
       // The system ABI follows the hardFP setting on ARM32.
 #if defined(JS_CODEGEN_ARM)
       hardFP = ARMFlags::UseHardFpABI();
-      abi.setUseHardFp(hardFP);
 #endif
     } else {
 #if defined(JS_CODEGEN_ARM)
@@ -2097,8 +2096,8 @@ class FunctionCompiler {
       return postBarrierEdgePrecise(bytecodeOffset, valueAddr, prevValue);
     }
 
-    auto* store = MWasmStoreInstanceDataField::New(alloc(), global.offset(), v,
-                                                   instancePointer_);
+    auto* store = MWasmStoreInstanceDataField::New(alloc(), v, instancePointer_,
+                                                   global.offset());
     curBlock_->add(store);
     return true;
   }
@@ -2276,7 +2275,7 @@ class FunctionCompiler {
                                             MDefinition* index, uint32_t scale,
                                             MDefinition* newValue) {
     auto* barrier = MWasmPostWriteBarrierEdgeAtIndex::New(
-        alloc(), instancePointer_, object, valueBase, index, scale, newValue);
+        alloc(), instancePointer_, object, valueBase, index, newValue, scale);
     if (!barrier) {
       return false;
     }
@@ -3447,7 +3446,7 @@ class FunctionCompiler {
         if (result.onStack()) {
           MOZ_ASSERT(iter.remaining() > 1);
           auto* store = MWasmStoreStackResult::New(
-              alloc(), stackResultPointer_, result.stackOffset(), values[i]);
+              alloc(), stackResultPointer_, values[i], result.stackOffset());
           curBlock_->add(store);
         } else {
           MOZ_ASSERT(iter.remaining() == 1);
@@ -8125,8 +8124,7 @@ bool FunctionCompiler::emitI64AddSub128(bool isAdd) {
   MDefinition* storeSequence[4] = {xLo, xHi, yLo, yHi};
   for (int i = 0; i < 4; i++) {
     auto* store = MWasmStoreInstanceScratch2xI32::New(
-        alloc(),
-        /*byteOffset=*/i * 8, storeSequence[i], instancePointer_);
+        alloc(), storeSequence[i], instancePointer_, /*byteOffset=*/i * 8);
     if (!store) {
       return false;
     }
@@ -8139,15 +8137,15 @@ bool FunctionCompiler::emitI64AddSub128(bool isAdd) {
     return false;
   }
 
-  zLo = MWasmLoadInstanceScratch2xI32::New(alloc(), /*byteOffset=*/0,
-                                           instancePointer_);
+  zLo = MWasmLoadInstanceScratch2xI32::New(alloc(), instancePointer_,
+                                           /*byteOffset=*/0);
   if (!zLo) {
     return false;
   }
   curBlock_->add(zLo);
 
-  zHi = MWasmLoadInstanceScratch2xI32::New(alloc(), /*byteOffset=*/8,
-                                           instancePointer_);
+  zHi = MWasmLoadInstanceScratch2xI32::New(alloc(), instancePointer_,
+                                           /*byteOffset=*/8);
   if (!zHi) {
     return false;
   }
@@ -8203,17 +8201,15 @@ bool FunctionCompiler::emitI64MulWide(bool isSigned) {
   // 32 bit implementation.  Call a helper function.  The arguments and return
   // value are passed in Instance::baselineScratchWords_[0..4]; see
   // Instance::mulI64Wide for details.
-  auto* store = MWasmStoreInstanceScratch2xI32::New(alloc(),
-                                                    /*byteOffset=*/0, x,
-                                                    instancePointer_);
+  auto* store = MWasmStoreInstanceScratch2xI32::New(
+      alloc(), x, instancePointer_, /*byteOffset=*/0);
   if (!store) {
     return false;
   }
   curBlock_->add(store);
 
-  store = MWasmStoreInstanceScratch2xI32::New(alloc(),
-                                              /*byteOffset=*/8, y,
-                                              instancePointer_);
+  store = MWasmStoreInstanceScratch2xI32::New(alloc(), y, instancePointer_,
+                                              /*byteOffset=*/8);
   if (!store) {
     return false;
   }
@@ -8225,15 +8221,15 @@ bool FunctionCompiler::emitI64MulWide(bool isSigned) {
     return false;
   }
 
-  zLo = MWasmLoadInstanceScratch2xI32::New(alloc(), /*byteOffset=*/0,
-                                           instancePointer_);
+  zLo = MWasmLoadInstanceScratch2xI32::New(alloc(), instancePointer_,
+                                           /*byteOffset=*/0);
   if (!zLo) {
     return false;
   }
   curBlock_->add(zLo);
 
-  zHi = MWasmLoadInstanceScratch2xI32::New(alloc(), /*byteOffset=*/8,
-                                           instancePointer_);
+  zHi = MWasmLoadInstanceScratch2xI32::New(alloc(), instancePointer_,
+                                           /*byteOffset=*/8);
   if (!zHi) {
     return false;
   }
@@ -9371,6 +9367,10 @@ bool FunctionCompiler::emitCallBuiltinModuleFunc() {
     return false;
   }
 
+  if (inDeadCode()) {
+    return true;
+  }
+
   return callBuiltinModuleFunc(*builtinModuleFunc, params);
 }
 
@@ -9396,9 +9396,17 @@ bool FunctionCompiler::emitContNew() {
   }
   curBlock_->add(stub);
 
+  const FuncType& funcType =
+      codeMeta().types->type(typeIndex).contType().funcType();
+  MDefinition* paramsAreaBytes =
+      constantI32(int32_t(ContStack::InitialParamsAreaBytesFor(funcType)));
+  if (!paramsAreaBytes) {
+    return false;
+  }
+
   MDefinition* result = nullptr;
-  if (!emitInstanceCall2(readBytecodeOffset(), SASigContNew, func, stub,
-                         &result)) {
+  if (!emitInstanceCall3(readBytecodeOffset(), SASigContNew, func, stub,
+                         paramsAreaBytes, &result)) {
     return false;
   }
   iter().setResult(result);
@@ -9410,9 +9418,9 @@ bool FunctionCompiler::emitContBind() {
   uint32_t inputContTypeIndex;
   uint32_t outputContTypeIndex;
   DefVector boundArgs;
-  MDefinition* cont;
+  MDefinition* inputCont;
   if (!iter().readContBind(&inputContTypeIndex, &outputContTypeIndex,
-                           &boundArgs, &cont)) {
+                           &boundArgs, &inputCont)) {
     return false;
   }
 
@@ -9420,8 +9428,77 @@ bool FunctionCompiler::emitContBind() {
     return true;
   }
 
-  // TODO: Not yet implemented
-  unimplementedTrap();
+  // Only the leading boundArgs.length() params of the input cont type are
+  // bound.
+  const TypeDef& inputContTypeDef = codeMeta().types->type(inputContTypeIndex);
+  const FuncType& inputFuncType = inputContTypeDef.contType().funcType();
+  MOZ_RELEASE_ASSERT(boundArgs.length() <= inputFuncType.args().length());
+
+  // Emit MWasmPrepareResume to validate the continuation
+  // (trapping if it is not resumable) and get where the bound args go.
+  MWasmPrepareResume* destBase =
+      MWasmPrepareResume::New(alloc(), inputCont, trapSiteDesc());
+  if (!destBase) {
+    return false;
+  }
+  curBlock_->add(destBase);
+
+  // Allocate the output continuation before changing inputCont.
+  MDefinition* outputCont = nullptr;
+  if (!emitInstanceCall0(readBytecodeOffset(), SASigContNewEmpty,
+                         &outputCont)) {
+    return false;
+  }
+
+  // The stack moves to outputCont, so mark it as for resume. This must follow
+  // the allocation, which can start an incremental GC.
+  MWasmResumeBarrier* barrier =
+      MWasmResumeBarrier::New(alloc(), instancePointer_, inputCont);
+  if (!barrier) {
+    return false;
+  }
+  curBlock_->add(barrier);
+
+  uint32_t bytes = 0;
+  if (boundArgs.length() > 0) {
+    // Store each bound arg at dest + cumulative offset: refs via MWasmStoreRef,
+    // scalars via MWasmStoreStackResult.
+    for (uint32_t i = 0; i < boundArgs.length(); i++) {
+      if (!mirGen().ensureBallast()) {
+        return false;
+      }
+      ValType vt = inputFuncType.args()[i];
+      MIRType mirType = vt.toMIRType();
+      if (mirType == MIRType::WasmAnyRef) {
+        // This is a write to the stack and doesn't need a barrier.
+        auto* store = MWasmStoreRef::New(alloc(), instancePointer_, destBase,
+                                         bytes, boundArgs[i], AliasSet::Any,
+                                         WasmPreBarrierKind::None);
+        if (!store) {
+          return false;
+        }
+        curBlock_->add(store);
+      } else {
+        auto* store =
+            MWasmStoreStackResult::New(alloc(), destBase, boundArgs[i], bytes);
+        if (!store) {
+          return false;
+        }
+        curBlock_->add(store);
+      }
+      bytes += wasm::MIRTypeToABIResultSize(mirType);
+    }
+  }
+
+  // Advance unboundParamsArea and move the stack to outputCont.
+  auto* finish =
+      MWasmFinishContBind::New(alloc(), inputCont, outputCont, bytes);
+  if (!finish) {
+    return false;
+  }
+  curBlock_->add(finish);
+
+  iter().setResult(outputCont);
   return true;
 }
 
@@ -9433,7 +9510,7 @@ bool FunctionCompiler::emitStoreSuspendParams(
   MWasmStackResultArea::StackResult loc(paramsAreaOffset,
                                         js::jit::MIRType::WasmAnyRef);
   MWasmStoreStackResult* storeCont = MWasmStoreStackResult::New(
-      alloc(), paramsArea, paramsAreaOffset, suspendedCont);
+      alloc(), paramsArea, suspendedCont, paramsAreaOffset);
   if (!storeCont) {
     return false;
   }
@@ -9453,7 +9530,7 @@ bool FunctionCompiler::emitStoreSuspendParams(
 
     MDefinition* param = suspendParams[reverseIndex];
     MWasmStoreStackResult* store = MWasmStoreStackResult::New(
-        alloc(), paramsArea, paramsAreaOffset, param);
+        alloc(), paramsArea, param, paramsAreaOffset);
     if (!store) {
       return false;
     }
@@ -9527,7 +9604,7 @@ bool FunctionCompiler::emitSuspend() {
   MWasmLoadInstance* paramsArea =
       MWasmLoadInstance::New(alloc(), handler,
                              offsetof(wasm::Handler, target) +
-                                 offsetof(wasm::SwitchTarget, paramsArea),
+                                 offsetof(wasm::SwitchTarget, fullParamsArea),
                              MIRType::Pointer, AliasSet::None());
   if (!paramsArea) {
     return false;
@@ -9618,34 +9695,28 @@ bool FunctionCompiler::emitResume() {
   }
   curBlock_->add(barrier);
 
-  // Allocate the cont params area (empty when the cont takes none) and emit
-  // MWasmPrepareResume unconditionally. It validates the continuation (trapping
-  // if it is not resumable) and computes where the args go: the resumer's own
-  // resumeParamsArea for a fresh continuation, or the suspender's advertised
-  // suspendResultsArea for a suspended one, so the args are written straight
-  // there without an extra copy. Emitting it for every resume also means the
-  // resumability check happens once here rather than again in EmitResume.
-  MWasmStackResultArea* resumeParamsArea = nullptr;
-  if (!makeSwitchStackResultArea(contFuncType.args(), &resumeParamsArea)) {
-    return false;
-  }
+  // Emit MWasmPrepareResume to validate the continuation
+  // (trapping if it is not resumable) and get where the resume args go.
   MWasmPrepareResume* prepareResume =
-      MWasmPrepareResume::New(alloc(), cont, resumeParamsArea, trapSiteDesc());
+      MWasmPrepareResume::New(alloc(), cont, trapSiteDesc());
   if (!prepareResume) {
     return false;
   }
   curBlock_->add(prepareResume);
+  size_t argOffset = 0;
   for (uint32_t i = 0; i < args.length(); i++) {
     if (!mirGen().ensureBallast()) {
       return false;
     }
-    size_t argOffset = resumeParamsArea->result(i).offset();
+    MWasmStackResultArea::StackResult loc(argOffset,
+                                          contFuncType.args()[i].toMIRType());
     MWasmStoreStackResult* store =
-        MWasmStoreStackResult::New(alloc(), prepareResume, argOffset, args[i]);
+        MWasmStoreStackResult::New(alloc(), prepareResume, args[i], argOffset);
     if (!store) {
       return false;
     }
     curBlock_->add(store);
+    argOffset = loc.endOffset();
   }
 
   // If the cont has results, allocate a stack area for them so the typed base

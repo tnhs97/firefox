@@ -31,7 +31,6 @@ const DBG_STRINGS_URI = [
   "devtools/client/locales/sourceeditor.properties",
   // These are used in the AppErrorBoundary component
   "devtools/client/locales/startup.properties",
-  "devtools/client/locales/components.properties",
   // Used by SourceMapLoader
   "devtools/client/locales/toolbox.properties",
 ];
@@ -224,12 +223,17 @@ class DebuggerPanel {
     return null;
   }
 
-  getMappedExpression(expression) {
+  getMappedExpression(expression, wrapAwaitResult = false) {
     const thread = this._selectors.getCurrentThread(this._getState());
-    return this.lazyModules.getMappedExpression(expression, thread, {
-      getState: this._store.getState,
-      parserWorker: this.toolbox.parserWorker,
-    });
+    return this.lazyModules.getMappedExpression(
+      expression,
+      thread,
+      {
+        getState: this._store.getState,
+        parserWorker: this.toolbox.parserWorker,
+      },
+      wrapAwaitResult
+    );
   }
 
   /**

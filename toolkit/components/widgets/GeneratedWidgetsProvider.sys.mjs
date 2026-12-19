@@ -2,7 +2,6 @@
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
 
-import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 
 const lazy = {};
@@ -19,15 +18,20 @@ ChromeUtils.defineESModuleGetters(lazy, {
     "moz-src:///toolkit/components/widgets/GeneratedWidgetExtension.sys.mjs",
 });
 
+ChromeUtils.defineLazyGetter(lazy, "ZipReader", () =>
+  Components.Constructor(
+    "@mozilla.org/libjar/zip-reader;1",
+    "nsIZipReader",
+    "open"
+  )
+);
+
 XPCOMUtils.defineLazyPreferenceGetter(
   lazy,
   "enabled",
   "extensions.widgets.generated.enabled",
   false,
   (_pref, wasEnabled, enabled) => {
-    if (!AppConstants.NIGHTLY_BUILD) {
-      return;
-    }
     if (enabled && !wasEnabled) {
       lazy.AddonManagerPrivate.registerProvider(GeneratedWidgetsProvider, [
         ADDON_TYPE,
@@ -227,6 +231,54 @@ class GeneratedWidgetPackage {
     }
     this.name = widget.name;
     this.prompt = widget.prompt;
+  }
+
+  /**
+   * Reads the package's files as UTF-8 text. widget.json becomes a
+   * manifest.json with the stored name and prompt.
+   *
+   * @returns {Promise<Map<string, string>>} the files' text, by path
+   */
+  async readFiles() {
+    let root = this.resourceURI;
+    let files = new Map();
+    try {
+      for (let name of this.#entries()) {
+        let entry = name.split("/").map(encodeURIComponent).join("/");
+        let response = await fetch(root.resolve(entry));
+        files.set(name, await response.text());
+      }
+    } finally {
+      this.flushJarCache();
+    }
+    files.delete("widget.json");
+    files.set("manifest.json", this.#manifestJSON());
+    return files;
+  }
+
+  /**
+   * @returns {string} a manifest.json with the stored name and prompt
+   */
+  #manifestJSON() {
+    return JSON.stringify(
+      { manifest_version: 3, name: this.name, description: this.prompt },
+      null,
+      2
+    );
+  }
+
+  /**
+   * @returns {string[]} the paths of the package's files
+   */
+  #entries() {
+    let reader = new lazy.ZipReader(new lazy.FileUtils.File(this.path));
+    try {
+      return [...reader.findEntries(null)].filter(
+        name => !reader.getEntry(name).isDirectory
+      );
+    } finally {
+      reader.close();
+    }
   }
 
   toJSON() {
@@ -430,6 +482,24 @@ class _GeneratedWidgetsProvider {
     );
     lazy.AddonManagerPrivate.callAddonListeners("onInstalled", addon);
     return addon;
+  }
+
+  /**
+   * Reads an installed generated widget's files as UTF-8 text.
+   *
+   * @param {string} id - the widget's extension id
+   * @returns {Promise<Map<string, string>>} the files' text, by path
+   * @throws {Error} when the widget is not installed or its files can not be
+   *   read
+   */
+  readFiles(id) {
+    return this.#enqueue(() => {
+      let widgetPackage = this.#store.get(id);
+      if (!widgetPackage) {
+        throw new Error(`Generated widget ${id} is not installed`);
+      }
+      return widgetPackage.readFiles();
+    });
   }
 
   /**
@@ -737,7 +807,7 @@ class _GeneratedWidgetsProvider {
 
 export const GeneratedWidgetsProvider = new _GeneratedWidgetsProvider();
 
-if (AppConstants.NIGHTLY_BUILD && lazy.enabled) {
+if (lazy.enabled) {
   lazy.AddonManagerPrivate.registerProvider(GeneratedWidgetsProvider, [
     ADDON_TYPE,
   ]);

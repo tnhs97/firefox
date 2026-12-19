@@ -3,6 +3,7 @@ subsuite = "a11y"
 support-files = [
   "head.js",
   "!/accessible/tests/browser/shared-head.js",
+  "!/accessible/tests/browser/*.sys.mjs",
   "!/accessible/tests/mochitest/*.js",
 ]
 prefs = [
@@ -10,13 +11,22 @@ prefs = [
   "security.allow_eval_with_system_principal=true"
 ]
 
+["browser_addClickListenersToHiddenNodes.js"]
+disabled = "Disabled as we want to run this only as perftest, not regular CI"
+
 ["browser_addManyIds.js"]
 disabled = "Disabled as we want to run this only as perftest, not regular CI"
 
 ["browser_addManyNodes.js"]
 disabled = "Disabled as we want to run this only as perftest, not regular CI"
 
+["browser_ariaSelectedRowAndCells.js"]
+disabled = "Disabled as we want to run this only as perftest, not regular CI"
+
 ["browser_bounds.js"]
+disabled = "Disabled as we want to run this only as perftest, not regular CI"
+
+["browser_deepFocusableTree.js"]
 disabled = "Disabled as we want to run this only as perftest, not regular CI"
 
 ["browser_displayContentsBounds.js"]
@@ -32,6 +42,9 @@ disabled = "Disabled as we want to run this only as perftest, not regular CI"
 disabled = "Disabled as we want to run this only as perftest, not regular CI"
 
 ["browser_removeManySpellingErrors.js"]
+disabled = "Disabled as we want to run this only as perftest, not regular CI"
+
+["browser_shadowHostManyChildren.js"]
 disabled = "Disabled as we want to run this only as perftest, not regular CI"
 
 ["browser_testCSSVisibilityChange.js"]

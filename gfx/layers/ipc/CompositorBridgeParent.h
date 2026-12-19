@@ -53,7 +53,6 @@ struct RendererStats;
 namespace layers {
 
 class APZCTreeManager;
-class APZCTreeManagerParent;
 class APZSampler;
 class APZTestData;
 class APZUpdater;
@@ -171,9 +170,6 @@ class CompositorBridgeParentBase : public PCompositorBridgeParent,
   virtual already_AddRefed<PAPZParent> AllocPAPZParent(
       const LayersId& layersId) = 0;
 
-  virtual already_AddRefed<PAPZCTreeManagerParent> AllocPAPZCTreeManagerParent(
-      const LayersId& layersId) = 0;
-
   virtual already_AddRefed<PTextureParent> AllocPTextureParent(
       const SurfaceDescriptor& aSharedData, ReadLockDescriptor& aReadLock,
       const LayersBackend& aBackend, const TextureFlags& aTextureFlags,
@@ -199,6 +195,8 @@ class CompositorBridgeParentBase : public PCompositorBridgeParent,
       EndRecordingResolver&& aResolve) = 0;
   virtual mozilla::ipc::IPCResult RecvInitialize(
       const LayersId& rootLayerTreeId) = 0;
+  virtual mozilla::ipc::IPCResult RecvInitAPZBridge(
+      Endpoint<PAPZBridgeParent>&& aEndpoint) = 0;
   virtual mozilla::ipc::IPCResult RecvWillClose() = 0;
   virtual mozilla::ipc::IPCResult RecvPause() = 0;
   virtual mozilla::ipc::IPCResult RecvResume() = 0;
@@ -264,6 +262,8 @@ class CompositorBridgeParent final : public CompositorBridgeParentBase {
 #endif
   mozilla::ipc::IPCResult RecvInitialize(
       const LayersId& aRootLayerTreeId) override;
+  mozilla::ipc::IPCResult RecvInitAPZBridge(
+      Endpoint<PAPZBridgeParent>&& aEndpoint) override;
   mozilla::ipc::IPCResult RecvWillClose() override;
   mozilla::ipc::IPCResult RecvPause() override;
   mozilla::ipc::IPCResult RecvResume() override;
@@ -357,6 +357,7 @@ class CompositorBridgeParent final : public CompositorBridgeParentBase {
                               const VsyncId& aCompositeStartId,
                               TimeStamp& aCompositeStart,
                               TimeStamp& aRenderStart, TimeStamp& aCompositeEnd,
+                              const TimeStamp& aPresentationTime = TimeStamp(),
                               wr::RendererStats* aStats = nullptr);
   void ScheduleFrameAfterSceneBuild(
       RefPtr<const wr::WebRenderPipelineInfo> aInfo);
@@ -398,8 +399,6 @@ class CompositorBridgeParent final : public CompositorBridgeParentBase {
 
   static void DisconnectWrBridge(WebRenderBridgeParent* aWrBridge);
 
-  static void DisconnectApzcTreeManager(APZCTreeManagerParent* aTreeManager);
-
   /**
    * Returns the unique layer tree identifier that corresponds to the root
    * tree of this compositor.
@@ -432,7 +431,6 @@ class CompositorBridgeParent final : public CompositorBridgeParentBase {
     // The LayersId of the pipeline that embeds this one, or an invalid
     // LayersId if no widget could be found.
     LayersId mEmbedderLayersId;
-    RefPtr<APZCTreeManagerParent> mApzcTreeManagerParent;
     // The mApzBridgeParent is only populated for LayerTreeState
     // objects corresponding to root LayerIds (one for each top-level
     // window).
@@ -537,18 +535,6 @@ class CompositorBridgeParent final : public CompositorBridgeParentBase {
 
   widget::CompositorWidget* GetWidget() { return mWidget; }
 
-  already_AddRefed<PAPZCTreeManagerParent> AllocPAPZCTreeManagerParent(
-      const LayersId& aLayersId) override;
-
-  // Helper method so that we don't have to expose mApzcTreeManager to
-  // ContentCompositorBridgeParent.
-  already_AddRefed<APZCTreeManagerParent> AllocateAPZCTreeManagerParent(
-      const StaticMonitorAutoLock& aProofOfLayerTreeStateLock,
-      const LayersId& aLayersId, LayerTreeState& aLayerTreeStateToUpdate);
-
-  static void SetAPZBridgeParent(const LayersId& aLayersId,
-                                 RefPtr<APZBridgeParent>&& aApzBridgeParent);
-
   already_AddRefed<PAPZParent> AllocPAPZParent(
       const LayersId& aLayersId) override;
 
@@ -584,6 +570,18 @@ class CompositorBridgeParent final : public CompositorBridgeParentBase {
    */
   static already_AddRefed<IAPZCTreeManager> GetAPZCTreeManager(
       LayersId aLayersId);
+
+  /**
+   * Look up the IAPZCTreeManager and the APZUpdater of the compositor that
+   * currently owns |aLayersId|, and return false if there is none. One lookup
+   * returns both, so they always come from the same compositor. Which
+   * compositor owns a layer tree changes when the tree is adopted, so with
+   * two lookups, a caller could get the two from different compositors
+   * (see RecvAdoptChild for adoption details).
+   */
+  static bool GetAPZCTreeManagerAndUpdater(LayersId aLayersId,
+                                           RefPtr<IAPZCTreeManager>& aManager,
+                                           RefPtr<APZUpdater>& aUpdater);
 
   WebRenderBridgeParent* GetWrBridge() { return mWrBridge; }
 

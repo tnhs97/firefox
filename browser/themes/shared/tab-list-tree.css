@@ -17,8 +17,8 @@ treechildren::-moz-tree-image(noicon) {
   fill: currentColor;
   padding-inline-end: 2px;
   margin: 0 2px;
-  width: 16px;
-  height: 16px;
+  width: var(--icon-size);
+  height: var(--icon-size);
 }
 
 treechildren::-moz-tree-image(noicon) {
@@ -37,6 +37,8 @@ treechildren::-moz-tree-image(partial) {
 
 treechildren::-moz-tree-image(checked, selected),
 treechildren::-moz-tree-image(partial, selected) {
+  /* Value should match selected xul -moz-tree-row as in common-shared.css */
+  /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
   fill: var(--text-color-accent-primary-selected);
   stroke: var(--color-accent-primary-selected);
 }

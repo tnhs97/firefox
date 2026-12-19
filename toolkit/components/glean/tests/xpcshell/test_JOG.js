@@ -34,7 +34,7 @@ add_task(
   },
   function test_jog_object_does_not_validate_schema() {
     // Bug 2050219: document the limitation until runtime schema validation exists.
-    // See https://firefox-source-docs.mozilla.org/toolkit/components/glean/user/instrumentation_tests.html#tests-and-artifact-builds
+    // See https://source.firefox.dev/docs/toolkit/components/glean/user/instrumentation_tests.html#tests-and-artifact-builds
     const balloons = [{ colour: "red", diameter: 5 }];
     Glean.testOnly.balloons.set(balloons);
     Assert.deepEqual(balloons, Glean.testOnly.balloons.testGetValue());
@@ -348,10 +348,6 @@ add_task(async function test_jog_custom_distribution_works() {
       `Only two buckets have a sample ${bucket} ${count}`
     );
   }
-
-  // Negative values will not be recorded, instead an error is recorded.
-  Glean.jogCat.jogCustomDist.accumulateSamples([-7]);
-  Assert.throws(() => Glean.jogCat.jogCustomDist.testGetValue(), /DataError/);
 });
 
 add_task(async function test_jog_custom_pings() {
@@ -863,7 +859,7 @@ add_task(async function test_jog_text_works() {
   Assert.equal(kValue, Glean.testOnlyJog.aText.testGetValue());
 });
 
-add_task(async function test_jog_custom_distribution_works() {
+add_task(async function test_jog_labeled_custom_distribution_works() {
   Services.fog.testRegisterRuntimeMetric(
     "labeled_custom_distribution",
     "jog_cat",
@@ -889,13 +885,6 @@ add_task(async function test_jog_custom_distribution_works() {
       `Only two buckets have a sample ${bucket} ${count}`
     );
   }
-
-  // Negative values will not be recorded, instead an error is recorded.
-  Glean.jogCat.jogLabeledCustomDist.label_1.accumulateSamples([-7]);
-  Assert.throws(
-    () => Glean.jogCat.jogLabeledCustomDist.label_1.testGetValue(),
-    /DataError/
-  );
 });
 
 add_task(async function test_jog_labeled_memory_distribution_works() {

@@ -267,10 +267,20 @@ static Maybe<nscoord> ComputeTransferredSize(
 }
 
 struct MeasuringReflowResult {
-  // The border-box and content-box block-size of the child.
-  nscoord mBSize = 0;
+  // The border-box size of the child, in the child's writing mode.
+  LogicalSize mSize;
+  // The content-box block-size of the child.
   nscoord mContentBSize = 0;
+  // The child's baselines in its own writing mode, if they were requested.
+  // The inline-axis ones are only set for grid containers.
+  struct Baselines {
+    nsGridContainerFrame::PerBaseline<Maybe<nscoord>> mBlock;
+    nsGridContainerFrame::PerBaseline<Maybe<nscoord>> mInline;
+  };
+  Maybe<Baselines> mBaselines;
 };
+
+enum class MeasureBaselines : bool { No, Yes };
 
 // A cached result for a grid item's block-axis measuring reflow. This
 // cache prevents us from doing exponential reflows in cases of deeply
@@ -282,7 +292,8 @@ struct MeasuringReflowResult {
 //   - The size of the grid area in the item's inline axis
 //   - The item's block axis baseline padding
 // ...and we cache the following as the "value",
-//   - The item's border-box and content-box BSize
+//   - The item's border-box size, content-box BSize and, if requested,
+//     baselines
 class nsGridContainerFrame::CachedBAxisMeasurement final {
  public:
   NS_DECLARE_FRAME_PROPERTY_DELETABLE(Prop, CachedBAxisMeasurement)
@@ -4451,10 +4462,10 @@ static StyleAlignFlags GetAlignJustifyValue(StyleAlignFlags aAlignment,
     bool isStart = aWM.IsBidiLTR() == (aAlignment == StyleAlignFlags::LEFT);
     return isStart ? StyleAlignFlags::START : StyleAlignFlags::END;
   }
-  if (aAlignment == StyleAlignFlags::FLEX_START) {
+  if (aAlignment == StyleAlignFlags::FLOW_START) {
     return StyleAlignFlags::START;  // same as 'start' for Grid
   }
-  if (aAlignment == StyleAlignFlags::FLEX_END) {
+  if (aAlignment == StyleAlignFlags::FLOW_END) {
     return StyleAlignFlags::END;  // same as 'end' for Grid
   }
   return aAlignment;
@@ -5699,21 +5710,30 @@ static void MarkDirtyAfterIntrinsicSizingReflow(nsIFrame* aChild) {
 }
 
 // Reflow aChild in the given aAvailableSize.
+// If aMeasureBaselines is Yes, the result includes the child's baselines.
 static MeasuringReflowResult MeasuringReflow(
     nsIFrame* aChild, const ReflowInput* aReflowInput, gfxContext* aRC,
     const LogicalSize& aAvailableSize, const LogicalSize& aCBSize,
-    nscoord aIMinSizeClamp = NS_MAXSIZE, nscoord aBMinSizeClamp = NS_MAXSIZE) {
+    MeasureBaselines aMeasureBaselines, nscoord aIMinSizeClamp = NS_MAXSIZE,
+    nscoord aBMinSizeClamp = NS_MAXSIZE) {
   MOZ_ASSERT(aChild->IsGridItem(), "aChild should be a grid item!");
   auto wm = aChild->GetWritingMode();
+  // Keep measuring the baselines of items whose baselines were requested
+  // before, so that they stay in the cache.
+  bool measureBaselines = aMeasureBaselines == MeasureBaselines::Yes;
   // NOTE: Reflowing or FinishReflowChild might invalidate the cache.
   if (const auto* cachedMeasurement =
-          aChild->GetProperty(GridItemCachedBAxisMeasurement::Prop());
-      cachedMeasurement && cachedMeasurement->IsValidFor(aChild, aCBSize)) {
-    GRID_LOG(
-        "[perf] MeasuringReflow accepted cached value=%d, child=%p, "
-        "aCBSize.ISize=%d",
-        cachedMeasurement->Result().mBSize, aChild, aCBSize.ISize(wm));
-    return cachedMeasurement->Result();
+          aChild->GetProperty(GridItemCachedBAxisMeasurement::Prop())) {
+    const MeasuringReflowResult& cachedResult = cachedMeasurement->Result();
+    if (cachedMeasurement->IsValidFor(aChild, aCBSize) &&
+        (!measureBaselines || cachedResult.mBaselines)) {
+      GRID_LOG(
+          "[perf] MeasuringReflow accepted cached value=%d, child=%p, "
+          "aCBSize.ISize=%d",
+          cachedResult.mSize.BSize(wm), aChild, aCBSize.ISize(wm));
+      return cachedResult;
+    }
+    measureBaselines |= cachedResult.mBaselines.isSome();
   }
 
   auto* parent = static_cast<nsGridContainerFrame*>(aChild->GetParent());
@@ -5776,17 +5796,32 @@ static MeasuringReflowResult MeasuringReflow(
   parent->RemoveProperty(nsContainerFrame::DebugReflowingWithInfiniteISize());
 #endif
 
-  const MeasuringReflowResult result{
-      childSize.BSize(wm),
+  MeasuringReflowResult result{
+      childSize.Size(wm),
       childSize.BSize(wm) -
           childRI.ComputedLogicalBorderPadding(wm).BStartEnd(wm)};
+  if (measureBaselines) {
+    result.mBaselines.emplace();
+    auto& baselines = *result.mBaselines;
+    const nsGridContainerFrame* grid = do_QueryFrame(aChild);
+    for (const auto group :
+         {BaselineSharingGroup::First, BaselineSharingGroup::Last}) {
+      if (grid) {
+        baselines.mBlock[group] = Some(grid->GetBBaseline(group));
+        baselines.mInline[group] = Some(grid->GetIBaseline(group));
+      } else {
+        baselines.mBlock[group] = aChild->GetNaturalBaselineBOffset(
+            wm, group, BaselineExportContext::Other);
+      }
+    }
+  }
   if (GridItemCachedBAxisMeasurement* cachedMeasurement =
           aChild->GetProperty(GridItemCachedBAxisMeasurement::Prop())) {
     cachedMeasurement->Update(aChild, aCBSize, result);
     GRID_LOG(
         "[perf] MeasuringReflow rejected but updated cached value=%d, "
         "child=%p, aCBSize.ISize=%d",
-        result.mBSize, aChild, aCBSize.ISize(wm));
+        result.mSize.BSize(wm), aChild, aCBSize.ISize(wm));
   } else {
     cachedMeasurement =
         new GridItemCachedBAxisMeasurement(aChild, aCBSize, result);
@@ -5795,7 +5830,7 @@ static MeasuringReflowResult MeasuringReflow(
     GRID_LOG(
         "[perf] MeasuringReflow created new cached value=%d, child=%p, "
         "aCBSize.ISize=%d",
-        result.mBSize, aChild, aCBSize.ISize(wm));
+        result.mSize.BSize(wm), aChild, aCBSize.ISize(wm));
   }
 
   return result;
@@ -5954,7 +5989,16 @@ static nscoord ContentContribution(const GridItemInfo& aGridItem,
       // Below, we try to resolve the child's grid-area size in its inline-axis
       // to use as the CB/Available size in the MeasuringReflow that follows.
       if (child->GetParent() != aGridRI.mFrame) {
-        // This item is a child of a subgrid descendant.
+        // This item is a child of a subgrid descendant. Its inline-axis is our
+        // other axis. If we haven't sized that axis yet, its size must be
+        // estimated rather than resolved (step 1 of
+        // https://drafts.csswg.org/css-grid-2/#algo-grid-sizing), and resolving
+        // the subgrid's tracks in it can recurse back into sizing this axis.
+        // Like for our direct children, we treat it as indefinite, which
+        // ignores rows with a definite max track sizing function.
+        const bool canResolveOtherAxis =
+            aGridRI.TracksFor(GetOrthogonalAxis(aAxis))
+                .mCanResolveLineRangeSize;
         auto* subgridFrame =
             static_cast<nsGridContainerFrame*>(child->GetParent());
         MOZ_ASSERT(subgridFrame->IsGridContainerFrame());
@@ -5963,7 +6007,9 @@ static nscoord ContentContribution(const GridItemInfo& aGridItem,
         // The grid-item's inline-axis as expressed in the subgrid's WM.
         const auto subgridAxis = childWM.ConvertAxisTo(
             LogicalAxis::Inline, subgridFrame->GetWritingMode());
-        uts->ResolveTrackSizesForAxis(subgridFrame, subgridAxis, *rc);
+        if (canResolveOtherAxis) {
+          uts->ResolveTrackSizesForAxis(subgridFrame, subgridAxis, *rc);
+        }
         if (uts->mCanResolveLineRangeSize[subgridAxis]) {
           auto* subgrid =
               subgridFrame->GetProperty(nsGridContainerFrame::Subgrid::Prop());
@@ -6017,10 +6063,10 @@ static nscoord ContentContribution(const GridItemInfo& aGridItem,
         iMinSizeClamp = aMinSizeClamp;
       }
       LogicalSize availableSize(childWM, availISize, availBSize);
-      const auto measurement =
-          ::MeasuringReflow(child, aGridRI.mReflowInput, rc, availableSize,
-                            cbSize, iMinSizeClamp, bMinSizeClamp);
-      size = measurement.mBSize;
+      const auto measurement = ::MeasuringReflow(
+          child, aGridRI.mReflowInput, rc, availableSize, cbSize,
+          MeasureBaselines::No, iMinSizeClamp, bMinSizeClamp);
+      size = measurement.mSize.BSize(childWM);
       contentBSize = measurement.mContentBSize;
       if (aGridRI.mIsGridIntrinsicSizing) {
         MarkDirtyAfterIntrinsicSizingReflow(child);
@@ -6573,11 +6619,11 @@ void nsGridContainerFrame::Tracks::InitializeItemBaselines(
           }
 
           if (selfAlignment == StyleAlignFlags::START ||
-              selfAlignment == StyleAlignFlags::FLEX_START) {
+              selfAlignment == StyleAlignFlags::FLOW_START) {
             validCombo =
                 sameSide == (alignContent == StyleAlignFlags::BASELINE);
           } else if (selfAlignment == StyleAlignFlags::END ||
-                     selfAlignment == StyleAlignFlags::FLEX_END) {
+                     selfAlignment == StyleAlignFlags::FLOW_END) {
             validCombo =
                 sameSide == (alignContent == StyleAlignFlags::LAST_BASELINE);
           }
@@ -6643,25 +6689,30 @@ void nsGridContainerFrame::Tracks::InitializeItemBaselines(
       if (colSize != NS_UNCONSTRAINEDSIZE) {
         avail.Size(inlineAxisInChildWM, childWM) = colSize;
       }
-      ::MeasuringReflow(child, aGridRI.mReflowInput, rc, avail, cbSize);
+      const auto measurement =
+          ::MeasuringReflow(child, aGridRI.mReflowInput, rc, avail, cbSize,
+                            MeasureBaselines::Yes);
 
+      // Use the measurement rather than the frame's size and baselines, which
+      // are those of its last reflow if the measurement was cached.
       nsGridContainerFrame* grid = do_QueryFrame(child);
-      auto frameSize =
-          isInlineAxis ? child->ISize(containerWM) : child->BSize(containerWM);
+      auto frameSize = itemHasBaselineParallelToTrack
+                           ? measurement.mSize.BSize(childWM)
+                           : measurement.mSize.ISize(childWM);
       auto margin = child->GetLogicalUsedMargin(containerWM);
       auto alignSize =
           frameSize + (isInlineAxis ? margin.IStartEnd(containerWM)
                                     : margin.BStartEnd(containerWM));
 
       Maybe<nscoord> baseline;
+      const auto& baselines = *measurement.mBaselines;
       if (grid) {
-        baseline.emplace((isOrthogonal == isInlineAxis)
-                             ? grid->GetBBaseline(baselineAlignment)
-                             : grid->GetIBaseline(baselineAlignment));
+        baseline = itemHasBaselineParallelToTrack
+                       ? baselines.mBlock[baselineAlignment]
+                       : baselines.mInline[baselineAlignment];
       } else {
         if (itemHasBaselineParallelToTrack) {
-          baseline = child->GetNaturalBaselineBOffset(
-              childWM, baselineAlignment, BaselineExportContext::Other);
+          baseline = baselines.mBlock[baselineAlignment];
         }
 
         if (!baseline) {
@@ -7104,7 +7155,8 @@ void nsGridContainerFrame::Tracks::ResolveIntrinsicSize(
     const TrackSize::StateBits state = StateBitsForRange(lineRange);
     // Set flex sizing flag as soon as possible to ensure
     // MinContributionDependsOnAutoMinSize will function properly.
-    if (state & TrackSize::eFlexMaxSizing) {
+    // A subgrid is empty in its subgridded axis; its items contribute instead.
+    if ((state & TrackSize::eFlexMaxSizing) && !gridItem.IsSubgrid(mAxis)) {
       gridItem.mState[mAxis] |= ItemState::eIsFlexing;
     }
 
@@ -8236,7 +8288,7 @@ void nsGridContainerFrame::ReflowInFlowChild(
   LogicalPoint childPos = cb.Origin(wm).ConvertRectOriginTo(
       childWM, wm, childSize.PhysicalSize(), aContainerSize);
 
-  // Apply align/justify-self and reflow again if that affects the size.
+  // Apply align-self and justify-self to compute the item's position.
   if (MOZ_LIKELY(isGridItem)) {
     LogicalSize size = childSize.Size(childWM);  // from the ReflowChild()
     auto applyItemSelfAlignment = [&](LogicalAxis aAxis, nscoord aCBSize) {
@@ -8369,7 +8421,8 @@ nscoord nsGridContainerFrame::ReflowInFragmentainer(
       if (disp->BreakBefore()) {
         // Propagate break-before on the first row to the container unless we're
         // already at top-of-page.
-        if ((itemStartRow == 0 && !isTopOfPage) || avoidBreakInside) {
+        if ((itemStartRow == 0 && CanBreakBefore(*aGridRI.mReflowInput)) ||
+            avoidBreakInside) {
           aStatus.SetInlineLineBreakBeforeAndReset();
           return aGridRI.mFragBStart;
         }
@@ -8611,8 +8664,9 @@ nscoord nsGridContainerFrame::ReflowRowsInFragmentainer(
     // restart the loop.  We also restart the loop with |aEndRow = row|
     // (but without growing any row) for a InlineBreak::Before child if it spans
     // beyond the last row in this fragment.  This is to avoid fragmenting it.
-    // We only restart the loop once.
-    aFragmentainer.mIsTopOfPage = isRowTopOfPage && !rowCanGrow;
+    // We only restart the loop once, so after growing a row we can't honor
+    // InlineBreak::Before anymore, and set it to true.
+    aFragmentainer.mIsTopOfPage = didGrowRow || (isRowTopOfPage && !rowCanGrow);
     nsReflowStatus childStatus;
     // Pass along how much to stretch this fragment, in case it's needed.
     nscoord bSize =
@@ -8630,58 +8684,44 @@ nscoord nsGridContainerFrame::ReflowRowsInFragmentainer(
       MOZ_ASSERT(
           !child->GetPrevInFlow(),
           "continuations should never report InlineBreak::Before status");
-      MOZ_ASSERT(!aFragmentainer.mIsTopOfPage,
-                 "got IsInlineBreakBefore() at top of page");
-      if (!didGrowRow) {
-        if (rowCanGrow) {
-          // Grow this row and restart with the next row as |aEndRow|.
-          aGridRI.mRows.ResizeRow(row, maxRowSize);
-          if (aGridRI.mSharedGridData) {
-            aGridRI.mSharedGridData->mRows.ResizeRow(row, maxRowSize);
-          }
-          didGrowRow = true;
-          aEndRow = row + 1;  // growing this row makes the next one not fit
-          i = -1;             // i == 0 after the next loop increment
-          isRowTopOfPage = isStartRowTopOfPage;
-          overflowIncompleteItems.Clear();
-          incompleteItems.Clear();
-          nscoord bEndRow =
-              aGridRI.mRows.GridLineEdge(aEndRow, GridLineSide::BeforeGridGap);
-          aFragmentainer.mToFragmentainerEnd = bEndRow;
-          if (aFragmentainer.mIsAutoBSize) {
-            aBSize =
-                ClampToCSSMaxBSize(bEndRow, aGridRI.mReflowInput, &aStatus);
-          } else if (aStatus.IsIncomplete()) {
-            aBSize = aGridRI.mReflowInput->ApplyMinMaxBSize(
-                aGridRI.mReflowInput->ComputedBSize());
-            aBSize = std::min(bEndRow, aBSize);
-          }
-          continue;
+      MOZ_RELEASE_ASSERT(!aFragmentainer.mIsTopOfPage,
+                         "got IsInlineBreakBefore() at top of page");
+      MOZ_ASSERT(!didGrowRow);
+      if (rowCanGrow) {
+        // Grow this row and restart with the next row as |aEndRow|.
+        aGridRI.mRows.ResizeRow(row, maxRowSize);
+        if (aGridRI.mSharedGridData) {
+          aGridRI.mSharedGridData->mRows.ResizeRow(row, maxRowSize);
         }
-
-        if (!isRowTopOfPage) {
-          // We can break before this row - restart with it as the new end row.
-          aEndRow = row;
-          aBSize =
-              aGridRI.mRows.GridLineEdge(aEndRow, GridLineSide::BeforeGridGap);
-          i = -1;  // i == 0 after the next loop increment
-          isRowTopOfPage = isStartRowTopOfPage;
-          overflowIncompleteItems.Clear();
-          incompleteItems.Clear();
-          aStatus.SetIncomplete();
-          continue;
+        didGrowRow = true;
+        aEndRow = row + 1;  // growing this row makes the next one not fit
+        i = -1;             // i == 0 after the next loop increment
+        isRowTopOfPage = isStartRowTopOfPage;
+        overflowIncompleteItems.Clear();
+        incompleteItems.Clear();
+        nscoord bEndRow =
+            aGridRI.mRows.GridLineEdge(aEndRow, GridLineSide::BeforeGridGap);
+        aFragmentainer.mToFragmentainerEnd = bEndRow;
+        if (aFragmentainer.mIsAutoBSize) {
+          aBSize = ClampToCSSMaxBSize(bEndRow, aGridRI.mReflowInput, &aStatus);
+        } else if (aStatus.IsIncomplete()) {
+          aBSize = aGridRI.mReflowInput->ApplyMinMaxBSize(
+              aGridRI.mReflowInput->ComputedBSize());
+          aBSize = std::min(bEndRow, aBSize);
         }
-        NS_ERROR("got InlineBreak::Before at top-of-page");
-        childStatus.Reset();
-      } else {
-        // We got InlineBreak::Before again after growing the row - this can
-        // happen if the child isn't splittable, e.g. some form controls.
-        childStatus.Reset();
-        if (child->GetNextInFlow()) {
-          // The child already has a fragment, so we know it's splittable.
-          childStatus.SetIncomplete();
-        }  // else, report that it's complete
+        continue;
       }
+
+      MOZ_ASSERT(!isRowTopOfPage);
+      // We can break before this row - restart with it as the new end row.
+      aEndRow = row;
+      aBSize = aGridRI.mRows.GridLineEdge(aEndRow, GridLineSide::BeforeGridGap);
+      i = -1;  // i == 0 after the next loop increment
+      isRowTopOfPage = isStartRowTopOfPage;
+      overflowIncompleteItems.Clear();
+      incompleteItems.Clear();
+      aStatus.SetIncomplete();
+      continue;
     } else if (childStatus.IsInlineBreakAfter()) {
       MOZ_ASSERT_UNREACHABLE("unexpected child reflow status");
     }
@@ -9389,6 +9429,104 @@ void nsGridContainerFrame::ReflowAbsoluteChildren(
   aStatus.MergeCompletionStatusFrom(absposStatus);
 }
 
+void nsGridContainerFrame::UpdateGridAreaOverflow(
+    const GridReflowInput& aGridRI, const LogicalRect& aContentBox,
+    const nsSize& aContainerSize, OverflowAreas& aOverflowAreas) {
+  if (Style()->GetPseudoType() != PseudoStyleType::MozScrolledContent) {
+    return;
+  }
+
+  // Per spec, the grid area is included in a grid container's scrollable
+  // overflow region [1], as well as the padding on the end-edge sides that
+  // would satisfy the requirements of 'place-content: end' alignment [2].
+  //
+  // Note that we include the padding from all sides of the grid area, not
+  // just the end sides; this is fine because the grid area is relative to our
+  // content-box origin. The inflated bounds won't go beyond our padding-box
+  // edges on the start sides.
+  //
+  // [1] https://drafts.csswg.org/css-grid-2/#overflow
+  // [2] https://drafts.csswg.org/css-overflow-3/#scrollable
+
+  // Synthesize a grid area covering all columns and rows, and compute its
+  // rect relative to our border-box.
+  //
+  // Note: the grid columns and rows exist only if there is an explicit grid;
+  // or when an implicit grid is needed to place any grid items. See
+  // nsGridContainerFrame::Grid::PlaceGridItems().
+  const WritingMode wm = aGridRI.mWM;
+  const auto numCols = static_cast<int32_t>(aGridRI.mCols.mSizes.Length());
+  const auto numRows = static_cast<int32_t>(aGridRI.mRows.mSizes.Length());
+  LogicalRect gridAreaRectWithPadding(wm);
+  bool gridAreaOverflowsContentBox = false;
+  if (numCols > 0 && numRows > 0) {
+    const GridArea gridArea(LineRange(0, numCols), LineRange(0, numRows));
+    const LogicalRect gridAreaRect =
+        aGridRI.ContainingBlockFor(gridArea) + aContentBox.Origin(wm);
+    gridAreaOverflowsContentBox =
+        gridAreaRect.IStart(wm) < aContentBox.IStart(wm) ||
+        gridAreaRect.BStart(wm) < aContentBox.BStart(wm) ||
+        gridAreaRect.IEnd(wm) > aContentBox.IEnd(wm) ||
+        gridAreaRect.BEnd(wm) > aContentBox.BEnd(wm);
+    gridAreaRectWithPadding = gridAreaRect;
+    gridAreaRectWithPadding.Inflate(
+        wm, aGridRI.mReflowInput->ComputedLogicalPadding(wm));
+  }
+  // UnionChildOverflow() asserts that it starts from at least our padding box,
+  // so it needs our grid area with our padding only if the grid area goes
+  // beyond our content box.
+  if (gridAreaOverflowsContentBox) {
+    SetOrUpdateDeletableProperty(GridAreaWithPaddingProperty(),
+                                 gridAreaRectWithPadding);
+  } else {
+    RemoveProperty(GridAreaWithPaddingProperty());
+  }
+  UnionScrollContainerOverflow(
+      aOverflowAreas,
+      gridAreaRectWithPadding.GetPhysicalRect(wm, aContainerSize),
+      /* aUnionGridItemOverflowAreas = */ false);
+}
+
+void nsGridContainerFrame::UnionScrollContainerOverflow(
+    OverflowAreas& aOverflowAreas, const nsRect& aGridAreaWithPadding,
+    bool aUnionGridItemOverflowAreas) const {
+  MOZ_ASSERT(Style()->GetPseudoType() == PseudoStyleType::MozScrolledContent);
+  aOverflowAreas.UnionAllWith(aGridAreaWithPadding);
+  nsRect gridItemMarginBoxBounds;
+  for (nsIFrame* child : mFrames) {
+    if (aUnionGridItemOverflowAreas) {
+      aOverflowAreas.UnionWith(
+          child->GetActualAndNormalOverflowAreasRelativeToParent());
+    }
+    if (!child->IsPlaceholderFrame()) {
+      gridItemMarginBoxBounds =
+          gridItemMarginBoxBounds.Union(child->GetMarginRect());
+    }
+  }
+  aOverflowAreas.UnionAllWith(gridItemMarginBoxBounds);
+}
+
+void nsGridContainerFrame::UnionChildOverflow(OverflowAreas& aOverflowAreas,
+                                              bool aAsIfScrolled) {
+  if (Style()->GetPseudoType() != PseudoStyleType::MozScrolledContent) {
+    nsContainerFrame::UnionChildOverflow(aOverflowAreas, aAsIfScrolled);
+    return;
+  }
+  MOZ_ASSERT(aOverflowAreas.ScrollableOverflow().Contains(
+                 GetPaddingRectRelativeToSelf()),
+             "Callers must start from at least our padding box, since "
+             "GridAreaWithPaddingProperty is unset when our grid area with "
+             "our padding is within it");
+  const LogicalRect* gridArea = GetProperty(GridAreaWithPaddingProperty());
+  UnionScrollContainerOverflow(
+      aOverflowAreas,
+      gridArea ? gridArea->GetPhysicalRect(GetWritingMode(), GetSize())
+               : nsRect(),
+      /* aUnionGridItemOverflowAreas = */ true);
+  nsLayoutUtils::UnionChildOverflow(this, aOverflowAreas,
+                                    {FrameChildListID::Principal});
+}
+
 nscoord nsGridContainerFrame::ComputeBSizeForResolvingRowSizes(
     GridReflowInput& aGridRI, nscoord aComputedBSize,
     const Maybe<nscoord>& aContainIntrinsicBSize) const {
@@ -9652,52 +9790,10 @@ void nsGridContainerFrame::Reflow(nsPresContext* aPresContext,
 
   contentBSize =
       ReflowChildren(gridRI, contentArea, containerSize, aDesiredSize, aStatus);
-  if (Style()->GetPseudoType() == PseudoStyleType::MozScrolledContent) {
-    // Per spec, the grid area is included in a grid container's scrollable
-    // overflow region [1], as well as the padding on the end-edge sides that
-    // would satisfy the requirements of 'place-content: end' alignment [2].
-    //
-    // Note that we include the padding from all sides of the grid area, not
-    // just the end sides; this is fine because the grid area is relative to our
-    // content-box origin. The inflated bounds won't go beyond our padding-box
-    // edges on the start sides.
-    //
-    // The margin areas of grid item boxes are also included in the scrollable
-    // overflow region [2].
-    //
-    // [1] https://drafts.csswg.org/css-grid-2/#overflow
-    // [2] https://drafts.csswg.org/css-overflow-3/#scrollable
-
-    // Synthesize a grid area covering all columns and rows, and compute its
-    // rect relative to our border-box.
-    //
-    // Note: the grid columns and rows exist only if there is an explicit grid;
-    // or when an implicit grid is needed to place any grid items. See
-    // nsGridContainerFrame::Grid::PlaceGridItems().
-    const auto numCols = static_cast<int32_t>(gridRI.mCols.mSizes.Length());
-    const auto numRows = static_cast<int32_t>(gridRI.mRows.mSizes.Length());
-    if (numCols > 0 && numRows > 0) {
-      const GridArea gridArea(LineRange(0, numCols), LineRange(0, numRows));
-      const LogicalRect gridAreaRect =
-          gridRI.ContainingBlockFor(gridArea) +
-          LogicalPoint(wm, bp.IStart(wm), bp.BStart(wm));
-
-      MOZ_ASSERT(bp == aReflowInput.ComputedLogicalPadding(wm),
-                 "A scrolled inner frame shouldn't have any border!");
-      const LogicalMargin& padding = bp;
-      nsRect physicalGridAreaRectWithPadding =
-          gridAreaRect.GetPhysicalRect(wm, containerSize);
-      physicalGridAreaRectWithPadding.Inflate(padding.GetPhysicalMargin(wm));
-      aDesiredSize.mOverflowAreas.UnionAllWith(physicalGridAreaRectWithPadding);
-    }
-
-    nsRect gridItemMarginBoxBounds;
-    for (const auto& item : gridRI.mGridItems) {
-      gridItemMarginBoxBounds =
-          gridItemMarginBoxBounds.Union(item.mFrame->GetMarginRect());
-    }
-    aDesiredSize.mOverflowAreas.UnionAllWith(gridItemMarginBoxBounds);
-  }
+  UpdateGridAreaOverflow(gridRI,
+                         LogicalRect(wm, bp.IStart(wm), bp.BStart(wm),
+                                     computedISize, contentBSize),
+                         containerSize, aDesiredSize.mOverflowAreas);
   ReflowAbsoluteChildren(gridRI, contentArea, contentBSize, aDesiredSize,
                          aStatus);
   contentBSize = std::max(contentBSize - consumedBSize, 0);
@@ -10266,11 +10362,35 @@ nscoord nsGridContainerFrame::ComputeIntrinsicISize(
           ? aInput.mPercentageBasisForChildren->BSize(gridRI.mWM)
           : NS_UNCONSTRAINEDSIZE;
 
-  if (IsRowSubgrid() && contentBoxBSize == NS_UNCONSTRAINEDSIZE) {
-    // Our rows are the parent grid's rows, and IntrinsicISize() gave us their
-    // size as our percentage basis. If it's indefinite, the parent hasn't
-    // resolved them yet: we're being measured as part of its column sizing,
-    // and resolving the rows here would recurse back into it.
+  const bool needToComputeRowSizes = [&] {
+    if (IsRowSubgrid() && contentBoxBSize == NS_UNCONSTRAINEDSIZE) {
+      // Our rows are the parent grid's rows, and IntrinsicISize() gave us their
+      // size as our percentage basis. If it's indefinite, the parent hasn't
+      // resolved them yet: we're being measured as part of its column sizing,
+      // and resolving the rows here would recurse back into it.
+      return false;
+    }
+    if (HasAnyStateBits(NS_FRAME_DESCENDANT_INTRINSIC_ISIZE_DEPENDS_ON_BSIZE)) {
+      // We have an intrinsic size descendant depending on our bSize.
+      return true;
+    }
+    // If we have any subgrid, orthogonal item, or aspect ratio items that can
+    // transfer a block size into the inline axis, we do need to do row sizing.
+    for (const GridItemInfo& item : gridRI.mGridItems) {
+      if (item.IsSubgrid()) {
+        return true;
+      }
+      auto* f = item.mFrame;
+      if (f->GetWritingMode().IsOrthogonalTo(gridRI.mWM) ||
+          f->GetAspectRatio()) {
+        return true;
+      }
+    }
+    // We could prove that none of our descendant sizes depend on the row sizes.
+    return false;
+  }();
+
+  if (!needToComputeRowSizes) {
     return gridRI.mCols.TotalTrackSizeWithoutAlignment(this);
   }
 

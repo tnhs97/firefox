@@ -6,7 +6,10 @@
 
 #include <stdint.h>
 
+#include "js/SharedArrayBuffer.h"
+#include "mozilla/Chunks.h"
 #include "mozilla/Encoding.h"
+#include "mozilla/Maybe.h"
 #include "mozilla/ScopeExit.h"
 #include "mozilla/dom/BufferSourceBinding.h"
 #include "mozilla/dom/UnionTypes.h"
@@ -44,25 +47,26 @@ void TextDecoder::InitWithEncoding(NotNull<const Encoding*> aEncoding,
   }
 }
 
+void TextDecoderCommon::ResetDecoder() {
+  if (mIgnoreBOM) {
+    mDecoder->Encoding()->NewDecoderWithoutBOMHandlingInto(*mDecoder);
+  } else {
+    mDecoder->Encoding()->NewDecoderWithBOMRemovalInto(*mDecoder);
+  }
+}
+
 void TextDecoderCommon::DecodeNative(Span<const uint8_t> aInput,
-                                     const bool aStream,
+                                     const bool aShared, const bool aStream,
                                      nsAString& aOutDecodedString,
                                      ErrorResult& aRv) {
   aOutDecodedString.Truncate();
 
+  // We want to reset the decoder in all cases except when we
+  // reach the end of the method with `aStream` set to `true`.
   auto resetState = mozilla::MakeScopeExit([&] {
     // This reuses existing memory, so it's OK to do this even
     // when we fail on OOM.
-
-    // If the internal streaming flag of the decoder object is not set,
-    // then reset the encoding algorithm state to the default values
-    if (!aStream) {
-      if (mIgnoreBOM) {
-        mDecoder->Encoding()->NewDecoderWithoutBOMHandlingInto(*mDecoder);
-      } else {
-        mDecoder->Encoding()->NewDecoderWithBOMRemovalInto(*mDecoder);
-      }
-    }
+    ResetDecoder();
   });
 
   CheckedInt<nsAString::size_type> needed =
@@ -78,42 +82,125 @@ void TextDecoderCommon::DecodeNative(Span<const uint8_t> aInput,
     return;
   }
 
-  uint32_t result;
-  size_t read;
   size_t written;
-  if (mFatal) {
-    std::tie(result, read, written) =
-        mDecoder->DecodeToUTF16WithoutReplacement(aInput, *output, !aStream);
-    if (result != kInputEmpty) {
+  if (aShared) {
+    Maybe<size_t> sharedWritten = DecodeShared(aInput, aStream, *output);
+    if (!sharedWritten) {
       aRv.ThrowTypeError<MSG_DOM_DECODING_FAILED>();
       return;
     }
+    written = *sharedWritten;
   } else {
-    std::tie(result, read, written, std::ignore) =
-        mDecoder->DecodeToUTF16(aInput, *output, !aStream);
+    uint32_t result;
+    size_t read;
+    if (mFatal) {
+      std::tie(result, read, written) =
+          mDecoder->DecodeToUTF16WithoutReplacement(aInput, *output, !aStream);
+      if (result != kInputEmpty) {
+        aRv.ThrowTypeError<MSG_DOM_DECODING_FAILED>();
+        return;
+      }
+    } else {
+      std::tie(result, read, written, std::ignore) =
+          mDecoder->DecodeToUTF16(aInput, *output, !aStream);
+    }
+    MOZ_ASSERT(result == kInputEmpty);
+    MOZ_ASSERT(read == aInput.Length());
   }
-  MOZ_ASSERT(result == kInputEmpty);
-  MOZ_ASSERT(read == aInput.Length());
   MOZ_ASSERT(written <= aOutDecodedString.Length());
 
   if (!aOutDecodedString.SetLength(written, fallible)) {
     aRv.Throw(NS_ERROR_OUT_OF_MEMORY);
     return;
   }
+  if (aStream) {
+    resetState.release();
+  }
 }
 
-void TextDecoder::Decode(const Optional<BufferSource>& aBuffer,
+MOZ_NEVER_INLINE Maybe<size_t> TextDecoderCommon::DecodeShared(
+    Span<const uint8_t> aInput, const bool aStream, Span<char16_t> aOutput) {
+  static constexpr size_t kIntermediateBufferSize = 1024;
+
+  // Shared memory may be modified concurrently, so it is copied to this
+  // buffer one chunk at a time before being handed to the decoder.
+  uint8_t intermediate[kIntermediateBufferSize];
+  size_t totalWritten = 0;
+
+  auto decodeChunk = [&](Span<const uint8_t> aChunk, bool aLast) {
+    uint32_t result;
+    size_t read;
+    size_t written;
+    if (mFatal) {
+      std::tie(result, read, written) =
+          mDecoder->DecodeToUTF16WithoutReplacement(
+              aChunk, aOutput.From(totalWritten), aLast);
+      if (result != kInputEmpty) {
+        return false;
+      }
+    } else {
+      std::tie(result, read, written, std::ignore) =
+          mDecoder->DecodeToUTF16(aChunk, aOutput.From(totalWritten), aLast);
+    }
+    MOZ_ASSERT(result == kInputEmpty);
+    MOZ_ASSERT(read == aChunk.Length());
+    totalWritten += written;
+    return true;
+  };
+
+  for (Span<const uint8_t> chunk : Chunks(aInput, sizeof(intermediate))) {
+    JS::MemcpySafeWhenRacy(intermediate, chunk.Elements(), chunk.Length());
+    if (!decodeChunk(Span(intermediate, chunk.Length()), false)) {
+      return Nothing();
+    }
+  }
+  if (!aStream && !decodeChunk(Span<const uint8_t>(), true)) {
+    return Nothing();
+  }
+  return Some(totalWritten);
+}
+
+template <typename T>
+static bool IsShared(const T& aBuffer) {
+  if (aBuffer.IsArrayBuffer()) {
+    return JS::IsSharedArrayBufferObject(aBuffer.GetAsArrayBuffer().Obj());
+  }
+  return JS::IsArrayBufferViewShared(aBuffer.GetAsArrayBufferView().Obj());
+}
+
+template <typename T>
+void TextDecoderCommon::DecodeBufferSourceImpl(const T& aInput,
+                                               const bool aStream,
+                                               nsAString& aOutDecodedString,
+                                               ErrorResult& aRv) {
+  const bool shared = IsShared(aInput);
+  ProcessTypedArrays(
+      aInput, [&](const Span<const uint8_t>& aData, JS::AutoCheckCannotGC&&) {
+        DecodeNative(aData, shared, aStream, aOutDecodedString, aRv);
+      });
+}
+
+void TextDecoderCommon::DecodeBufferSource(
+    const AllowSharedBufferSource& aInput, const bool aStream,
+    nsAString& aOutDecodedString, ErrorResult& aRv) {
+  DecodeBufferSourceImpl(aInput, aStream, aOutDecodedString, aRv);
+}
+
+void TextDecoderCommon::DecodeBufferSource(
+    const OwningAllowSharedBufferSource& aInput, const bool aStream,
+    nsAString& aOutDecodedString, ErrorResult& aRv) {
+  DecodeBufferSourceImpl(aInput, aStream, aOutDecodedString, aRv);
+}
+
+void TextDecoder::Decode(const Optional<AllowSharedBufferSource>& aBuffer,
                          const TextDecodeOptions& aOptions,
                          nsAString& aOutDecodedString, ErrorResult& aRv) {
   if (!aBuffer.WasPassed()) {
-    DecodeNative(nullptr, aOptions.mStream, aOutDecodedString, aRv);
+    DecodeNative(nullptr, false, aOptions.mStream, aOutDecodedString, aRv);
     return;
   }
 
-  ProcessTypedArrays(aBuffer.Value(), [&](const Span<uint8_t>& aData,
-                                          JS::AutoCheckCannotGC&&) {
-    DecodeNative(aData, aOptions.mStream, aOutDecodedString, aRv);
-  });
+  DecodeBufferSource(aBuffer.Value(), aOptions.mStream, aOutDecodedString, aRv);
 }
 
 void TextDecoderCommon::GetEncoding(nsAString& aEncoding) {

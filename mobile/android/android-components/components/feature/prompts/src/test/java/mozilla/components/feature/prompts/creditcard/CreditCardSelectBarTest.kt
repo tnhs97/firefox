@@ -5,6 +5,7 @@
 package mozilla.components.feature.prompts.creditcard
 
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.appcompat.widget.AppCompatTextView
 import androidx.core.view.isVisible
 import androidx.recyclerview.widget.RecyclerView
@@ -21,6 +22,7 @@ import mozilla.components.support.base.facts.Action
 import mozilla.components.support.base.facts.Fact
 import mozilla.components.support.base.facts.FactProcessor
 import mozilla.components.support.base.facts.Facts
+import mozilla.components.support.base.facts.processor.CollectionProcessor
 import mozilla.components.support.test.ext.appCompatContext
 import mozilla.components.support.test.mock
 import mozilla.components.support.test.robolectric.testContext
@@ -113,8 +115,66 @@ class CreditCardSelectBarTest {
             assertEquals(Component.FEATURE_PROMPTS, component)
             assertEquals(Action.INTERACTION, action)
             assertEquals(CreditCardAutofillDialogFacts.Items.AUTOFILL_CREDIT_CARD_SUCCESS, item)
+            assertFalse(metadata?.get(CreditCardAutofillDialogFacts.MetadataKeys.CARD_HAS_CVV) as Boolean)
         }
         verify(listener).onOptionSelect(creditCard)
+    }
+
+    @Test
+    fun `GIVEN a credit card with a CVV WHEN it is selected THEN the autofill fact reports the CVV`() {
+        val creditCardWithCvv = creditCard.copy(cardCvv = "123")
+        creditCardSelectBar.selectablePromptListener = mock()
+
+        CollectionProcessor.withFactCollection { facts ->
+            creditCardSelectBar.showPrompt()
+            creditCardSelectBar.populate(listOf(creditCardWithCvv))
+
+            val adapter =
+                creditCardSelectBar.findViewById<RecyclerView>(R.id.credit_cards_list).adapter as CreditCardsAdapter
+            val holder = adapter.onCreateViewHolder(LinearLayout(testContext), 0)
+            adapter.bindViewHolder(holder, 0)
+
+            holder.itemView.performClick()
+
+            assertEquals(1, facts.size)
+            assertEquals(CreditCardAutofillDialogFacts.Items.AUTOFILL_CREDIT_CARD_SUCCESS, facts[0].item)
+            assertEquals(true, facts[0].metadata?.get(CreditCardAutofillDialogFacts.MetadataKeys.CARD_HAS_CVV))
+        }
+    }
+
+    @Test
+    fun `GIVEN save security codes is off WHEN a card with a saved CVV is shown THEN CVV saved is shown`() {
+        creditCardSelectBar.shouldShowSavedSecurityCode = true
+        creditCardSelectBar.showPrompt()
+        creditCardSelectBar.populate(listOf(creditCard.copy(cardCvv = "123")))
+
+        val adapter =
+            creditCardSelectBar.findViewById<RecyclerView>(R.id.credit_cards_list).adapter as CreditCardsAdapter
+        val holder = adapter.onCreateViewHolder(LinearLayout(testContext), 0)
+        adapter.bindViewHolder(holder, 0)
+
+        assertTrue(holder.itemView.findViewById<TextView>(R.id.credit_card_security_code_saved).isVisible)
+    }
+
+    @Test
+    fun `GIVEN cards are shown WHEN showing saved security codes changes THEN the cards are rebound`() {
+        creditCardSelectBar.showPrompt()
+        creditCardSelectBar.populate(listOf(creditCard, creditCard.copy(guid = "2", cardCvv = "123")))
+        val adapter =
+            creditCardSelectBar.findViewById<RecyclerView>(R.id.credit_cards_list).adapter as CreditCardsAdapter
+        val changedRanges = mutableListOf<Pair<Int, Int>>()
+        adapter.registerAdapterDataObserver(
+            object : RecyclerView.AdapterDataObserver() {
+                override fun onItemRangeChanged(positionStart: Int, itemCount: Int, payload: Any?) {
+                    changedRanges.add(positionStart to itemCount)
+                }
+            }
+        )
+
+        creditCardSelectBar.shouldShowSavedSecurityCode = true
+        creditCardSelectBar.shouldShowSavedSecurityCode = true
+
+        assertEquals(listOf(0 to 2), changedRanges)
     }
 
     @Test

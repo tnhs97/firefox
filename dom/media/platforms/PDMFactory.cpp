@@ -73,8 +73,10 @@ namespace mozilla {
 
 extern already_AddRefed<PlatformDecoderModule> CreateNullDecoderModule();
 
+#ifdef ENABLE_TESTS
 constinit static StaticDataMutex<StaticRefPtr<PlatformDecoderModule>>
     sForcedPDM("Forced PDM");
+#endif
 
 class PDMInitializer final {
  public:
@@ -404,6 +406,23 @@ PDMFactory::CheckAndMaybeCreateDecoder(CreateDecoderParamsForAsync&& aParams,
       __func__);
 }
 
+// Returns the image bridge that a video decoder created without a compositor
+// shares its frames with, or null if it cannot be used.
+static already_AddRefed<layers::KnowsCompositor> GetImageBridgeForVideo() {
+  if (!XRE_IsContentProcess() && !XRE_IsParentProcess()) {
+    return nullptr;
+  }
+  RefPtr<layers::KnowsCompositor> knowsCompositor =
+      layers::ImageBridgeChild::GetSingleton();
+  // The image bridge only knows about the compositor once one has been
+  // created for a window, e.g. not in gtests.
+  if (!knowsCompositor || knowsCompositor->GetCompositorBackendType() ==
+                              layers::LayersBackend::LAYERS_NONE) {
+    return nullptr;
+  }
+  return knowsCompositor.forget();
+}
+
 RefPtr<PlatformDecoderModule::CreateDecoderPromise>
 PDMFactory::CreateDecoderWithPDM(PlatformDecoderModule* aPDM,
                                  const CreateDecoderParams& aParams) {
@@ -427,12 +446,12 @@ PDMFactory::CreateDecoderWithPDM(PlatformDecoderModule* aPDM,
         result, __func__);
   }
 
+  if (MediaChangeMonitor::IsNeeded(aParams)) {
+    // If AudioTrimmer is needed, MediaChangeMonitor will request it.
+    return MediaChangeMonitor::Create(this, aParams);
+  }
+
   if (config.IsAudio()) {
-    if (MP4Decoder::IsAAC(config.mMimeType) && !aParams.mUseNullDecoder.mUse &&
-        aParams.mWrappers.contains(media::Wrapper::MediaChangeMonitor)) {
-      // If AudioTrimmer is needed, MediaChangeMonitor will request it.
-      return MediaChangeMonitor::Create(this, aParams);
-    }
     RefPtr<PlatformDecoderModule::CreateDecoderPromise> p;
     p = aPDM->AsyncCreateDecoder(aParams)->Then(
         GetCurrentSerialEventTarget(), __func__,
@@ -461,27 +480,13 @@ PDMFactory::CreateDecoderWithPDM(PlatformDecoderModule* aPDM,
         __func__);
   }
 
-  if ((MP4Decoder::IsH264(config.mMimeType) ||
-       AOMDecoder::IsAV1(config.mMimeType) ||
-       VPXDecoder::IsVPX(config.mMimeType) ||
-       MP4Decoder::IsHEVC(config.mMimeType)) &&
-      !aParams.mUseNullDecoder.mUse &&
-      aParams.mWrappers.contains(media::Wrapper::MediaChangeMonitor)) {
-    return MediaChangeMonitor::Create(this, aParams);
-  }
-
   // If we were not given a compositor, share the decoded frames with the
   // compositor via the image bridge. It is replaced when the compositor is
   // reinitialized, so we get the current one each time we create a decoder,
   // rather than storing it in the parameters kept by our callers.
-  if (!aParams.mKnowsCompositor &&
-      (XRE_IsContentProcess() || XRE_IsParentProcess())) {
-    RefPtr<layers::KnowsCompositor> knowsCompositor =
-        layers::ImageBridgeChild::GetSingleton();
-    // The image bridge only knows about the compositor once one has been
-    // created for a window, e.g. not in gtests.
-    if (knowsCompositor && knowsCompositor->GetCompositorBackendType() !=
-                               layers::LayersBackend::LAYERS_NONE) {
+  if (!aParams.mKnowsCompositor) {
+    if (RefPtr<layers::KnowsCompositor> knowsCompositor =
+            GetImageBridgeForVideo()) {
       CreateDecoderParams params(aParams);
       params.mKnowsCompositor = knowsCompositor;
       return aPDM->AsyncCreateDecoder(params);
@@ -551,50 +556,124 @@ RefPtr<PDMSupportsDecoderPromise> PDMFactory::SupportsAsync(
           });
 }
 
-/* static */
-RefPtr<PDMSupportsDecoderPromise> PDMFactory::StrictSupportsAsync(
+RefPtr<PDMSupportsDecoderPromise> PDMFactory::CheckDecodeSupport(
     const CreateDecoderParams& aParams, AllocPolicy* aPolicy) {
-  return AllocationWrapper::CreateDecoder(aParams, aPolicy)
-      ->Then(
-          GetCurrentSerialEventTarget(), __func__,
-          [](AllocationWrapper::AllocateDecoderPromise::ResolveOrRejectValue&&
-                 aValue) -> RefPtr<PDMSupportsDecoderPromise> {
-            if (aValue.IsReject()) {
-              // The decoder could not be created: report unsupported.
-              return PDMSupportsDecoderPromise::CreateAndResolve(
-                  DecodeSupportSet{}, __func__);
-            }
-            RefPtr<MediaDataDecoder> decoder = std::move(aValue.ResolveValue());
-            return decoder->Init()->Then(
-                GetCurrentSerialEventTarget(), __func__,
-                [decoder](
-                    MediaDataDecoder::InitPromise::ResolveOrRejectValue&& aInit)
-                    -> RefPtr<PDMSupportsDecoderPromise> {
-                  DecodeSupportSet support{};
-                  if (aInit.IsResolve()) {
-                    nsAutoCString reason;
-                    support += decoder->IsHardwareAccelerated(reason)
-                                   ? DecodeSupport::HardwareDecode
-                                   : DecodeSupport::SoftwareDecode;
-                  }
-                  // Keep the decoder alive until its shutdown completes.
-                  decoder->Shutdown()->Then(
-                      GetCurrentSerialEventTarget(), __func__,
-                      [decoder](const ShutdownPromise::ResolveOrRejectValue&) {
-                      });
-                  return PDMSupportsDecoderPromise::CreateAndResolve(support,
-                                                                     __func__);
-                });
-          });
+  MOZ_ASSERT(!NS_IsMainThread());
+  MOZ_ASSERT(!aParams.mUseNullDecoder.mUse);
+  MOZ_ASSERT(!aParams.mCDM);
+  MOZ_ASSERT(aParams.mMediaEngineId.isNothing());
+  RefPtr<AllocPolicy> policy =
+      aPolicy ? aPolicy : GlobalAllocPolicy::Instance(aParams.mType).get();
+  // Check the config the decoder would be created with, and create it without
+  // MediaChangeMonitor, which would not use the module being checked.
+  const UniquePtr<TrackInfo> updatedConfig =
+      MediaChangeMonitor::GetUpdatedConfig(aParams);
+  CreateDecoderParams params{updatedConfig ? *updatedConfig : aParams.mConfig,
+                             aParams};
+  params.mWrappers -= media::Wrapper::MediaChangeMonitor;
+  return CheckDecodeSupportFrom(CreateDecoderParamsForAsync(params), 0,
+                                std::move(policy));
 }
 
+RefPtr<PDMSupportsDecoderPromise> PDMFactory::CheckDecodeSupportFrom(
+    CreateDecoderParamsForAsync&& aParams, uint32_t aIndex,
+    RefPtr<AllocPolicy> aPolicy) {
+  SupportDecoderParams supportParams(aParams);
+  // Let the modules see the compositor CreateDecoderWithPDM() would use.
+  if (!supportParams.mKnowsCompositor && supportParams.mConfig.IsVideo()) {
+    supportParams.mKnowsCompositor = GetImageBridgeForVideo();
+  }
+  for (uint32_t i = aIndex; i < mCurrentPDMs.Length(); i++) {
+    if (mCurrentPDMs[i]->Supports(supportParams, nullptr).isEmpty()) {
+      continue;
+    }
+    return mCurrentPDMs[i]
+        ->QueryDecodeSupport(supportParams)
+        ->Then(GetCurrentSerialEventTarget(), __func__,
+               [self = RefPtr{this}, i, params = std::move(aParams),
+                policy = std::move(aPolicy)](
+                   PlatformDecoderModule::QueryDecodeSupportPromise::
+                       ResolveOrRejectValue&& aValue) mutable
+                   -> RefPtr<PDMSupportsDecoderPromise> {
+                 if (aValue.IsResolve() && aValue.ResolveValue().isNothing()) {
+                   return self->CreateDecoderToCheckSupport(
+                       std::move(params), i, std::move(policy));
+                 }
+                 if (aValue.IsResolve() && !aValue.ResolveValue()->isEmpty()) {
+                   return PDMSupportsDecoderPromise::CreateAndResolve(
+                       *aValue.ResolveValue(), __func__);
+                 }
+                 // As when creating a decoder, try the next module.
+                 return self->CheckDecodeSupportFrom(std::move(params), i + 1,
+                                                     std::move(policy));
+               });
+  }
+  return PDMSupportsDecoderPromise::CreateAndResolve(DecodeSupportSet{},
+                                                     __func__);
+}
+
+RefPtr<PDMSupportsDecoderPromise> PDMFactory::CreateDecoderToCheckSupport(
+    CreateDecoderParamsForAsync&& aParams, uint32_t aIndex,
+    RefPtr<AllocPolicy> aPolicy) {
+  return aPolicy->Alloc()->Then(
+      GetCurrentSerialEventTarget(), __func__,
+      [self = RefPtr{this}, aIndex, params = std::move(aParams),
+       policy = aPolicy](RefPtr<AllocPolicy::Token> aToken) mutable
+          -> RefPtr<PDMSupportsDecoderPromise> {
+        RefPtr<PlatformDecoderModule> pdm = self->mCurrentPDMs[aIndex];
+        RefPtr<PDMCreateDecoderPromise> p =
+            self->CreateDecoderWithPDM(pdm, CreateDecoderParams(params));
+        return p->Then(
+            GetCurrentSerialEventTarget(), __func__,
+            [token = std::move(aToken)](RefPtr<MediaDataDecoder>&& aDecoder)
+                -> RefPtr<PDMSupportsDecoderPromise> {
+              RefPtr<MediaDataDecoder> decoder = std::move(aDecoder);
+              return decoder->Init()->Then(
+                  GetCurrentSerialEventTarget(), __func__,
+                  [decoder,
+                   token](MediaDataDecoder::InitPromise::ResolveOrRejectValue&&
+                              aInit) {
+                    DecodeSupportSet support{};
+                    if (aInit.IsResolve()) {
+                      nsAutoCString reason;
+                      support += decoder->IsHardwareAccelerated(reason)
+                                     ? DecodeSupport::HardwareDecode
+                                     : DecodeSupport::SoftwareDecode;
+                    }
+                    // Keep the decoder and the token alive until its shutdown
+                    // completes, so that the next decoder is not created
+                    // before.
+                    decoder->Shutdown()->Then(
+                        GetCurrentSerialEventTarget(), __func__,
+                        [decoder, token](
+                            const ShutdownPromise::ResolveOrRejectValue&) {});
+                    return PDMSupportsDecoderPromise::CreateAndResolve(
+                        support, __func__);
+                  });
+            },
+            [self, aIndex, params = std::move(params),
+             policy = std::move(policy)](const MediaResult&) mutable {
+              return self->CheckDecodeSupportFrom(std::move(params), aIndex + 1,
+                                                  std::move(policy));
+            });
+      },
+      [](bool) {
+        return PDMSupportsDecoderPromise::CreateAndResolve(DecodeSupportSet{},
+                                                           __func__);
+      });
+}
+
+#ifdef ENABLE_TESTS
 /* static */
 void PDMFactory::ForcePDM(PlatformDecoderModule* aPDM) {
   auto forced = sForcedPDM.Lock();
+  MOZ_RELEASE_ASSERT(!aPDM || !*forced, "AutoForcePDM guards must not nest");
   *forced = aPDM;
 }
+#endif
 
 void PDMFactory::CreatePDMs() {
+#ifdef ENABLE_TESTS
   {
     auto forced = sForcedPDM.Lock();
     if (*forced) {
@@ -602,6 +681,7 @@ void PDMFactory::CreatePDMs() {
       return;
     }
   }
+#endif
   if (StaticPrefs::media_use_blank_decoder()) {
     StartupPDM(BlankDecoderModule::Create());
     // The Blank PDM SupportsMimeType reports true for all codecs; the creation
@@ -683,10 +763,14 @@ void PDMFactory::CreateRddPDMs() {
     const bool preferSystemForVulkan =
         gfx::gfxVars::CanUseVulkanHardwareVideoDecoding() &&
         FFmpegRuntimeLinker::PreferSystemFFmpegForVulkan();
-    PDM_INIT_LOG("Insert system FFmpeg before ffvpx: {}",
-                 preferSystemForVulkan);
+    // media.prefer-ffmpeg puts system FFmpeg first in any case, e.g. for
+    // decoders that ffvpx lacks, such as the V4L2 m2m ones.
+    const bool preferFFmpeg = StaticPrefs::media_prefer_ffmpeg();
+    PDM_INIT_LOG("Insert system FFmpeg before ffvpx: {} (Vulkan {}, pref {})",
+                 preferSystemForVulkan || preferFFmpeg, preferSystemForVulkan,
+                 preferFFmpeg);
     if (!StartupPDM(FFmpegRuntimeLinker::CreateDecoder(),
-                    preferSystemForVulkan)) {
+                    preferSystemForVulkan || preferFFmpeg)) {
       mFailureFlags += GetFailureFlagBasedOnFFmpegStatus(
           FFmpegRuntimeLinker::LinkStatusCode());
     }

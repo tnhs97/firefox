@@ -1,6 +1,7 @@
 <!DOCTYPE HTML>
 <html>
 <head>
+  <meta charset="utf-8">
   <title>Test for console messages localized with Fluent</title>
   <script src="/tests/SimpleTest/SimpleTest.js"></script>
   <link rel="stylesheet" type="text/css" href="/tests/SimpleTest/test.css"/>
@@ -27,6 +28,104 @@ add_task(async function test_message_with_argument() {
   new PerformanceObserver(() => {}).observe({ entryTypes: ["invalid", "mark"] });
   SimpleTest.endMonitorConsole();
   await consoleDone;
+});
+
+add_task(async function test_fullscreen_denied() {
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      ["full-screen-api.enabled", true],
+      ["full-screen-api.allow-trusted-requests-only", false],
+    ],
+  });
+  const consoleDone = new Promise(resolve =>
+    SimpleTest.monitorConsole(resolve, [
+      {
+        errorMessage:
+          "Request for fullscreen was denied because requesting element is no longer in its document.",
+      },
+    ])
+  );
+  await document
+    .createElement("div")
+    .requestFullscreen()
+    .then(
+      () => ok(false, "Fullscreen request should be denied"),
+      () => ok(true, "Fullscreen request was denied")
+    );
+  SimpleTest.endMonitorConsole();
+  await consoleDone;
+});
+
+// Format the expected message with Fluent, so it doesn't depend on the locale.
+function formatConnectionFailure(url) {
+  return SpecialPowers.spawnChrome([url], u => {
+    const { Localization } = Cu.getGlobalForObject(Services);
+    return new Localization(["dom/dom.ftl"], true).formatValueSync(
+      "dom-connection-failure",
+      { url: u }
+    );
+  });
+}
+
+add_task(async function test_websocket_connection_failure() {
+  const url = "ws://mochi.test:8888/tests/dom/base/test/missing_websocket";
+  const errorMessage = await formatConnectionFailure(url);
+  const consoleDone = new Promise(resolve =>
+    SimpleTest.monitorConsole(resolve, [
+      { errorMessage },
+    ])
+  );
+  const ws = new WebSocket(url);
+  await new Promise(resolve => (ws.onclose = resolve));
+  SimpleTest.endMonitorConsole();
+  await consoleDone;
+});
+
+add_task(async function test_eventsource_connection_failure() {
+  const url = "http://mochi.test:8888/tests/dom/base/test/missing_eventsource";
+  const errorMessage = await formatConnectionFailure(url);
+  const consoleDone = new Promise(resolve =>
+    SimpleTest.monitorConsole(resolve, [
+      { errorMessage },
+    ])
+  );
+  const source = new EventSource(url);
+  await new Promise(resolve => (source.onerror = resolve));
+  source.close();
+  SimpleTest.endMonitorConsole();
+  await consoleDone;
+});
+
+add_task(async function test_layout_message() {
+  const consoleDone = new Promise(resolve =>
+    SimpleTest.monitorConsole(resolve, [
+      {
+        errorMessage:
+          "The “coords” attribute of the <area shape=\"circle\"> tag has a negative radius.",
+      },
+    ])
+  );
+  const map = document.createElement("map");
+  map.name = "negative-radius";
+  const area = document.createElement("area");
+  area.shape = "circle";
+  area.coords = "5,5,-5";
+  map.append(area);
+  document.body.append(map);
+
+  const img = document.createElement("img");
+  img.useMap = "#negative-radius";
+  img.width = img.height = 10;
+  img.src =
+    "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+  document.body.append(img);
+  await img.decode();
+  img.getBoundingClientRect();
+
+  SimpleTest.endMonitorConsole();
+  await consoleDone;
+  img.remove();
+  map.remove();
 });
 </script>
 </body>

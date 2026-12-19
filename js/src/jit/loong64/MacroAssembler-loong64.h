@@ -615,16 +615,24 @@ class MacroAssemblerLOONG64Compat : public MacroAssemblerLOONG64 {
   }
   inline void retn(Imm32 n);
   void push(Imm32 imm) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    ma_li(scratch, imm);
-    ma_push(scratch);
+    if (imm.value == 0) {
+      ma_push(zero);
+    } else {
+      UseScratchRegisterScope temps(*this);
+      Register scratch = temps.Acquire();
+      ma_li(scratch, imm);
+      ma_push(scratch);
+    }
   }
   void push(ImmWord imm) {
-    UseScratchRegisterScope temps(*this);
-    Register scratch = temps.Acquire();
-    ma_li(scratch, imm);
-    ma_push(scratch);
+    if (imm.value == 0) {
+      ma_push(zero);
+    } else {
+      UseScratchRegisterScope temps(*this);
+      Register scratch = temps.Acquire();
+      ma_li(scratch, imm);
+      ma_push(scratch);
+    }
   }
   void push(ImmGCPtr imm) {
     UseScratchRegisterScope temps(*this);
@@ -1112,7 +1120,7 @@ class MacroAssemblerLOONG64Compat : public MacroAssemblerLOONG64 {
 
   void convertUInt64ToDouble(Register src, FloatRegister dest);
 
-  void breakpoint(uint32_t value = 0);
+  void resumableBreakpoint(uint32_t value = 0);
   void crash();
 
   void checkStackAlignment() {
@@ -1122,7 +1130,7 @@ class MacroAssemblerLOONG64Compat : public MacroAssemblerLOONG64 {
     Register scratch = temps.Acquire();
     as_andi(scratch, sp, ABIStackAlignment - 1);
     ma_b(scratch, scratch, &aligned, Zero, ShortJump);
-    breakpoint();
+    crash();
     bind(&aligned);
 #endif
   };

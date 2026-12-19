@@ -7,9 +7,7 @@ import {
   isSponsored,
   MIN_RICH_FAVICON_SIZE,
   MIN_SMALL_FAVICON_SIZE,
-  SPOC_TYPE,
   TOP_SITES_CONTEXT_MENU_OPTIONS,
-  TOP_SITES_SPOC_CONTEXT_MENU_OPTIONS,
   TOP_SITES_SPONSORED_POSITION_CONTEXT_MENU_OPTIONS,
   TOP_SITES_SEARCH_SHORTCUTS_CONTEXT_MENU_OPTIONS,
   TOP_SITES_SOURCE,
@@ -20,7 +18,6 @@ import { TopSiteWebNotification } from "content-src/components/TopSiteWebNotific
 import { getLinkMenuOptions } from "content-src/lib/link-menu-options";
 import { PanelListItems } from "content-src/components/LinkMenu/PanelListItems";
 import { subscribePanelListToggle } from "content-src/lib/panel-list-utils";
-import { ImpressionStats } from "../DiscoveryStreamImpressionStats/ImpressionStats";
 import React from "react";
 import { ScreenshotUtils } from "content-src/lib/screenshot-utils";
 import { TOP_SITES_MAX_SITES_PER_ROW } from "common/Reducers.sys.mjs";
@@ -254,11 +251,7 @@ export class TopSiteLink extends React.PureComponent {
           ? `url(${this.state.screenshotImage.url})`
           : "",
       };
-    } else if (
-      tippyTopIcon ||
-      link.type === SPOC_TYPE ||
-      faviconSize >= MIN_RICH_FAVICON_SIZE
-    ) {
+    } else if (tippyTopIcon || faviconSize >= MIN_RICH_FAVICON_SIZE) {
       // styles and class names for top sites with rich icons
       imageClassName = "top-site-icon rich-icon";
       imageStyle = {
@@ -323,25 +316,8 @@ export class TopSiteLink extends React.PureComponent {
     }
 
     let impressionStats = null;
-    if (link.type === SPOC_TYPE) {
-      // Record impressions for Pocket tiles.
-      impressionStats = (
-        <ImpressionStats
-          flightId={link.flightId}
-          rows={[
-            {
-              id: link.id,
-              pos: link.pos,
-              shim: link.shim && link.shim.impression,
-              advertiser_name: title.toLocaleLowerCase(),
-            },
-          ]}
-          dispatch={this.props.dispatch}
-          source={TOP_SITES_SOURCE}
-        />
-      );
-    } else if (isSponsored(link)) {
-      // Record impressions for non-Pocket sponsored tiles.
+    if (isSponsored(link)) {
+      // Record impressions for sponsored tiles.
       impressionStats = (
         <TopSiteImpressionWrapper
           actionType={at.TOP_SITES_SPONSORED_IMPRESSION_STATS}
@@ -448,9 +424,7 @@ export class TopSiteLink extends React.PureComponent {
             {link.isPinned && <div className="icon icon-pin-small" />}
             <div
               className={`title${link.isPinned ? " has-icon pinned" : ""}${
-                link.type === SPOC_TYPE || link.show_sponsored_label
-                  ? " sponsored"
-                  : ""
+                link.show_sponsored_label ? " sponsored" : ""
               }`}
             >
               <span className="title-label" dir="auto">
@@ -632,56 +606,8 @@ export class TopSite extends React.PureComponent {
         })
       );
 
-      if (this.props.link.type === SPOC_TYPE) {
-        // Record a Pocket-specific click.
-        this.props.dispatch(
-          ac.ImpressionStats({
-            source: TOP_SITES_SOURCE,
-            click: 0,
-            tiles: [
-              {
-                id: this.props.link.id,
-                pos: this.props.link.pos,
-                shim: this.props.link.shim && this.props.link.shim.click,
-              },
-            ],
-          })
-        );
-
-        // Record a click for a Pocket sponsored tile.
-        // This first event is for the shim property
-        // and is used by our ad service provider.
-        this.props.dispatch(
-          ac.DiscoveryStreamUserEvent({
-            event: "CLICK",
-            source: TOP_SITES_SOURCE,
-            action_position: this.props.link.pos,
-            value: {
-              card_type: "spoc",
-              tile_id: this.props.link.id,
-              shim: this.props.link.shim && this.props.link.shim.click,
-              attribution: this.props.link.attribution,
-            },
-          })
-        );
-
-        // A second event is recoded for internal usage.
-        const title = this.props.link.label || this.props.link.hostname;
-        this.props.dispatch(
-          ac.OnlyToMain({
-            type: at.TOP_SITES_SPONSORED_IMPRESSION_STATS,
-            data: {
-              type: "click",
-              position: this.props.link.pos,
-              tile_id: this.props.link.id,
-              advertiser_name: title.toLocaleLowerCase(),
-              source: NEWTAB_SOURCE,
-              attribution: this.props.link.attribution,
-            },
-          })
-        );
-      } else if (isSponsored(this.props.link)) {
-        // Record a click for a non-Pocket sponsored tile.
+      if (isSponsored(this.props.link)) {
+        // Record a click for a sponsored tile.
         const title = this.props.link.label || this.props.link.hostname;
         this.props.dispatch(
           ac.OnlyToMain({
@@ -745,8 +671,6 @@ export class TopSite extends React.PureComponent {
       menuOptions = TOP_SITES_SPONSORED_POSITION_CONTEXT_MENU_OPTIONS;
     } else if (link.searchTopSite) {
       menuOptions = TOP_SITES_SEARCH_SHORTCUTS_CONTEXT_MENU_OPTIONS;
-    } else if (link.type === SPOC_TYPE) {
-      menuOptions = TOP_SITES_SPOC_CONTEXT_MENU_OPTIONS;
     } else {
       menuOptions = TOP_SITES_CONTEXT_MENU_OPTIONS;
     }
@@ -770,7 +694,6 @@ export class TopSite extends React.PureComponent {
       privacyInfoUrl: props.privacyInfoUrl,
       options: menuOptions,
       site: link,
-      shouldSendImpressionStats: link.type === SPOC_TYPE,
       siteInfo: this._getTelemetryInfo(),
     });
 
@@ -1070,9 +993,10 @@ export class _TopSiteList extends React.PureComponent {
     // This mostly (only?) affects linux so be sure to test on linux before changing.
     let holeIndex = 0;
 
-    // On narrow viewports, we only show 6 sites per row. We'll mark the rest as
-    // .hide-for-narrow to hide in CSS via @media query.
-    const novaEnabled = this.props.Prefs.values["nova.enabled"];
+    // On narrow viewports, we only show 6 sites per row, then 8 as the viewport
+    // widens. The widest viewports show topSitesMaxSitesPerRow instead, if set.
+    // We'll mark the rest as .hide-for-xs/.hide-for-s to hide in CSS via
+    // container query.
     const maxNarrowVisibleIndex = props.TopSitesRows * 6;
     const maxSmallVisibleIndex = props.TopSitesRows * 8;
 
@@ -1106,17 +1030,10 @@ export class _TopSiteList extends React.PureComponent {
           : link?.url || `hole-${holeIndex++}`,
         index: i,
       };
-      // @nova-cleanup(remove-conditional): Remove classic path once Nova ships
-      if (novaEnabled) {
-        if (i >= maxSmallVisibleIndex) {
-          slotProps.className = "nova-hide-for-s";
-        } else if (i >= maxNarrowVisibleIndex) {
-          slotProps.className = "nova-hide-for-xs";
-        }
-      } else if (i >= maxSmallVisibleIndex) {
-        slotProps.className = "hide-for-small";
+      if (i >= maxSmallVisibleIndex) {
+        slotProps.className = "hide-for-s";
       } else if (i >= maxNarrowVisibleIndex) {
-        slotProps.className = "hide-for-narrow";
+        slotProps.className = "hide-for-xs";
       }
       // Marker (no styles) the drop-zone overlay measures to size the box. The
       // preview marks a joining frecent isPinned, so the box grows with it.

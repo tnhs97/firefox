@@ -4,7 +4,7 @@
 
 import asyncio
 import json
-import os
+from pathlib import Path
 
 import mozunit
 import pytest
@@ -84,11 +84,11 @@ class FakeCreator:
     async def run(self, headless):
         self.headless = headless
         scenario, customization = self.args[:2]
-        if (scenario, os.path.basename(customization)) in FakeCreator.fail:
+        if (scenario, Path(customization).name) in FakeCreator.fail:
             raise ValueError(scenario)
         changelog = self.args[3]
         changelog.append("update", name=scenario)
-        return (scenario, os.path.basename(customization))
+        return (scenario, Path(customization).name)
 
 
 @pytest.fixture
@@ -130,7 +130,7 @@ def test_init_extracts_dmg(tmp_path, monkeypatch, geckodriver):
     run = _runner(dmg, geckodriver, None)
     target = str(tmp_path / "firefox.app")
     assert extracted == [(dmg, target)]
-    assert run.firefox == os.path.join(target, "Contents", "MacOS", "firefox")
+    assert run.firefox == str(Path(target, "Contents", "MacOS", "firefox"))
     assert run.android is False
 
 
@@ -188,7 +188,7 @@ def test_prepare_resolves_firefox_under_moz_fetches_dir(
     binary.write_text("")
     monkeypatch.setenv("MOZ_FETCHES_DIR", str(tmp_path))
     monkeypatch.chdir(tmp_path / "firefox")
-    run = _runner(os.path.join("firefox", "firefox"), geckodriver, None, skip_logs=True)
+    run = _runner(str(Path("firefox", "firefox")), geckodriver, None, skip_logs=True)
     run.prepare("settled", "default")
     assert run.firefox == str(binary)
     assert no_network[0] == [str(binary)]

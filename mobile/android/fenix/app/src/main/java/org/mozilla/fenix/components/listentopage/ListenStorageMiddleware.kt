@@ -4,7 +4,6 @@
 
 package org.mozilla.fenix.components.listentopage
 
-import android.annotation.SuppressLint
 import android.app.usage.StorageStatsManager
 import android.content.Context
 import android.content.pm.PackageManager
@@ -72,10 +71,10 @@ data class CacheStorage(
      * that matters, and too coarse where it is plentiful to tell devices apart.
      */
     internal fun record() {
-        ListenToPage.cacheQuota.accumulate(quotaBytes.toMegabytesToTwoSignificantFigures())
-        ListenToPage.cacheFreeSpace.accumulate(freeBytes.toMegabytesToTwoSignificantFigures())
-        ListenToPage.cacheAllocatableSpace.accumulate(allocatableBytes.toMegabytesToTwoSignificantFigures())
-        appCacheBytes?.let { ListenToPage.appCacheSize.accumulate(it.toMegabytesToTwoSignificantFigures()) }
+        ListenToPage.cacheQuota.accumulate(quotaBytes.toMegabytesToTwoSignificantFigures().toULong())
+        ListenToPage.cacheFreeSpace.accumulate(freeBytes.toMegabytesToTwoSignificantFigures().toULong())
+        ListenToPage.cacheAllocatableSpace.accumulate(allocatableBytes.toMegabytesToTwoSignificantFigures().toULong())
+        appCacheBytes?.let { ListenToPage.appCacheSize.accumulate(it.toMegabytesToTwoSignificantFigures().toULong()) }
     }
 
     companion object {
@@ -86,7 +85,6 @@ data class CacheStorage(
          * space also counts cached data the system could clear, ours included, so the gap between the two is how much
          * of the headroom depends on clearing caches.
          */
-        @SuppressLint("UsableSpace")
         fun from(context: Context): CacheStorage? {
             val storageManager = context.getSystemService<StorageManager>() ?: return null
             val cacheDir = context.cacheDir

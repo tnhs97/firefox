@@ -1,7 +1,6 @@
 /* This Source Code Form is subject to the terms of the Mozilla Public
  * License, v. 2.0. If a copy of the MPL was not distributed with this
  * file, You can obtain one at http://mozilla.org/MPL/2.0/. */
-@file:SuppressWarnings("MatchingDeclarationName")
 
 package mozilla.components.service.fxa
 
@@ -16,6 +15,7 @@ import mozilla.appservices.fxaclient.Profile
 import mozilla.appservices.fxaclient.ScopedKey
 import mozilla.appservices.fxaclient.TabHistoryEntry
 import mozilla.appservices.sync15.DeviceType as RustDeviceType
+import mozilla.components.concept.fxa.FxaService
 import mozilla.components.concept.sync.AuthType
 import mozilla.components.concept.sync.Avatar
 import mozilla.components.concept.sync.DeviceCapability
@@ -28,14 +28,14 @@ import mozilla.components.concept.sync.TabPrivacy
  * Converts a raw 'action' string into an [AuthType] instance. Actions come to us from FxA during an OAuth login, either
  * over the WebChannel or via the redirect URL.
  */
-fun String?.toAuthType(): AuthType {
+fun String?.toAuthType(services: Set<FxaService> = emptySet()): AuthType {
     return when (this) {
-        "signin" -> AuthType.Signin
-        "signup" -> AuthType.Signup
-        "pairing" -> AuthType.Pairing
+        "signin" -> AuthType.Signin(services)
+        "signup" -> AuthType.Signup(services)
+        "pairing" -> AuthType.Pairing(services)
         // We want to gracefully handle an 'action' we don't know about.
         // This also covers the `null` case.
-        else -> AuthType.OtherExternal(this)
+        else -> AuthType.OtherExternal(this, services)
     }
 }
 

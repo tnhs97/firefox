@@ -12,7 +12,6 @@
 #include "gfxUtils.h"
 #include "harfbuzz/hb-ot.h"
 #include "mozilla/ScopeExit.h"
-#include "mozilla/StaticPrefs_gfx.h"
 #include "mozilla/gfx/Helpers.h"
 #include "nsHashtablesFwd.h"
 
@@ -1383,7 +1382,11 @@ struct PaintGlyph {
     MOZ_ASSERT(format == kFormat);
     Glyph g{uint16_t(glyphID), Point()};
     GlyphBuffer buffer{&g, 1};
-    RefPtr<Path> path = GetPathForGlyphs(aState, buffer);
+    // Do not pass a transform hint: bounds cached by paint offset must be in
+    // glyph space, independent of the target's transform.
+    RefPtr<PathBuilder> builder = Factory::CreatePathBuilder(BackendType::SKIA);
+    aState.mScaledFont->CopyGlyphsToBuilder(buffer, builder);
+    RefPtr<Path> path = builder->Finish();
     return path->GetFastBounds();
   }
 
@@ -2542,6 +2545,7 @@ bool COLRFonts::PaintGlyphLayers(
   const auto* glyphRecord = reinterpret_cast<const BaseGlyphRecord*>(aLayers);
   // Default to opaque rendering (non-webrender applies alpha with a layer)
   float alpha = 1.0;
+  sRGBColor currentColor = aCurrentColor;
   if (aTextDrawer) {
     // defaultColor is the one that comes from CSS, so it has transparency info.
     bool hasComplexTransparency =
@@ -2561,6 +2565,9 @@ bool COLRFonts::PaintGlyphLayers(
     // Note that we must still emit completely transparent emoji, because they
     // might be wrapped in a shadow that uses the text run's glyphs.
     alpha = aCurrentColor.a;
+    // The alpha is applied to every layer below, so the text color used for
+    // layers that refer to it must be opaque to avoid applying it twice.
+    currentColor.a = 1.0f;
   }
 
   unsigned int length;
@@ -2573,7 +2580,7 @@ bool COLRFonts::PaintGlyphLayers(
                    nullptr,  // variations not needed
                    aDrawOptions,
                    length,
-                   aCurrentColor,
+                   currentColor,
                    0.0,  // fontUnitsToPixels not needed
                    uint16_t(aColors->Length()),
                    0,
@@ -2646,6 +2653,13 @@ Rect COLRFonts::GetColorGlyphBounds(hb_blob_t* aCOLR, hb_font_t* aFont,
                                     uint32_t aGlyphId, DrawTarget* aDrawTarget,
                                     ScaledFont* aScaledFont,
                                     float aFontUnitsToPixels) {
+  return GetColorGlyphBounds(aCOLR, aFont, aGlyphId, aScaledFont,
+                             aFontUnitsToPixels);
+}
+
+Rect COLRFonts::GetColorGlyphBounds(hb_blob_t* aCOLR, hb_font_t* aFont,
+                                    uint32_t aGlyphId, ScaledFont* aScaledFont,
+                                    float aFontUnitsToPixels) {
   unsigned int coordCount;
   const int* coords = hb_font_get_var_coords_normalized(aFont, &coordCount);
 
@@ -2653,7 +2667,7 @@ Rect COLRFonts::GetColorGlyphBounds(hb_blob_t* aCOLR, hb_font_t* aFont,
   nsTHashMap<uint32_t, Rect> boundsCache;
   PaintState state{{nullptr},
                    nullptr,  // palette is not needed
-                   aDrawTarget,
+                   nullptr,  // bounds don't depend on the draw target
                    aScaledFont,
                    coords,
                    DrawOptions(),

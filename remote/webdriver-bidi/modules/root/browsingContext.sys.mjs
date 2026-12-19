@@ -552,9 +552,9 @@ class BrowsingContextModule extends RootBiDiModule {
       }
     }
 
-    const rect = await this.messageHandler.handleCommand({
+    const parameters = await this.messageHandler.handleCommand({
       moduleName: "browsingContext",
-      commandName: "_getScreenshotRect",
+      commandName: "_getScreenshotParameters",
       destination: {
         type: lazy.WindowGlobalMessageHandler.type,
         id: context.id,
@@ -566,20 +566,19 @@ class BrowsingContextModule extends RootBiDiModule {
       retryOnAbort: true,
     });
 
-    if (rect.width === 0 || rect.height === 0) {
+    if (parameters.width === 0 || parameters.height === 0) {
       throw new lazy.error.UnableToCaptureScreen(
-        `The dimensions of requested screenshot are incorrect, got width: ${rect.width} and height: ${rect.height}.`
+        `The dimensions of requested screenshot are incorrect, got width: ${parameters.width} and height: ${parameters.height}.`
       );
     }
 
     const canvas = await lazy.capture.canvas(
-      context.topChromeWindow,
       context,
-      rect.x,
-      rect.y,
-      rect.width,
-      rect.height,
-      { maxHeight, maxWidth }
+      parameters.x,
+      parameters.y,
+      parameters.width,
+      parameters.height,
+      { devicePixelRatio: parameters.devicePixelRatio, maxHeight, maxWidth }
     );
 
     return {
@@ -1439,7 +1438,7 @@ class BrowsingContextModule extends RootBiDiModule {
       !lazy.isWebdriverSafeNavigationURL(targetURI, context)
     ) {
       throw new lazy.error.UnsupportedOperationError(
-        lazy.truncate`Navigation to "${targetURI.spec}" is not allowed in this context`
+        lazy.truncate`Navigation to "${targetURI.spec}" is not allowed for privileged pages`
       );
     }
 
@@ -1671,7 +1670,7 @@ class BrowsingContextModule extends RootBiDiModule {
       !lazy.isWebdriverSafeNavigationURL(context.currentURI, context)
     ) {
       throw new lazy.error.UnsupportedOperationError(
-        lazy.truncate`Reloading "${context.currentURI.spec}" is not allowed in this context`
+        lazy.truncate`Reloading "${context.currentURI.spec}" is not allowed for privileged pages`
       );
     }
 
@@ -2252,7 +2251,7 @@ class BrowsingContextModule extends RootBiDiModule {
       // unless system access is enabled.
       if (!lazy.isWebdriverSafeNavigationURL(targetEntry.URI, context)) {
         throw new lazy.error.UnsupportedOperationError(
-          lazy.truncate`Navigation to "${targetEntry.URI.spec}" is not allowed in this context`
+          lazy.truncate`Navigation to "${targetEntry.URI.spec}" is not allowed for privileged pages`
         );
       }
     }
@@ -2504,7 +2503,11 @@ class BrowsingContextModule extends RootBiDiModule {
         this.#emitContextEventForBrowsingContext(
           browsingContext.id,
           "browsingContext.contextCreated",
-          browsingContextInfo
+          {
+            ...browsingContextInfo,
+            hasPlannedNavigation:
+              browsingContext.hasPlannedNavigationForWebDriver,
+          }
         );
 
         // This internal event is used by the script module to ensure that a

@@ -6,13 +6,14 @@ import json
 import os
 import sys
 import types
+from pathlib import Path
 from unittest import mock
 
 import mozunit
 import pytest
 
 sys.modules.setdefault(
-    "xdg", types.SimpleNamespace(xdg_config_home=lambda: os.path.expanduser("~"))
+    "xdg", types.SimpleNamespace(xdg_config_home=lambda: str(Path("~").expanduser()))
 )
 
 from talos import ffsetup  # noqa: E402
@@ -48,7 +49,7 @@ def browser_config(tmp_path):
     return {
         "env": {"NO_EM_RESTART": 1},
         "symbols_path": None,
-        "browser_path": os.path.join(str(tmp_path), "app", "firefox"),
+        "browser_path": str(tmp_path / "app" / "firefox"),
         "extensions": ["${talos}/talos-powers"],
         "webserver": "127.0.0.1:8000",
         "extra_args": ["--no-remote"],
@@ -61,7 +62,6 @@ def browser_config(tmp_path):
 def test_config():
     return {
         "name": "ts_paint",
-        "profile": None,
         "profile_path": "${talos}/base_profile",
         "extensions": None,
         "preferences": {},
@@ -96,7 +96,7 @@ def profile():
 
 def test_init_uses_temporary_directory(setup, tmp_path):
     assert setup._tmp_dir == str(tmp_path / "setup")
-    assert setup.profile_dir == os.path.join(str(tmp_path / "setup"), "profile")
+    assert setup.profile_dir == str(tmp_path / "setup" / "profile")
     assert setup.env is None
     assert setup.gecko_profile is None
     assert setup.debug_mode is False
@@ -109,8 +109,8 @@ def test_init_in_automation_uses_task_workdir(
     with mock.patch.dict(os.environ, env):
         setup = ffsetup.FFSetup(browser_config, test_config)
 
-    assert setup._tmp_dir == os.path.join(str(tmp_path), "temp")
-    assert setup.profile_dir == os.path.join(str(tmp_path), "temp", "profile")
+    assert setup._tmp_dir == str(tmp_path / "temp")
+    assert setup.profile_dir == str(tmp_path / "temp" / "profile")
 
 
 def test_init_debug_mode(setup, browser_config, test_config):
@@ -120,12 +120,10 @@ def test_init_debug_mode(setup, browser_config, test_config):
 
 
 def test_profile_data_dir(setup, tmp_path):
-    assert setup.profile_data_dir == os.path.join(ffsetup.here, "profile_data")
+    assert setup.profile_data_dir == str(Path(ffsetup.here, "profile_data"))
 
     with mock.patch.dict(os.environ, {"MOZ_DEVELOPER_REPO_DIR": str(tmp_path)}):
-        assert setup.profile_data_dir == os.path.join(
-            str(tmp_path), "testing", "profiles"
-        )
+        assert setup.profile_data_dir == str(tmp_path / "testing" / "profiles")
 
 
 def test_init_env_without_symbols(setup, browser_config):
@@ -136,8 +134,8 @@ def test_init_env_without_symbols(setup, browser_config):
     assert setup.env["MOZ_CRASHREPORTER_DISABLE"] == "1"
     assert "MOZ_CRASHREPORTER" not in setup.env
     assert setup.env["MOZ_DISABLE_NONLOCAL_CONNECTIONS"] == "1"
-    assert setup.env["LD_LIBRARY_PATH"] == os.path.dirname(
-        browser_config["browser_path"]
+    assert setup.env["LD_LIBRARY_PATH"] == str(
+        Path(browser_config["browser_path"]).parent
     )
 
 
@@ -166,8 +164,8 @@ def test_init_profile_clones_merges_prefs_and_installs_addons(
 
     interpolation = {"webserver": "http://127.0.0.1:8000"}
     assert profile.merge.call_args_list == [
-        mock.call(os.path.join(profile_data, "common"), interpolation=interpolation),
-        mock.call(os.path.join(profile_data, "perf"), interpolation=interpolation),
+        mock.call(str(Path(profile_data, "common")), interpolation=interpolation),
+        mock.call(str(Path(profile_data, "perf")), interpolation=interpolation),
     ]
     profile.set_preferences.assert_called_once_with({
         "browser.pref": "http://127.0.0.1:8000/page",
@@ -204,22 +202,6 @@ def test_init_profile_keeps_full_webserver_url(
     assert profile.merge.call_args[1]["interpolation"] == {
         "webserver": "https://example.com"
     }
-
-
-def test_init_profile_downloads_heavy_profile(
-    setup, profile, profile_data, test_config, tmp_path
-):
-    test_config["profile"] = "simple"
-    downloaded = str(tmp_path / "simple")
-
-    with mock.patch.object(
-        ffsetup.heavy, "download_profile", return_value=downloaded
-    ) as download:
-        setup._init_profile()
-
-    download.assert_called_once_with("simple")
-    assert test_config["profile_path"] == downloaded
-    assert profile.clone.call_args[0][0] == os.path.normpath(downloaded)
 
 
 def test_init_profile_installs_webextensions(
@@ -264,7 +246,7 @@ def test_init_profile_converts_webextension_path_on_windows(
     test_config["webextensions"] = "c:/exts/ext.xpi"
 
     with mock.patch.object(ffsetup.mozinfo, "os", "win"):
-        with mock.patch.object(ffsetup.os.path, "exists", return_value=True):
+        with mock.patch.object(ffsetup.Path, "exists", return_value=True):
             setup._init_profile()
 
     profile.addons.install.assert_called_with("c:\\exts\\ext.xpi")
@@ -358,7 +340,7 @@ def test_clean_removes_tmp_dir_and_gecko_profile(setup):
 
     setup.clean()
 
-    assert not os.path.exists(setup._tmp_dir)
+    assert not Path(setup._tmp_dir).exists()
     setup.gecko_profile.clean.assert_called_once_with()
 
 
@@ -370,7 +352,7 @@ def test_clean_logs_removal_errors(setup, log):
 
 
 def make_ccov_tree(root):
-    for rel in ("a.gcda", os.path.join("sub", "b.gcda"), os.path.join("sub", "c.txt")):
+    for rel in ("a.gcda", Path("sub", "b.gcda"), Path("sub", "c.txt")):
         path = root / rel
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("")

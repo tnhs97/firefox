@@ -8,14 +8,15 @@ import shutil
 import signal
 import sys
 import types
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
 import mozunit
 import pytest
 
-here = os.path.abspath(os.path.dirname(__file__))
-raptor_dir = os.path.join(os.path.dirname(here), "raptor")
+here = str(Path(__file__).absolute().parent)
+raptor_dir = str(Path(here).parent / "raptor")
 sys.path.insert(0, raptor_dir)
 
 import browsertime.base as bt_base
@@ -50,7 +51,7 @@ class FakeProfile:
     def __init__(self, path, content=""):
         self.profile = str(path)
         os.makedirs(self.profile, exist_ok=True)
-        self.userjs = os.path.join(self.profile, "user.js")
+        self.userjs = str(Path(self.profile, "user.js"))
         with open(self.userjs, "w") as fh:
             fh.write(content)
         self.set_preferences = mock.Mock()
@@ -147,7 +148,7 @@ def test_crash_directory_is_lazy_and_cached(make_bt):
     bt = make_bt()
     assert bt._crash_directory is None
     first = bt.crash_directory
-    assert os.path.isdir(first)
+    assert Path(first).is_dir()
     assert bt.crash_directory == first
     assert bt._dirs_to_remove.count(first) == 1
 
@@ -358,7 +359,7 @@ def test_clean_up_removes_crash_directory(make_bt):
     crash_dir = bt.crash_directory
     with mock.patch.object(Perftest, "clean_up_mitmproxy"):
         bt.clean_up()
-    assert not os.path.exists(crash_dir)
+    assert not Path(crash_dir).exists()
     assert bt._dirs_to_remove == []
 
 
@@ -399,8 +400,8 @@ def test_compose_cmd_script_selection(make_bt, make_test_dict, test_patch, expec
     make_test_dict.update(test_patch)
     cmd = compose(bt, make_test_dict)
     script = script_of(bt, cmd)
-    assert os.path.basename(script) == expected
-    assert os.path.basename(os.path.normpath(os.path.dirname(script))) == "browsertime"
+    assert Path(script).name == expected
+    assert Path(script).parent.name == "browsertime"
     assert cmd[:2] == ["browsertime_node", "browsertime_browsertimejs"]
 
 
@@ -421,7 +422,7 @@ def test_compose_cmd_custom_browsertime_script(
     make_test_dict["name"] = "browsertime"
     script = script_of(bt, compose(bt, make_test_dict))
     if expected.startswith("browsertime_"):
-        assert os.path.basename(script) == expected
+        assert Path(script).name == expected
     else:
         assert script == expected
 
@@ -692,7 +693,7 @@ def test_compose_cmd_gecko_profiler_defaults(make_bt, make_test_dict, tmp_path):
     assert "--firefox.geckoProfilerRecordingType" not in cmd
     assert (
         arg_value(cmd, "--firefox.geckoProfilerParams.features")
-        == "js,stackwalk,screenshots,memory,java"
+        == "js,stackwalk,screenshots,memory,java,ipcmessages"
     )
     assert (
         arg_value(cmd, "--firefox.geckoProfilerParams.threads")
@@ -1000,7 +1001,7 @@ def test_get_failure_screenshot_desktop_local(
     bt.config["platform"] = "mac"
     bt.get_failure_screenshot()
     fake_screenshot_modules.mozscreenshot.dump_screen.assert_called_once_with(
-        os.path.join("/obj", "dist", "bin"), bt_base.LOG
+        str(Path("/obj", "dist", "bin")), bt_base.LOG
     )
 
 
@@ -1067,6 +1068,20 @@ def test_run_extra_profiler_run(make_bt, make_test_dict, fake_run, tmp_path):
     assert call["text"] is False
     assert "--firefox.geckoProfiler" in call["cmd"]
     assert arg_value(call["cmd"], "--resultDir").endswith("profiling")
+
+
+def test_run_extra_profiler_run_logs_perfherder_is_ignored(
+    make_bt, make_test_dict, fake_run
+):
+    """Check that the log says perfherder data of the extra profiler run is ignored."""
+    bt = make_bt()
+    bt._init_gecko_profiling = mock.Mock()
+    bt.driver_paths = []
+    fake_run()
+    with mock.patch.object(bt_base, "LOG") as log:
+        bt.run_extra_profiler_run(make_test_dict, TIMEOUT, 50, 60, mock.Mock(), {})
+    messages = " ".join(c[0][0] for c in log.info.call_args_list)
+    assert "Perfherder data from this run is ignored" in messages
 
 
 @pytest.mark.parametrize("action", ["timeout", "output_timeout"])
@@ -1201,6 +1216,19 @@ def test_run_test_retries_then_succeeds(make_bt, make_test_dict, fake_run):
     assert len(run.calls) == 2
     assert bt.browsertime_failure == ""
     bt.get_failure_screenshot.assert_not_called()
+
+
+def test_run_test_detect_mode_retries_the_build_that_failed(
+    make_bt, make_test_dict, fake_run
+):
+    """Check that a detect mode runs both builds, and only retries the one that failed."""
+    with mock.patch.object(bt_base.detect, "get_detector"):
+        bt = make_bt(detect_mode="sequence", base_binary="path/to/base")
+    bt.get_failure_screenshot = mock.Mock()
+    bt._compose_detect_base_cmd = mock.Mock(return_value=["base-cmd"])
+    run = fake_run(returncodes=[0, 1, 0])
+    bt.run_test(make_test_dict, TIMEOUT)
+    assert [call["cmd"] == ["base-cmd"] for call in run.calls] == [False, True, True]
 
 
 def test_run_test_gives_up_after_max_attempts(make_bt, make_test_dict, fake_run):
@@ -1504,25 +1532,47 @@ def test_run_test_view_failure_profile_error(
     log.error.assert_called_with(f"Failed to view {archive}: no ui")
 
 
-def test_run_test_samply_start_and_stop_errors(make_bt, make_test_dict, fake_run):
-    """Check that samply start and stop errors are logged without failing the run."""
+@pytest.mark.parametrize(
+    "method, result, message",
+    [
+        ("start", False, "Failed to start Samply profiling"),
+        ("start", RuntimeError("denied"), "denied"),
+        ("stop", False, "Samply recording did not complete"),
+        ("stop", RuntimeError("crash"), "crash"),
+        (
+            "post_process_profiles",
+            RuntimeError("processing failed"),
+            "processing failed",
+        ),
+    ],
+)
+def test_run_test_samply_failure(
+    make_bt, make_test_dict, fake_run, method, result, message
+):
     bt = make_bt(samply_profile=True)
     samply = mock.Mock()
-    samply.start.side_effect = RuntimeError("denied")
+    getattr(samply, method).side_effect = [result]
     install_profiler(bt, "_init_samply_profiling", "samply_profiler", samply)
     fake_run()
-    with mock.patch.object(bt_base, "LOG") as log:
+    with pytest.raises(RuntimeError, match=message):
         bt.run_test(make_test_dict, TIMEOUT)
-    assert bt.samply_profiler is None
-    log.warning.assert_called_with("Failed to start Samply profiling: denied")
+    samply.clean.assert_called_once_with()
+    if method == "start":
+        samply.stop.assert_not_called()
+    if method != "post_process_profiles":
+        samply.post_process_profiles.assert_not_called()
 
+
+def test_run_test_samply_preserves_browsertime_error(make_bt, make_test_dict, fake_run):
     bt = make_bt(samply_profile=True)
+    bt.get_failure_screenshot = mock.Mock()
     samply = mock.Mock()
-    samply.stop.side_effect = RuntimeError("crash")
+    samply.stop.return_value = False
     install_profiler(bt, "_init_samply_profiling", "samply_profiler", samply)
-    with mock.patch.object(bt_base, "LOG") as log:
+    fake_run(lines=[line("ERROR", "page failed")], returncodes=[1])
+    with pytest.raises(Exception, match="page failed"):
         bt.run_test(make_test_dict, TIMEOUT)
-    log.error.assert_called_with("Failed to finalize Samply profiling: crash")
+    samply.clean.assert_called_once_with()
 
 
 def test_run_test_samply_ci_does_not_archive(

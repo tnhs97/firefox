@@ -7,8 +7,6 @@
 package org.mozilla.fenix.components.toolbar
 
 import android.graphics.Bitmap
-import android.net.InetAddresses
-import android.util.Patterns
 import androidx.appcompat.content.res.AppCompatResources
 import androidx.core.graphics.drawable.toBitmap
 import androidx.core.graphics.drawable.toDrawable
@@ -72,7 +70,7 @@ import org.mozilla.fenix.GleanMetrics.Events
 import org.mozilla.fenix.GleanMetrics.Toolbar
 import org.mozilla.fenix.R
 import org.mozilla.fenix.components.AppStore
-import org.mozilla.fenix.components.appstate.AppAction.URLCopiedToClipboard
+import org.mozilla.fenix.components.appstate.AppAction.UrlCopiedToClipboard
 import org.mozilla.fenix.components.menu.MenuAccessPoint
 import org.mozilla.fenix.components.toolbar.CustomTabBrowserToolbarMiddleware.Companion.DisplayActions.MenuClicked
 import org.mozilla.fenix.components.toolbar.CustomTabBrowserToolbarMiddleware.Companion.DisplayActions.ShareClicked
@@ -81,6 +79,7 @@ import org.mozilla.fenix.components.toolbar.CustomTabBrowserToolbarMiddleware.Co
 import org.mozilla.fenix.components.toolbar.CustomTabBrowserToolbarMiddleware.Companion.StartPageActions.SiteInfoClicked
 import org.mozilla.fenix.customtabs.ExternalAppBrowserFragmentDirections
 import org.mozilla.fenix.helpers.FenixGleanTestRule
+import org.mozilla.fenix.helpers.ShadowInetAddresses
 import org.mozilla.fenix.telemetry.ACTION_CLOSE_CLICKED
 import org.mozilla.fenix.telemetry.ACTION_MENU_CLICKED
 import org.mozilla.fenix.telemetry.ACTION_SECURITY_INDICATOR_CLICKED
@@ -91,8 +90,6 @@ import org.mozilla.fenix.telemetry.SURFACE_CUSTOM_TAB
 import org.mozilla.fenix.utils.Settings
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.annotation.Config
-import org.robolectric.annotation.Implementation
-import org.robolectric.annotation.Implements
 
 @RunWith(RobolectricTestRunner::class)
 @Config(shadows = [ShadowInetAddresses::class])
@@ -154,7 +151,12 @@ class CustomTabBrowserToolbarMiddlewareTest {
     @Test
     fun `GIVEN the custom tab is configured to show a custom close button WHEN initializing the toolbar THEN add a close button with a custom icon`() {
         every { customTab.config.showCloseButton } returns true
-        val closeButtonIcon: Bitmap = testContext.getDrawable(iconsR.drawable.mozac_ic_back_24)!!.toBitmap(10, 10)
+        val closeButtonIcon: Bitmap =
+            AppCompatResources.getDrawable(
+                    testContext,
+                    iconsR.drawable.mozac_ic_back_24,
+                )!!
+                .toBitmap(10, 10)
         every { customTab.config.closeButtonIcon } returns closeButtonIcon
         val expectedCloseButton =
             ActionButton(
@@ -188,7 +190,7 @@ class CustomTabBrowserToolbarMiddlewareTest {
     @Test
     fun `GIVEN the custom tab is configured to show a custom button WHEN initializing the toolbar THEN add a custom button with a custom icon`() {
         val customButtonIcon: Bitmap =
-            testContext.getDrawable(iconsR.drawable.mozac_ic_logo_firefox_24)!!.toBitmap(10, 10)
+            AppCompatResources.getDrawable(testContext, iconsR.drawable.mozac_ic_logo_firefox_24)!!.toBitmap(10, 10)
         every { customTab.config.actionButtonConfig?.icon } returns customButtonIcon
         every { customTab.config.actionButtonConfig?.description } returns "test"
         val expectedCustomButton =
@@ -214,7 +216,7 @@ class CustomTabBrowserToolbarMiddlewareTest {
     @Test
     fun `GIVEN a private custom tab is configured to show a custom button WHEN initializing the toolbar THEN add a custom button with a custom icon`() {
         val customButtonIcon: Bitmap =
-            testContext.getDrawable(iconsR.drawable.mozac_ic_logo_firefox_24)!!.toBitmap(10, 10)
+            AppCompatResources.getDrawable(testContext, iconsR.drawable.mozac_ic_logo_firefox_24)!!.toBitmap(10, 10)
         every { customTab.config.actionButtonConfig?.icon } returns customButtonIcon
         every { customTab.config.actionButtonConfig?.description } returns "test"
         every { customTab.content.private } returns true
@@ -241,7 +243,7 @@ class CustomTabBrowserToolbarMiddlewareTest {
     @Test
     fun `GIVEN a normal custom tab is configured to show a tinted custom button WHEN initializing the toolbar THEN add a custom button with a custom icon`() {
         val customButtonIcon: Bitmap =
-            testContext.getDrawable(iconsR.drawable.mozac_ic_logo_firefox_24)!!.toBitmap(10, 10)
+            AppCompatResources.getDrawable(testContext, iconsR.drawable.mozac_ic_logo_firefox_24)!!.toBitmap(10, 10)
         every { customTab.config.actionButtonConfig?.icon } returns customButtonIcon
         every { customTab.config.actionButtonConfig?.description } returns "test"
         every { customTab.config.actionButtonConfig?.tint } returns true
@@ -900,7 +902,7 @@ class CustomTabBrowserToolbarMiddlewareTest {
         toolbarStore.dispatch(CopyToClipboardClicked)
 
         assertEquals(customTab.content.url, clipboard.text)
-        verify { appStore.dispatch(URLCopiedToClipboard) }
+        verify { appStore.dispatch(UrlCopiedToClipboard) }
         assertNotNull(Events.copyUrlTapped.testGetValue())
     }
 
@@ -916,7 +918,7 @@ class CustomTabBrowserToolbarMiddlewareTest {
         toolbarStore.dispatch(CopyToClipboardClicked)
 
         assertEquals(customTab.content.url, clipboard.text)
-        verify(exactly = 0) { appStore.dispatch(URLCopiedToClipboard) }
+        verify(exactly = 0) { appStore.dispatch(UrlCopiedToClipboard) }
         assertNotNull(Events.copyUrlTapped.testGetValue())
     }
 
@@ -1245,23 +1247,5 @@ class CustomTabBrowserToolbarMiddlewareTest {
         assertEquals(expected.title, actual.title)
         assertEquals(expected.url.toString(), actual.url.toString())
         // Cannot check the onClick and onLongClick anonymous object
-    }
-}
-
-/**
- * Robolectric default implementation of [InetAddresses] returns false for any address. This shadow is used to override
- * that behavior and return true for any IP address.
- */
-@Implements(InetAddresses::class)
-// Robolectric instantiates shadows, so this has to stay a class.
-@Suppress("UtilityClassWithPublicConstructor")
-private class ShadowInetAddresses {
-    companion object {
-        @Implementation
-        @JvmStatic
-        @Suppress("DEPRECATION")
-        fun isNumericAddress(address: String): Boolean {
-            return Patterns.IP_ADDRESS.matcher(address).matches() || address.contains(":")
-        }
     }
 }

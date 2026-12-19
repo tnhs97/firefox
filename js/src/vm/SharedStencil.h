@@ -17,8 +17,8 @@
 #include <stddef.h>  // size_t
 #include <stdint.h>  // uint8_t, uint16_t, uint32_t
 
+#include "ds/TypedIndex.h"             // js::TypedIndex
 #include "frontend/SourceNotes.h"      // js::SrcNote
-#include "frontend/TypedIndex.h"       // js::frontend::TypedIndex
 #include "js/AllocPolicy.h"            // js::SystemAllocPolicy
 #include "js/ColumnNumber.h"           // JS::LimitedColumnNumberOneOrigin
 #include "js/TypeDecls.h"              // JSContext,jsbytecode
@@ -43,9 +43,9 @@ class StencilXDR;
 
 // Index into gcthings array.
 class GCThingIndexType;
-class GCThingIndex : public frontend::TypedIndex<GCThingIndexType> {
+class GCThingIndex : public TypedIndex<GCThingIndexType> {
   // Delegate constructors;
-  using Base = frontend::TypedIndex<GCThingIndexType>;
+  using Base = TypedIndex<GCThingIndexType>;
   using Base::Base;
 
  public:
@@ -352,7 +352,6 @@ class MutableScriptFlags : public EnumFlags<MutableScriptFlagsEnum> {
   _(MutableFlags, needsFinalWarmUpCount, NeedsFinalWarmUpCount)         \
   _(MutableFlags, failedBoundsCheck, FailedBoundsCheck)                 \
   _(MutableFlags, hadLICMInvalidation, HadLICMInvalidation)             \
-  _(MutableFlags, hadReorderingBailout, HadReorderingBailout)           \
   _(MutableFlags, hadEagerTruncationBailout, HadEagerTruncationBailout) \
   _(MutableFlags, hadUnboxFoldingBailout, HadUnboxFoldingBailout)       \
   _(MutableFlags, baselineDisabled, BaselineDisabled)                   \

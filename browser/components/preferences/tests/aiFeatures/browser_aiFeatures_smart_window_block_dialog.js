@@ -38,7 +38,7 @@ describe("settings AI Controls - Smart Window block modal", () => {
         ["browser.ai.control.smartWindow", "default"],
       ],
     });
-    await openPreferencesViaOpenPreferencesAPI("general", { leaveOpen: true });
+    await openPreferencesViaOpenPreferencesAPI("sync", { leaveOpen: true });
     doc = gBrowser.selectedBrowser.contentDocument;
     win = doc.documentGlobal;
     await openAiFeaturePanel(doc, win);
@@ -50,7 +50,7 @@ describe("settings AI Controls - Smart Window block modal", () => {
       "moz-src:///browser/components/aiwindow/ui/modules/ChatStore.sys.mjs"
     );
     const { MemoryStore } = ChromeUtils.importESModule(
-      "moz-src:///browser/components/aiwindow/services/MemoryStore.sys.mjs"
+      "moz-src:///browser/components/aiwindow/models/memories/MemoryStore.sys.mjs"
     );
     for (const convo of await ChatStore.findRecentConversations(1)) {
       await ChatStore.deleteConversationById(convo.id).catch(() => {});

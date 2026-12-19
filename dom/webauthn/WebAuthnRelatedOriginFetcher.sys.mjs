@@ -39,7 +39,7 @@ const kRequireHttpsRedirects = {
 };
 
 function validateRelatedOrigins(origins, callerOrigin) {
-  const labelsSeen = [];
+  const labelsSeen = new Set();
 
   for (const originItem of origins) {
     let url;
@@ -67,7 +67,7 @@ function validateRelatedOrigins(origins, callerOrigin) {
       continue;
     }
 
-    if (labelsSeen.length >= kMaxLabels && !labelsSeen.includes(label)) {
+    if (labelsSeen.size >= kMaxLabels && !labelsSeen.has(label)) {
       continue;
     }
 
@@ -75,8 +75,8 @@ function validateRelatedOrigins(origins, callerOrigin) {
       return true;
     }
 
-    if (labelsSeen.length < kMaxLabels) {
-      labelsSeen.push(label);
+    if (labelsSeen.size < kMaxLabels) {
+      labelsSeen.add(label);
     }
   }
 
@@ -133,8 +133,10 @@ async function fetchAndValidateRelatedOrigin(aRpId, aCallerOrigin, aSignal) {
   if (req.status !== 200) {
     return false;
   }
-  const contentType = req.getResponseHeader("content-type") ?? "";
-  if (!contentType.includes("application/json")) {
+  const contentType = (req.getResponseHeader("content-type") ?? "").split(
+    ";"
+  )[0];
+  if (contentType != "application/json") {
     return false;
   }
 

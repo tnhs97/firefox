@@ -184,6 +184,8 @@
     Label for popup button that appears when long-pressing the main menu. Tapping it allows the user to customize the main menu layout.
   -->
   <string name="customize_menu">مینیو اپنی مرضی دا بݨاؤ</string>
+  <!-- Customize menu screen - Accessibility description - name of the menu section that groups the page tools (Bookmark page, Find in page, Desktop site, Extensions, etc.). Read aloud after "Section", followed by the tool names ("Section “Tools”: Bookmark page, Find in page…"). -->
+  <string name="browser_menu_section_tools">اوزار</string>
   <!-- Content description (not visible, for screen readers etc.): Navigate backward (browsing history) -->
   <string name="browser_menu_back">پچھوں</string>
   <!-- Content description (not visible, for screen readers etc.): Navigate forward (browsing history) -->
@@ -229,8 +231,6 @@
   <string name="resync_button_content_description">ولدا ہم وقت کرو</string>
   <!-- Browser menu button that opens the find in page menu -->
   <string name="browser_menu_find_in_page">ورقے وچ لبھو</string>
-  <!-- Browser menu button that opens the translations dialog, which has options to translate the current browser page. -->
-  <string name="browser_menu_translations">ورقے دا ترجمہ کرو</string>
   <!-- Browser menu button that saves the current tab to a collection -->
   <string name="browser_menu_save_to_collection_2">مجموعے وچ محفوظ کرو</string>
   <!-- Browser menu button that open a share menu to share the current site -->
@@ -269,8 +269,6 @@
   <string name="browser_menu_passwords">پاس ورڈز</string>
   <!-- Content description (not visible, for screen readers etc.) for the handle used to drag the main menu at the bottom of the screen. -->
   <string name="browser_close_main_menu_handlebar_content_description">مینیو بند کرو</string>
-  <!-- Content description (not visible, for screen readers etc.) for main menu navigation header. -->
-  <string name="browser_main_menu_content_description_navigation_header">نیویگیشن</string>
   <!-- Content description (not visible, for screen readers etc.) for bottom sheet handlebar custom tab menu. -->
   <string name="browser_custom_tab_menu_handlebar_content_description">کسٹم ٹیب مینیو شیٹ بند کرو</string>
   <!-- URL bar indicator shown on a cached version of the website, when the tab is reloading, but the content is not live yet -->
@@ -289,10 +287,6 @@
   <string name="browser_menu_translate_page_2">ورقے دا ترجمہ کرو</string>
   <!-- Browser menu label for navigating to the summarization feature, which provides site summarization for the current visited page -->
   <string name="browser_menu_summarize_page">ورقے دا خلاصہ کرو</string>
-  <!-- Browser menu badge text for summarization feature -->
-  <string name="browser_menu_summarize_page_badge">نواں</string>
-  <!-- Browser menu badge text for new, highlighted feature -->
-  <string name="browser_menu_page_badge_text">نواں</string>
   <!-- Browser menu label for navigating to the Web Compat Reporter feature, which provides users the ability to send bug reports for broken sites. -->
   <string name="browser_menu_webcompat_reporter_2">ٹرٹی ہوئی سائٹ دی رپورٹ کرو</string>
   <!-- Browser menu label for adding a tab to a tab group -->
@@ -313,8 +307,6 @@
   <string name="browser_menu_default_banner_title">%1$s کوں اپݨا ڈیفالٹ بݨاؤ</string>
   <!-- Label text within the set as default banner -->
   <string name="browser_menu_default_banner_subtitle_2">تیز، نجی، تے تہاݙے کیتے بݨیا ہویا۔</string>
-  <!-- Content description (not visible, for screen readers etc.) for recommended extensions in main menu -->
-  <string name="browser_menu_recommended_extensions_content_description">ٻئی ڄاݨکاری</string>
   <!--
     Extensions management fragment
 
@@ -709,8 +701,6 @@
   <string name="preferences_search">ڳولو</string>
   <!-- Preference for settings related to Search engines -->
   <string name="preferences_search_engines">ڳولݨ انجݨ</string>
-  <!-- Settings item to add a search widget on the device's homescreen. -->
-  <string name="preferences_add_search_widget_from_settings">ہوم اسکرین ویجیٹ</string>
   <!-- Preference for settings related to Search engines suggestions -->
   <string name="preferences_search_engines_suggestions">ڳویڑی انجناں کنوں تجویزاں</string>
   <!-- Preference Category for settings related to Search address bar -->
@@ -1115,6 +1105,10 @@
   <string name="preferences_manage_account_summary">آپݨاں پاس ورڈ بدلو، ڈیٹا کٹّھا کرݨ دا انتظام کرو، یا آپݨاں اکاؤنٹ حذف کرو</string>
   <!-- Preference for triggering sync -->
   <string name="preferences_sync_now">ہݨ ہم وقت کرو</string>
+  <!-- Sync preferences - Body of the sync error message. Displayed after "Last sync:" (account_error_last_sync) instead of a date, when the account has never successfully synced in the past. -->
+  <string name="account_error_never_synced">کݙاہیں نہ</string>
+  <!-- Sync preferences - Link button in the sync error message. Clicking it retries syncing. -->
+  <string name="account_sync_error_retry">ولا کوشش کرو</string>
   <!-- Preference category for sync -->
   <string name="preferences_sync_category">چݨو جو کیا ہم وقت کرݨے</string>
   <!-- Preference category for sync controls -->
@@ -1664,6 +1658,8 @@
   <string name="close_tab_and_delete_group_confirmation_dialog_confirm">گروپ مٹاؤ</string>
   <!-- Text shown on the cancel button in the Close last tab and delete tab group confirmation dialog. -->
   <string name="close_tab_and_delete_group_confirmation_dialog_cancel">منسوخ</string>
+  <!-- Text shown on the cancel button for the confirmation dialog shown when moving the last tab out of a group will delete the group. -->
+  <string name="move_last_tab_and_delete_group_confirmation_dialog_cancel">منسوخ</string>
   <!-- Content description for the three dot button next to a tab group" -->
   <string name="tab_group_three_dot_button_content_description">ٻیاں آپشناں</string>
   <!--
@@ -3033,7 +3029,7 @@
     %1$.1f is the data remaining in GB (for example "8.3").
     %2$.1f is the total monthly allowance in GB (for example "50.0").
   -->
-  <string name="ip_protection_data_limit_value">%1$.1f GB اچوں %2$.1f GB باقی ہن</string>
+  <string name="ip_protection_data_limit_value" tools:ignore="UnusedResources">%1$.1f GB اچوں %2$.1f GB باقی ہن</string>
   <!--
     Text shown below the data usage bar describing when the monthly allowance resets.
     %1$.0f is the total monthly data allowance in GB (for example "50").
@@ -3129,7 +3125,7 @@
   <!-- Description for an unavailable VPN location in the location list. -->
   <string name="ip_protection_location_unavailable_description">غیر دستیاب</string>
   <!-- Error message shown when the selected browser VPN location is unavailable. -->
-  <string name="ip_protection_location_unavailable" tools:ignore="UnusedResources">مقام دستیاب نئیں ہے۔ بیا مقام چُݨو۔</string>
+  <string name="ip_protection_location_unavailable">مقام دستیاب نئیں ہے۔ بیا مقام چُݨو۔</string>
   <!-- Snackbar (in-app pop-up notification) text shown when the previously selected browser VPN location is unavailable and the recommended location was used instead. -->
   <string name="ip_protection_location_unavailable_recommended_snackbar" tools:ignore="UnusedResources">چُݨا ہوئیا VPN مقام دستیاب نئیں ہے۔ تجویز کردہ مقام نال ڄڑ ڳئے ہن۔</string>
   <!-- Title for the card shown to the user when we are unable to fetch server locations -->

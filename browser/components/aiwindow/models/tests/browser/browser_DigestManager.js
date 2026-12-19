@@ -9,20 +9,30 @@ const { DigestManager } = ChromeUtils.importESModule(
 const { DigestStore } = ChromeUtils.importESModule(
   "moz-src:///browser/components/aiwindow/models/memories/digests/DigestStore.sys.mjs"
 );
-const { DIGEST_STATUS, DIGEST_SCHEDULE_TYPE } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/models/memories/digests/DigestConstants.sys.mjs"
-);
+const { DIGEST_LENGTH, DIGEST_STATUS, DIGEST_SCHEDULE_TYPE } =
+  ChromeUtils.importESModule(
+    "moz-src:///browser/components/aiwindow/models/memories/digests/DigestConstants.sys.mjs"
+  );
 const { MEMORY_FILTER_COMPARATOR } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/services/MemoryStoreConstants.sys.mjs"
+  "moz-src:///browser/components/aiwindow/models/memories/MemoryStoreConstants.sys.mjs"
 );
 const { MemoryStore } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/aiwindow/services/MemoryStore.sys.mjs"
+  "moz-src:///browser/components/aiwindow/models/memories/MemoryStore.sys.mjs"
 );
-
-const path = PathUtils.join(
-  PathUtils.profileDir,
-  "memories",
-  "digests.json.lz4"
+const { AITab } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/aitab/AITab.sys.mjs"
+);
+const { AITabStore } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/ui/modules/AITabStore.sys.mjs"
+);
+const { ConversationStore } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/ui/modules/ConversationStore.sys.mjs"
+);
+const { Conversation } = ChromeUtils.importESModule(
+  "moz-src:///browser/components/aiwindow/models/Conversation.sys.mjs"
+);
+const { PlacesTestUtils } = ChromeUtils.importESModule(
+  "resource://testing-common/PlacesTestUtils.sys.mjs"
 );
 
 const WEEKLY_SCHEDULE = {
@@ -49,14 +59,19 @@ function makeDigestPartial(overrides = {}) {
 }
 
 /**
- * Resets the DigestStore and deletes the DigestStore file
+ * Deletes every stored digest.
  */
 async function resetStore() {
-  await DigestStore.testOnlyFlushAndResetCache();
-  await IOUtils.remove(path, { ignoreAbsent: true });
+  for (const { id } of await DigestStore.getDigests()) {
+    await DigestStore.deleteDigest(id);
+  }
 }
 
 add_setup(async function setup() {
+  //Needed because this pref is only default on Nightly
+  await SpecialPowers.pushPrefEnv({
+    set: [["browser.smartwindow.aitab.enabled", true]],
+  });
   registerCleanupFunction(resetStore);
   await resetStore();
 });
@@ -136,25 +151,48 @@ add_task(async function test_get_digest_by_id() {
 });
 
 /**
- * Tests getSuggestedDigests returns only suggested digests
+ * Tests getSuggestedDigests returns only suggested digests, the best
+ * suggestion apart from the rest once it has a report
  */
 add_task(async function test_get_suggested_digests() {
-  const firstSuggested = await DigestManager.createDigest(makeDigestPartial());
+  const firstOther = await DigestManager.createDigest(makeDigestPartial());
   await DigestManager.createDigest(makeDigestPartial(), { enableNow: true });
   const disabled = await DigestManager.createDigest(makeDigestPartial());
   await DigestManager.disableDigest(disabled.id);
-  const secondSuggested = await DigestManager.createDigest(makeDigestPartial());
+  const best = await DigestStore.addDigest(
+    makeDigestPartial({
+      best_suggestion: true,
+      ai_tab_slug: [{ slug: "lisbon-report", ran_at: 1000 }],
+      last_run_time: 1000,
+    })
+  );
+  const secondOther = await DigestManager.createDigest(makeDigestPartial());
 
   Assert.deepEqual(
     await DigestManager.getSuggestedDigests(),
-    [firstSuggested, secondSuggested],
-    "Returns only suggested digests in stored order"
+    { best: [best], other: [firstOther, secondOther] },
+    "Returns only suggested digests, the best apart from the rest in stored order"
+  );
+
+  await DigestStore.updateDigest(best.id, {
+    ai_tab_slug: [{ slug: "lisbon-suggested", ran_at: null }],
+    last_run_time: null,
+  });
+  const { best: noBest, other } = await DigestManager.getSuggestedDigests();
+  Assert.deepEqual(
+    noBest,
+    [],
+    "A best suggestion without a report is returned in other"
+  );
+  Assert.ok(
+    other.some(({ id }) => id === best.id),
+    "It is returned with the other suggestions"
   );
 
   await resetStore();
   Assert.deepEqual(
     await DigestManager.getSuggestedDigests(),
-    [],
+    { best: [], other: [] },
     "No suggested digests in an empty store"
   );
 });
@@ -303,13 +341,6 @@ add_task(async function test_create_digest() {
     "The digest is stored"
   );
 
-  await DigestStore.testOnlyFlushAndResetCache();
-  Assert.deepEqual(
-    await DigestManager.getDigests(),
-    [created],
-    "The digest persists after reloading from the file"
-  );
-
   await resetStore();
 });
 
@@ -321,9 +352,20 @@ add_task(async function test_create_digest_enable_now() {
   const created = await DigestManager.createDigest(makeDigestPartial(), {
     enableNow: true,
   });
+  const after = Date.now();
 
   Assert.equal(created.status, DIGEST_STATUS.ENABLED, "Status is enabled");
   Assert.greater(created.next_run_time, before, "Next run is after now");
+  Assert.greaterOrEqual(
+    created.enabled_at,
+    before,
+    "enabled_at is greater than or equal to the time before enabling"
+  );
+  Assert.lessOrEqual(
+    created.enabled_at,
+    after,
+    "enabled_at is less than or equal to the time after enabling"
+  );
   Assert.deepEqual(
     await DigestManager.getDigests(),
     [created],
@@ -351,13 +393,6 @@ add_task(async function test_create_digest_enable_now() {
     "Both the enabled digests are stored"
   );
 
-  await DigestStore.testOnlyFlushAndResetCache();
-  Assert.deepEqual(
-    await DigestManager.getDigests(),
-    [created, onDemand],
-    "Both digests persist after reloading from the file"
-  );
-
   await resetStore();
 });
 
@@ -369,7 +404,7 @@ add_task(async function test_create_digest_rejects_other_fields() {
     id: "3b241101-e2bb-4255-8caf-4136c566a962",
     status: DIGEST_STATUS.ENABLED,
     unread: true,
-    ai_tab_slug: "lisbon-news",
+    ai_tab_slug: [{ slug: "lisbon-news", ran_at: 1000 }],
     last_run_time: 1000,
     last_read_time: 1000,
     next_run_time: 2000,
@@ -444,7 +479,7 @@ add_task(async function test_edit_digest_rejects_other_fields() {
     memory_id: "mem.other",
     status: DIGEST_STATUS.ENABLED,
     unread: true,
-    ai_tab_slug: "lisbon-news",
+    ai_tab_slug: [{ slug: "lisbon-news", ran_at: 1000 }],
     last_run_time: 1000,
     last_read_time: 1000,
     next_run_time: 2000,
@@ -480,6 +515,7 @@ add_task(async function test_edit_digest_rejects_invalid_values() {
     { description: "  " },
     { domains: "timeout.com" },
     { domains: [""] },
+    { length: "long" },
   ];
   for (const edits of invalidEditValues) {
     await Assert.rejects(
@@ -492,6 +528,26 @@ add_task(async function test_edit_digest_rejects_invalid_values() {
     await DigestManager.getDigestById(created.id),
     created,
     "Rejected edits change nothing"
+  );
+
+  await resetStore();
+});
+
+/**
+ * Tests editDigest saves a digest's length
+ */
+add_task(async function test_edit_digest_length() {
+  const created = await DigestManager.createDigest(makeDigestPartial());
+  Assert.strictEqual(created.length, null, "A new digest has no length");
+
+  const edited = await DigestManager.editDigest(created.id, {
+    length: DIGEST_LENGTH.SHORT,
+  });
+  Assert.equal(edited.length, DIGEST_LENGTH.SHORT, "The length is saved");
+  Assert.equal(
+    (await DigestManager.getDigestById(created.id)).length,
+    DIGEST_LENGTH.SHORT,
+    "The stored digest has the new length"
   );
 
   await resetStore();
@@ -894,11 +950,26 @@ add_task(async function test_enable_digest() {
   const onDemand = await DigestManager.createDigest(
     makeDigestPartial({ schedule: { type: DIGEST_SCHEDULE_TYPE.ON_DEMAND } })
   );
+  Assert.strictEqual(
+    daily.enabled_at,
+    null,
+    "A digest that isn't enabled has no enabled_at"
+  );
 
   const before = Date.now();
   const enabled = await DigestManager.enableDigest(daily.id);
   const after = Date.now();
   Assert.equal(enabled.status, DIGEST_STATUS.ENABLED, "Digest is enabled");
+  Assert.greaterOrEqual(
+    enabled.enabled_at,
+    before,
+    "enabled_at is greater than or equal to the time before enabling"
+  );
+  Assert.lessOrEqual(
+    enabled.enabled_at,
+    after,
+    "enabled_at is less than or equal to the time after enabling"
+  );
   Assert.greater(
     enabled.next_run_time,
     before,
@@ -921,6 +992,13 @@ add_task(async function test_enable_digest() {
     "The enabled digest is stored"
   );
 
+  const reenabled = await DigestManager.enableDigest(daily.id, WEEKLY_SCHEDULE);
+  Assert.equal(
+    reenabled.enabled_at,
+    enabled.enabled_at,
+    "Enabling an already enabled digest keeps its enabled_at"
+  );
+
   const enabledOnDemand = await DigestManager.enableDigest(onDemand.id);
   Assert.equal(
     enabledOnDemand.status,
@@ -931,6 +1009,11 @@ add_task(async function test_enable_digest() {
     enabledOnDemand.next_run_time,
     null,
     "On-demand is not scheduled"
+  );
+  Assert.greaterOrEqual(
+    enabledOnDemand.enabled_at,
+    before,
+    "On-demand enabled_at is set"
   );
 
   Assert.strictEqual(
@@ -943,7 +1026,82 @@ add_task(async function test_enable_digest() {
 });
 
 /**
- * Tests disableDigest disables a digest and clears its next run
+ * Tests enableDigest takes a schedule for a digest without one, and rejects
+ * enabling without any schedule
+ */
+add_task(async function test_enable_digest_with_schedule() {
+  const unscheduled = makeDigestPartial();
+  delete unscheduled.schedule;
+  const suggestion = await DigestManager.createDigest(unscheduled);
+  Assert.strictEqual(
+    suggestion.schedule,
+    null,
+    "A suggestion needs no schedule"
+  );
+
+  await Assert.rejects(
+    DigestManager.enableDigest(suggestion.id),
+    /TypeError/,
+    "Rejects enabling a digest without a schedule"
+  );
+
+  const invalid = { type: DIGEST_SCHEDULE_TYPE.DAILY, hour: 25, minute: 0 };
+  await Assert.rejects(
+    DigestManager.enableDigest(suggestion.id, invalid),
+    /TypeError/,
+    "Rejects an invalid schedule"
+  );
+  Assert.deepEqual(
+    await DigestManager.getDigestById(suggestion.id),
+    suggestion,
+    "Rejected enables change nothing"
+  );
+
+  const weekly = {
+    type: DIGEST_SCHEDULE_TYPE.WEEKLY,
+    weekday: 2,
+    hour: 7,
+    minute: 45,
+  };
+  const enabled = await DigestManager.enableDigest(suggestion.id, weekly);
+  Assert.equal(enabled.status, DIGEST_STATUS.ENABLED, "Digest is enabled");
+  Assert.deepEqual(enabled.schedule, weekly, "The given schedule is saved");
+  const nextRun = new Date(enabled.next_run_time);
+  Assert.deepEqual(
+    [nextRun.getDay(), nextRun.getHours(), nextRun.getMinutes()],
+    [2, 7, 45],
+    "Next run follows the given schedule"
+  );
+
+  const daily = await DigestStore.addDigest(makeDigestPartial());
+  const replaced = await DigestManager.enableDigest(daily.id, weekly);
+  Assert.deepEqual(
+    replaced.schedule,
+    weekly,
+    "A given schedule replaces the digest's own"
+  );
+
+  await Assert.rejects(
+    DigestManager.createDigest(unscheduled, { enableNow: true }),
+    /TypeError/,
+    "createDigest rejects enableNow without a schedule"
+  );
+  await Assert.rejects(
+    DigestManager.editDigest(enabled.id, { schedule: null }),
+    /TypeError/,
+    "editDigest rejects removing an enabled digest's schedule"
+  );
+  Assert.deepEqual(
+    await DigestManager.getDigests(),
+    [enabled, replaced],
+    "Rejected calls store nothing"
+  );
+
+  await resetStore();
+});
+
+/**
+ * Tests disableDigest disables a digest and clears its next run and enabled_at
  */
 add_task(async function test_disable_digest() {
   const created = await DigestStore.addDigest(
@@ -952,12 +1110,14 @@ add_task(async function test_disable_digest() {
       unread: true,
       last_run_time: 1000,
       next_run_time: 2000,
+      enabled_at: 500,
     })
   );
 
   const disabled = await DigestManager.disableDigest(created.id);
   Assert.equal(disabled.status, DIGEST_STATUS.DISABLED, "Digest is disabled");
   Assert.strictEqual(disabled.next_run_time, null, "Next run is cleared");
+  Assert.strictEqual(disabled.enabled_at, null, "enabled_at is cleared");
   Assert.ok(disabled.unread, "unread is unchanged");
   Assert.deepEqual(
     await DigestManager.getDigestById(created.id),
@@ -974,7 +1134,246 @@ add_task(async function test_disable_digest() {
     disabled.schedule,
     "Disabling a digest doesn't clear its schedule"
   );
+  Assert.equal(
+    disabled.enabled_at,
+    null,
+    "Disabling a digest clears enabled_at"
+  );
 
+  const beforeReenable = Date.now();
+  const reenabled = await DigestManager.enableDigest(created.id);
+  Assert.greaterOrEqual(
+    reenabled.enabled_at,
+    beforeReenable,
+    "Re-enabling sets enabled_at to now"
+  );
+  Assert.equal(
+    reenabled.status,
+    DIGEST_STATUS.ENABLED,
+    "Re-enabling needs no new schedule"
+  );
+  Assert.deepEqual(
+    reenabled.schedule,
+    created.schedule,
+    "Re-enabling keeps the schedule"
+  );
+  Assert.greater(
+    reenabled.next_run_time,
+    Date.now(),
+    "Re-enabling schedules the next run from the kept schedule"
+  );
+
+  await resetStore();
+});
+
+/**
+ * Seeds an AI tab page, the conversation that generated it and a history
+ * visit to it.
+ *
+ * @param {string} slug - Desired slug for the page.
+ * @returns {Promise<{page: object, toolConvId: string, url: string}>}
+ */
+async function seedDigestPage(slug) {
+  const toolConvId = `conv-${slug}`;
+  await ConversationStore.updateConversation(
+    new Conversation({ id: toolConvId, feature: "aitab" })
+  );
+  const page = await AITabStore.create({
+    convId: `${toolConvId}-chat`,
+    toolConvId,
+    slug,
+    title: "Tourist news in Lisbon",
+  });
+  const url = AITab.buildViewerURL(page.slug);
+  await PlacesTestUtils.addVisits(url);
+  return { page, toolConvId, url };
+}
+
+/**
+ * Tests disableDigest deletes each of the digest's AI tab pages, their
+ * conversations and their history, and unlinks the pages from the digest
+ */
+add_task(async function test_disable_digest_deletes_its_pages() {
+  const seeded = [
+    await seedDigestPage("lisbon-digest"),
+    await seedDigestPage("lisbon-digest-second-run"),
+  ];
+  const created = await DigestStore.addDigest(
+    makeDigestPartial({
+      status: DIGEST_STATUS.ENABLED,
+      ai_tab_slug: seeded.map(({ page }, index) => ({
+        slug: page.slug,
+        ran_at: 1000 * (index + 1),
+      })),
+      last_run_time: 2000,
+      next_run_time: 3000,
+    })
+  );
+
+  const disabled = await DigestManager.disableDigest(created.id);
+  Assert.equal(disabled.status, DIGEST_STATUS.DISABLED, "Digest is disabled");
+  Assert.strictEqual(disabled.next_run_time, null, "Next run is cleared");
+  Assert.deepEqual(disabled.ai_tab_slug, [], "The pages are unlinked");
+  for (const { page, toolConvId, url } of seeded) {
+    Assert.strictEqual(
+      await AITabStore.getBySlug(page.slug),
+      null,
+      `The page ${page.slug} is deleted`
+    );
+    Assert.ok(
+      !(await ConversationStore.findConversationById(toolConvId)),
+      `The conversation that generated ${page.slug} is deleted`
+    );
+    Assert.ok(
+      !(await PlacesUtils.history.hasVisits(url)),
+      `The page ${page.slug} is removed from history`
+    );
+  }
+
+  await PlacesUtils.history.clear();
+  await resetStore();
+});
+
+/**
+ * Tests disableDigest leaves alone a page saved under the digest's suggested
+ * slug, which belongs to someone else
+ */
+add_task(async function test_disable_digest_keeps_page_at_suggested_slug() {
+  const { page, toolConvId } = await seedDigestPage("lisbon-suggested");
+  const created = await DigestStore.addDigest(
+    makeDigestPartial({ ai_tab_slug: [{ slug: page.slug, ran_at: null }] })
+  );
+
+  const disabled = await DigestManager.disableDigest(created.id);
+  Assert.deepEqual(disabled.ai_tab_slug, [], "The suggested slug is unlinked");
+  Assert.ok(
+    await AITabStore.getBySlug(page.slug),
+    "The page under the suggested slug is kept"
+  );
+  Assert.ok(
+    await ConversationStore.findConversationById(toolConvId),
+    "The page's conversation is kept"
+  );
+
+  await PlacesUtils.history.clear();
+  await resetStore();
+});
+
+/**
+ * Tests disableDigest leaves the digest unchanged when its page can't be
+ * deleted
+ */
+add_task(
+  async function test_disable_digest_keeps_digest_if_page_delete_fails() {
+    const { page, toolConvId } = await seedDigestPage("lisbon-digest-kept");
+    const created = await DigestStore.addDigest(
+      makeDigestPartial({
+        status: DIGEST_STATUS.ENABLED,
+        ai_tab_slug: [{ slug: page.slug, ran_at: 1000 }],
+        last_run_time: 1000,
+        next_run_time: 2000,
+      })
+    );
+    const sandbox = sinon.createSandbox();
+    sandbox
+      .stub(AITabStore, "deleteBySlug")
+      .rejects(new Error("database is locked"));
+
+    try {
+      await Assert.rejects(
+        DigestManager.disableDigest(created.id),
+        /database is locked/,
+        "The failed page delete is reported"
+      );
+    } finally {
+      sandbox.restore();
+    }
+    Assert.deepEqual(
+      await DigestManager.getDigestById(created.id),
+      created,
+      "The digest is unchanged"
+    );
+
+    await AITabStore.deleteBySlug(page.slug);
+    await ConversationStore.deleteConversationById(toolConvId);
+    await resetStore();
+  }
+);
+
+/**
+ * Tests deleteDigest deletes the digest's AI tab pages, their conversations
+ * and their history
+ */
+add_task(async function test_delete_digest_deletes_its_pages() {
+  const report = await seedDigestPage("lisbon-digest-report");
+  const created = await DigestStore.addDigest(
+    makeDigestPartial({
+      ai_tab_slug: [{ slug: report.page.slug, ran_at: 1000 }],
+      last_run_time: 1000,
+    })
+  );
+
+  Assert.ok(
+    await DigestManager.deleteDigest(created.id),
+    "deleteDigest returns true; digest is deleted"
+  );
+  Assert.strictEqual(
+    await DigestManager.getDigestById(created.id),
+    null,
+    "The digest is gone from the store"
+  );
+  Assert.strictEqual(
+    await AITabStore.getBySlug(report.page.slug),
+    null,
+    "The report page is deleted"
+  );
+  Assert.ok(
+    !(await ConversationStore.findConversationById(report.toolConvId)),
+    "The conversation that generated the report is deleted"
+  );
+  Assert.ok(
+    !(await PlacesUtils.history.hasVisits(report.url)),
+    "The report page is removed from history"
+  );
+
+  await PlacesUtils.history.clear();
+  await resetStore();
+});
+
+/**
+ * Tests deleteDigest keeps the digest when its page can't be deleted
+ */
+add_task(async function test_delete_digest_keeps_digest_if_page_delete_fails() {
+  const { page, toolConvId } = await seedDigestPage("lisbon-digest-undeleted");
+  const created = await DigestStore.addDigest(
+    makeDigestPartial({
+      ai_tab_slug: [{ slug: page.slug, ran_at: 1000 }],
+      last_run_time: 1000,
+    })
+  );
+  const sandbox = sinon.createSandbox();
+  sandbox
+    .stub(AITabStore, "deleteBySlug")
+    .rejects(new Error("database is locked"));
+
+  try {
+    await Assert.rejects(
+      DigestManager.deleteDigest(created.id),
+      /database is locked/,
+      "The failed page delete is reported"
+    );
+  } finally {
+    sandbox.restore();
+  }
+  Assert.deepEqual(
+    await DigestManager.getDigestById(created.id),
+    created,
+    "The digest is kept"
+  );
+
+  await AITabStore.deleteBySlug(page.slug);
+  await ConversationStore.deleteConversationById(toolConvId);
+  await PlacesUtils.history.clear();
   await resetStore();
 });
 

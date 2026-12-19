@@ -1645,6 +1645,9 @@ class Assembler : public MozBaseAssembler {
   void svc(int code);
   static void svc(Instruction* at, int code);
 
+  // Generate undefined instruction exception.
+  void udf(int code);
+
   // Move register to register.
   void mov(const Register& rd, const Register& rn);
 
@@ -1699,6 +1702,35 @@ class Assembler : public MozBaseAssembler {
     return hint(CSDB);
   }
   static void csdb(Instruction* at);
+
+  // Pointer Authentication Code for Instruction address, using key B, with
+  // address in x17 and modifier in x16.
+  BufferOffset pacib1716() {
+    return Emit(PACIB1716);
+  }
+
+  // Authenticate Instruction address, using key B, with address in x17 and
+  // modifier in x16.
+  BufferOffset autib1716() {
+    return Emit(AUTIB1716);
+  }
+
+  // Pointer Authentication Code for Instruction address, using key B, with
+  // address in LR and modifier in SP.
+  BufferOffset pacibsp() {
+    return Emit(PACIBSP);
+  }
+
+  // Authenticate Instruction address, using key B, with address in LR and
+  // modifier in SP.
+  BufferOffset autibsp() {
+    return Emit(AUTIBSP);
+  }
+
+  // Strip Pointer Authentication Code of Instruction address in LR.
+  BufferOffset xpaclri() {
+    return Emit(XPACLRI);
+  }
 
   // FP and NEON instructions.
   // Move double precision immediate to FP register.
@@ -3713,6 +3745,11 @@ class Assembler : public MozBaseAssembler {
   static Instr ImmException(int imm16) {
     VIXL_ASSERT(IsUint16(imm16));
     return imm16 << ImmException_offset;
+  }
+
+  static Instr ImmUdf(int imm16) {
+    VIXL_ASSERT(IsUint16(imm16));
+    return imm16 << ImmUdf_offset;
   }
 
   static Instr ImmSystemRegister(int imm15) {

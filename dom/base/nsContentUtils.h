@@ -32,6 +32,7 @@
 #include "mozilla/BasicEvents.h"
 #include "mozilla/CORSMode.h"
 #include "mozilla/CallState.h"
+#include "mozilla/EnumSet.h"
 #include "mozilla/FunctionRef.h"
 #include "mozilla/Maybe.h"
 #include "mozilla/RefPtr.h"
@@ -195,6 +196,7 @@ struct LifecycleCallbackArgs;
 class MessageBroadcaster;
 class NodeInfo;
 class OwningFileOrUSVStringOrFormData;
+struct ProcessingInstructionAttribute;
 class Selection;
 struct SetHTMLOptions;
 struct SetHTMLUnsafeOptions;
@@ -207,6 +209,7 @@ struct SynthesizeMouseEventOptions;
 struct SynthesizeTouchEventData;
 struct SynthesizeTouchEventOptions;
 class TrustedHTMLOrString;
+class WritableStream;
 class VoidFunction;
 class WindowContext;
 class WorkerPrivate;
@@ -263,11 +266,9 @@ struct EventNameMapping {
 enum class PropertiesFile : uint8_t {
   CSS_PROPERTIES,
   XUL_PROPERTIES,
-  LAYOUT_PROPERTIES,
   FORMS_PROPERTIES,
   PRINTING_PROPERTIES,
   DOM_PROPERTIES,
-  HTMLPARSER_PROPERTIES,
   SVG_PROPERTIES,
   BRAND_PROPERTIES,
   COMMON_DIALOG_PROPERTIES,
@@ -289,6 +290,12 @@ enum class FluentResourceFile : uint8_t {
   DOM_DEPRECATIONS,
   DOM_DIALOGS,
   DOM_FORM_VALIDATION,
+  DOM_ACCESSIBLE,
+  DOM_HTML_PARSER,
+  DOM_CSP,
+  DOM_SECURITY,
+  TOOLKIT_KEYS,
+  LAYOUT,
   _COUNT
 };
 
@@ -1447,9 +1454,8 @@ class nsContentUtils {
 
   /**
    * Queue a deprecation report for a deprecated operation, to be delivered
-   * through the Reporting API. The localized warning message for the operation
-   * is looked up in Fluent if it has been migrated, or in the DOM properties
-   * file otherwise.
+   * through the Reporting API, with the localized warning message for the
+   * operation. Nothing is reported if the operation has no warning message.
    *   @param aGlobal The global object the report is associated with. It is
    *          also used to decide whether to localize the message in en-US.
    *   @param aURI URI to attribute the report to. If it uses the data scheme,
@@ -1626,12 +1632,10 @@ class nsContentUtils {
       const Document* aDocument, nsAString& aResult);
 
   /**
-   * If the warning for aOperation has been migrated to Fluent, sets its message
-   * identifier (in FluentResourceFile::DOM_DEPRECATIONS) and arguments, and
-   * returns true. aParams are the positional parameters passed to
-   * Document::WarnOnceAbout. This is transitional: once all deprecation
-   * warnings are migrated, the identifiers should move to
-   * nsDeprecatedOperationList.inc.
+   * If aOperation has a warning message, sets its identifier (in
+   * FluentResourceFile::DOM_DEPRECATIONS) and arguments, as defined in
+   * nsDeprecatedOperationList.inc, and returns true. aParams are the positional
+   * parameters passed to Document::WarnOnceAbout.
    */
   static bool GetDeprecationFluentMessage(
       mozilla::dom::DeprecatedOperations aOperation,
@@ -1692,6 +1696,7 @@ class nsContentUtils {
    * Returns true if the content policy type is any of:
    *   * TYPE_INTERNAL_SCRIPT_PRELOAD
    *   * TYPE_INTERNAL_IMAGE_PRELOAD
+   *   * TYPE_INTERNAL_IMAGESET_PRELOAD
    *   * TYPE_INTERNAL_STYLESHEET_PRELOAD
    */
   static bool IsPreloadType(nsContentPolicyType aType);
@@ -2055,18 +2060,65 @@ class nsContentUtils {
           aCustomElementRegistry,
       mozilla::ErrorResult& aRv);
 
+  /**
+   * Where the parsed markup goes within the insertion target: Insert and
+   * ReplaceChild are relative to aReferenceChild, and Insert with a null
+   * reference child appends.
+   */
+  enum class HTMLInsertMode : uint8_t { ReplaceAll, Insert, ReplaceChild };
+
   static void SetHTML(mozilla::dom::FragmentOrElement* aTarget,
                       Element* aContext, const nsAString& aHTML,
                       const mozilla::dom::SetHTMLOptions& aOptions,
-                      mozilla::ErrorResult& aError);
+                      mozilla::ErrorResult& aError,
+                      HTMLInsertMode aInsertMode = HTMLInsertMode::ReplaceAll,
+                      nsINode* aReferenceChild = nullptr);
 
+  /**
+   * Converts aSource for the unsafe HTML insertion method whose Trusted Types
+   * sink name is aSink, for example "Element setHTMLUnsafe". Callers must do
+   * this before resolving the insertion target and reference child, which the
+   * Trusted Types policy can move. aResultHolder keeps the result alive.
+   */
   MOZ_CAN_RUN_SCRIPT
-  static void SetHTMLUnsafe(mozilla::dom::FragmentOrElement* aTarget,
-                            Element* aContext,
-                            const mozilla::dom::TrustedHTMLOrString& aSource,
-                            const mozilla::dom::SetHTMLUnsafeOptions& aOptions,
-                            bool aIsShadowRoot, nsIPrincipal* aSubjectPrincipal,
-                            mozilla::ErrorResult& aError);
+  static const nsAString* GetCompliantHTMLForInsertion(
+      const mozilla::dom::TrustedHTMLOrString& aSource, const nsAString& aSink,
+      const nsINode& aNode, nsIPrincipal* aSubjectPrincipal,
+      mozilla::Maybe<nsAutoString>& aResultHolder,
+      mozilla::ErrorResult& aError);
+
+  /**
+   * Shared implementation of the unsafe HTML insertion methods, taking the
+   * markup that GetCompliantHTMLForInsertion() returned.
+   */
+  MOZ_CAN_RUN_SCRIPT
+  static void SetHTMLUnsafe(
+      mozilla::dom::FragmentOrElement* aTarget, Element* aContext,
+      const nsAString& aHTML,
+      const mozilla::dom::SetHTMLUnsafeOptions& aOptions,
+      mozilla::ErrorResult& aError,
+      HTMLInsertMode aInsertMode = HTMLInsertMode::ReplaceAll,
+      nsINode* aReferenceChild = nullptr);
+
+  /**
+   * https://html.spec.whatwg.org/#parent-for-html-insertion
+   * Returns null without throwing for a parentless node, and throws
+   * HierarchyRequestError for a parent that cannot serve as a fragment
+   * parsing context.
+   */
+  static mozilla::dom::FragmentOrElement* GetParentForHTMLInsertion(
+      nsINode* aNode, mozilla::ErrorResult& aError);
+
+  /**
+   * Shared implementation of streamAppendHTMLUnsafe() for Element and
+   * ShadowRoot: returns a WritableStream whose chunks are parsed as HTML in
+   * the context of aContext and appended to aTarget as they arrive.
+   * https://html.spec.whatwg.org/#dom-element-streamappendhtmlunsafe
+   */
+  static already_AddRefed<mozilla::dom::WritableStream> StreamAppendHTMLUnsafe(
+      mozilla::dom::FragmentOrElement* aTarget, Element* aContext,
+      const mozilla::dom::SetHTMLUnsafeOptions& aOptions,
+      mozilla::ErrorResult& aError);
 
   // This flags indicates that ParseFragmentHTML/ParseFragmentXHTML should
   // automatically do default sanitization using the nsTreeSantizer when called
@@ -2076,6 +2128,21 @@ class nsContentUtils {
   // setHTML(), or that deliberately do none like setHTMLUnsafe() without a
   // sanitizer.
   static const int32_t kParseFragmentNoSanitization = -2;
+
+  enum class FragmentParseFlag : uint8_t {
+    // Parse in quirks mode, i.e. <table> does not close <p>.
+    Quirks,
+    // Mark scripts in the fragment as already started so they do not run.
+    // Don't omit when parsing into a target node that has been bound to a
+    // tree.
+    PreventScriptExecution,
+    // Safely sanitize, i.e. "remove javascript navigation URLs".
+    SanitizerSafe,
+    // The parsed fragment will be filtered by a sanitizer after parsing, so
+    // <template for> must not patch content before the sanitizer sees it.
+    SuppressTemplateForPatching,
+  };
+  using FragmentParseFlags = mozilla::EnumSet<FragmentParseFlag>;
 
   /**
    * Whether ParseFragmentHTML() and ParseFragmentXML() sanitize a fragment
@@ -2104,10 +2171,7 @@ class nsContentUtils {
    * @param aTargetNode the target container
    * @param aContextLocalName local name of context node
    * @param aContextNamespace namespace of context node
-   * @param aQuirks true to make <table> not close <p>
-   * @param aPreventScriptExecution true to prevent scripts from executing;
-   *        don't set to false when parsing into a target node that has been
-   *        bound to tree.
+   * @param aParseFlags the FragmentParseFlag options to parse with
    * @param aFlags defaults to kParseFragmentPrivilegedDefaultSanitization
    * indicating that ParseFragmentHTML will do default sanitization for system
    * privileged calls to it. Only ParserUtils::ParseFragment() should ever pass
@@ -2132,8 +2196,8 @@ class nsContentUtils {
    */
   static nsresult ParseFragmentHTML(
       const nsAString& aSourceBuffer, nsIContent* aTargetNode,
-      nsAtom* aContextLocalName, int32_t aContextNamespace, bool aQuirks,
-      bool aPreventScriptExecution, int32_t aFlags,
+      nsAtom* aContextLocalName, int32_t aContextNamespace,
+      FragmentParseFlags aParseFlags, int32_t aFlags,
       mozilla::Maybe<RefPtr<mozilla::dom::CustomElementRegistry>>
           aCustomElementRegistry,
       mozilla::dom::Sanitizer* aSanitizer = nullptr,
@@ -2957,6 +3021,36 @@ class nsContentUtils {
    */
   static bool GetPseudoAttributeValue(const nsString& aSource, nsAtom* aName,
                                       nsAString& aValue);
+
+  /**
+   * Implements the "rules for parsing pseudo-attributes" as used by
+   * ProcessingInstruction's attribute map
+   * (https://dom.spec.whatwg.org/#concept-pi-attribute-map) on aSource, a
+   * ProcessingInstruction's data. Unlike GetPseudoAttributeValue, the whole
+   * string must match the PseudoAtts production of
+   * https://www.w3.org/TR/xml-stylesheet/#dt-parsing and no pseudo-attribute
+   * name may occur more than once; any violation is an error, in which case
+   * there are no pseudo-attributes at all.
+   *
+   * @return true if parsing succeeded; on error aAttributes is left empty.
+   */
+  static bool ParseProcessingInstructionAttributes(
+      const nsString& aSource,
+      nsTArray<mozilla::dom::ProcessingInstructionAttribute>& aAttributes);
+
+  /**
+   * Returns true if aName matches the Name production of XML 1.0 5th
+   * edition (https://www.w3.org/TR/xml/#NT-Name). Lone surrogates don't
+   * match.
+   */
+  static bool IsValidXMLName(const nsAString& aName);
+
+  /**
+   * Returns true if every code point of aData matches the Char production
+   * of XML 1.0 (https://www.w3.org/TR/xml/#NT-Char). Lone surrogates don't
+   * match.
+   */
+  static bool IsValidXMLCharData(const nsAString& aData);
 
   /**
    * Returns true if the language name is a version of JavaScript and
@@ -3875,8 +3969,6 @@ class nsContentUtils {
       bool* aDefaultAction = nullptr,
       ChromeOnlyDispatch = ChromeOnlyDispatch::eNo);
 
-  static void InitializeModifierStrings();
-
   static void DropFragmentParsers();
 
   static void DestroyClassNameArray(void* aData);
@@ -4035,12 +4127,6 @@ class nsContentUtils {
    */
   static bool sFragmentParsingActive;
 
-  static nsString* sShiftText;
-  static nsString* sControlText;
-  static nsString* sCommandOrWinText;
-  static nsString* sAltText;
-  static nsString* sModifierSeparator;
-
   // Alternate data mime types, used by the ScriptLoader to register and read
   // the bytecode out of the nsCacheInfoChannel.
   static nsCString* sJSScriptBytecodeMimeType;
@@ -4120,6 +4206,9 @@ nsContentUtils::InternalContentPolicyTypeToExternal(nsContentPolicyType aType) {
 
     case nsIContentPolicy::TYPE_INTERNAL_TEXT_PRELOAD:
       return ExtContentPolicy::TYPE_TEXT;
+
+    case nsIContentPolicy::TYPE_INTERNAL_IMAGESET_PRELOAD:
+      return ExtContentPolicy::TYPE_IMAGESET;
 
     case nsIContentPolicy::TYPE_INVALID:
     case nsIContentPolicy::TYPE_OTHER:

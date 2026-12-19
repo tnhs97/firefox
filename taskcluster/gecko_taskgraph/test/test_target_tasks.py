@@ -705,7 +705,42 @@ def test_general_perf_testing_selects_safari_video_playback_latency():
     assert _raptor_label(vpl_safari, _MACOS) in selected
 
 
-def test_perf_crons_skip_ab_profiles_tasks():
+_SP3 = "browsertime-benchmark-firefox-speedometer3"
+_DETECT_PLATFORMS = (
+    "linux2404-64-shippable/opt",
+    "macosx1500-aarch64-shippable/opt",
+    "windows11-64-24h2-shippable/opt",
+)
+
+
+@pytest.mark.parametrize(
+    "method", ["general_perf_testing", "daily_beta_perf", "weekly_release_perf"]
+)
+@pytest.mark.parametrize("platform", _DETECT_PLATFORMS)
+def test_perf_crons_leave_the_detect_tasks_out(monkeypatch, method, platform):
+    monkeypatch.setattr(target_tasks, "cron_index_exists", lambda *args: False)
+    tasks = [_raptor_task(_SP3, platform), _raptor_task(f"{_SP3}-detect", platform)]
+    graph = TaskGraph(
+        {t.label: t for t in tasks}, Graph(nodes={t.label for t in tasks}, edges=set())
+    )
+
+    assert set(get_method(method)(graph, {}, {})) == {_raptor_label(_SP3, platform)}
+
+
+def test_autoland_retriggers_leave_the_detect_tasks_out():
+    platform = "windows11-64-24h2-shippable/opt"
+    tasks = [_raptor_task(_SP3, platform), _raptor_task(f"{_SP3}-detect", platform)]
+    graph = TaskGraph(
+        {t.label: t for t in tasks}, Graph(nodes={t.label for t in tasks}, edges=set())
+    )
+
+    selected = set(get_method("retrigger-perftests-autoland")(graph, {}, {}))
+
+    assert selected == {_raptor_label(_SP3, platform)}
+    assert "task_duplicates" not in tasks[1].attributes
+
+
+def test_only_the_car_cron_selects_ab_profiles_tasks():
     platform = "windows11-64-24h2-shippable/opt"
     car = _raptor_task("browsertime-benchmark-custom-car-speedometer3", platform)
     ab = _raptor_task(
@@ -718,7 +753,10 @@ def test_perf_crons_skip_ab_profiles_tasks():
         Graph(nodes={car.label, ab.label}, edges=set()),
     )
 
-    assert set(get_method("custom-car_perf_testing")(graph, {}, {})) == {car.label}
+    assert set(get_method("custom-car_perf_testing")(graph, {}, {})) == {
+        car.label,
+        ab.label,
+    }
     assert ab.label not in _general_perf_selection(car, ab)
 
 
@@ -894,6 +932,78 @@ def test_try_auto_excludes_beetmover_integration(platform):
     assert set(
         target_tasks.target_tasks_default(graph, dict(params, project="autoland"), {})
     ) == set(tasks)
+
+
+@pytest.mark.parametrize(
+    "repack,attribution,expected",
+    [(True, False, {"repack"}), (False, True, {"attribution"}), (False, False, set())],
+)
+def test_partner_targets_are_phase_specific(repack, attribution, expected):
+    from pytest_taskgraph import make_graph, make_task
+
+    from gecko_taskgraph import target_tasks
+
+    graph = make_graph(
+        make_task(
+            label="repack",
+            kind="release-partner-repack",
+            attributes={"shipping_phase": "promote"},
+        ),
+        make_task(
+            label="attribution",
+            kind="release-partner-attribution",
+            attributes={"shipping_phase": "promote"},
+        ),
+        make_task(
+            label="firefox-push-to-release",
+            kind="release-beetmover-push-to-release",
+            attributes={"shipping_phase": "push"},
+        ),
+        make_task(
+            label="unrelated", kind="build", attributes={"shipping_phase": "promote"}
+        ),
+    )
+    params = {
+        "release_enable_partner_repack": repack,
+        "release_enable_partner_attribution": attribution,
+    }
+    assert set(target_tasks.target_tasks_promote_partner(graph, params, {})) == expected
+    assert target_tasks.target_tasks_push_partner(graph, params, {}) == [
+        "firefox-push-to-release"
+    ]
+
+
+@pytest.mark.parametrize(
+    "env,expected",
+    [
+        ({"MOZ_AUTOMATION": "1"}, True),
+        ({"MOZ_AUTOMATION": "1", "TASKGRAPH_SKIP_CRON_INDEX_CHECK": "1"}, False),
+        ({}, False),
+    ],
+)
+def test_cron_index_exists(monkeypatch, env, expected):
+    looked_up = []
+
+    def fake_index_exists(index_path, reason=""):
+        looked_up.append(index_path)
+        return True
+
+    monkeypatch.setattr(target_tasks, "index_exists", fake_index_exists)
+    for name in ("MOZ_AUTOMATION", "TASKGRAPH_SKIP_CRON_INDEX_CHECK"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+
+    params = {"project": "mozilla-central", "head_rev": "abcdef"}
+    assert (
+        target_tasks.cron_index_exists({"trust-domain": "gecko"}, params, "nightly-all")
+        is expected
+    )
+    assert looked_up == (
+        ["gecko.v2.mozilla-central.revision.abcdef.taskgraph.decision-nightly-all"]
+        if expected
+        else []
+    )
 
 
 if __name__ == "__main__":

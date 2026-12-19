@@ -388,6 +388,45 @@ add_task(async function test_buildProposals_avoidsExistingGroupNames() {
   }
 });
 
+add_task(async function test_nameGroup_avoidsOtherGroupNames() {
+  const salads = { label: "Pasta salads" };
+  const created = { label: "" };
+  const tabs = [
+    makeTab({ url: "https://example.com/orzo", group: created }),
+    makeTab({ url: "https://example.com/spaghetti", group: created }),
+  ];
+  const other = makeTab({ url: "https://example.com/chili" });
+  const win = {
+    gBrowser: { tabs: [...tabs, other], tabGroups: [salads, created] },
+  };
+  Object.assign(created, { documentGlobal: win, tabs });
+  const original = AutoTabGroupingSuggestions._labelForGroup;
+  const calls = [];
+  AutoTabGroupingSuggestions._labelForGroup = async (...args) => {
+    calls.push(args);
+    return calls.length == 1 ? " Pasta Salads " : "";
+  };
+  try {
+    Assert.equal(
+      await AutoTabGroupingSuggestions.nameGroup(created),
+      "Pasta Salads 2",
+      "Doesn't repeat another group's name"
+    );
+    Assert.deepEqual(
+      calls[0],
+      [tabs, [other]],
+      "Names the tabs apart from the window's other candidates"
+    );
+    Assert.equal(
+      await AutoTabGroupingSuggestions.nameGroup(created),
+      "",
+      "Gives no name when the model gives none"
+    );
+  } finally {
+    AutoTabGroupingSuggestions._labelForGroup = original;
+  }
+});
+
 add_task(function test_tabInfo_resolvesFaviconAndTitle() {
   const cached = AutoTabGroupingSuggestions.toTabInfo(
     makeTab({ url: "https://example.com/kids-bikes", label: "Kids Bikes" })
@@ -476,28 +515,32 @@ add_task(function test_isAvailable_followsEnabledPref() {
   }
 });
 
-add_task(function test_isLocaleSupported_followsSupportedLocalesPref() {
-  const PREF = "browser.smartwindow.autoTabGrouping.supportedLocales";
+add_task(function test_isAvailable_followsSupportedRegionsPref() {
+  const PREF = "browser.smartwindow.autoTabGrouping.supportedRegions";
+  const checkPref = "browser.ml.checkForMemory";
+  Services.prefs.setBoolPref(checkPref, false);
   const restoreLocales = useAppLocales(["en-US", "fr", "fr-CA", "es-ES"]);
   try {
-    for (const [supported, locale, expected] of [
-      ["en", "en-US", true],
-      ["en", "fr", false],
-      ["en,fr", "fr", true],
-      ["en, fr", "fr-CA", true],
-      ["en,fr", "es-ES", false],
-      ["fr", "en-US", false],
+    for (const [availability, locale, expected] of [
+      ['[["*",["en-*"]]]', "en-US", true],
+      ['[["*",["en-*"]]]', "fr", false],
+      ['[["*",["en-*","fr-*"]]]', "fr", true],
+      ['[["*",["en-*","fr-*"]]]', "fr-CA", true],
+      ['[["*",["en-*","fr-*"]]]', "es-ES", false],
+      ['[["*",["fr-*"]]]', "en-US", false],
+      ['[["*",["en-*","fr-*"]],["!*",["fr-ca"]]]', "fr-CA", false],
     ]) {
-      Services.prefs.setCharPref(PREF, supported);
+      Services.prefs.setCharPref(PREF, availability);
       Services.locale.requestedLocales = [locale];
       Assert.equal(
-        AutoTabGroupingSuggestions.isLocaleSupported,
+        AutoTabGroupingSuggestions.isAvailable,
         expected,
-        `${locale} with supportedLocales "${supported}"`
+        `${locale} with supportedRegions ${availability}`
       );
     }
   } finally {
     Services.prefs.clearUserPref(PREF);
+    Services.prefs.clearUserPref(checkPref);
     restoreLocales();
   }
 });
@@ -665,8 +708,6 @@ add_task(async function test_nimbus_overwrites_atg_prefs() {
   const PREF_MAX_CANDIDATE_TABS =
     "browser.smartwindow.autoTabGrouping.maxCandidateTabs";
   const PREF_MIN_COHESION = "browser.smartwindow.autoTabGrouping.minCohesion";
-  const PREF_SUPPORTED_LOCALES =
-    "browser.smartwindow.autoTabGrouping.supportedLocales";
   const PREF_THRESHOLD = "browser.tabs.groups.smart.agglomerativeThresholdInt";
   const PREF_NON_ENGLISH_THRESHOLD =
     "browser.smartwindow.autoTabGrouping.nonEnglishThresholdInt";
@@ -675,7 +716,6 @@ add_task(async function test_nimbus_overwrites_atg_prefs() {
   defaults.setIntPref(PREF_MIN_CANDIDATE_TABS, 2);
   defaults.setIntPref(PREF_MAX_CANDIDATE_TABS, 200);
   defaults.setCharPref(PREF_MIN_COHESION, "0.15");
-  defaults.setCharPref(PREF_SUPPORTED_LOCALES, "en");
   defaults.setIntPref(PREF_THRESHOLD, 650);
   defaults.setIntPref(PREF_NON_ENGLISH_THRESHOLD, 550);
   Assert.equal(
@@ -691,7 +731,6 @@ add_task(async function test_nimbus_overwrites_atg_prefs() {
       minCandidateTabs: 5,
       maxCandidateTabs: 150,
       minCohesion: "0.5",
-      supportedLocales: "en,fr",
       thresholdInt: 700,
       nonEnglishThresholdInt: 600,
     },
@@ -713,11 +752,6 @@ add_task(async function test_nimbus_overwrites_atg_prefs() {
     Services.prefs.getCharPref(PREF_MIN_COHESION),
     "0.5",
     "enrolling overwrites the float-as-string pref (minCohesion)"
-  );
-  Assert.equal(
-    Services.prefs.getCharPref(PREF_SUPPORTED_LOCALES),
-    "en,fr",
-    "enrolling overwrites the supported locales (supportedLocales)"
   );
   Assert.equal(
     Services.prefs.getIntPref(PREF_THRESHOLD),

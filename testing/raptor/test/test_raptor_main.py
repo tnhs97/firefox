@@ -3,17 +3,17 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 import importlib.util
-import os
 import signal
 import sys
 from argparse import Namespace
+from pathlib import Path
 from unittest import mock
 
 import mozunit
 import pytest
 
-here = os.path.abspath(os.path.dirname(__file__))
-raptor_dir = os.path.join(os.path.dirname(here), "raptor")
+here = str(Path(__file__).absolute().parent)
+raptor_dir = str(Path(here).parent / "raptor")
 sys.path.insert(0, raptor_dir)
 
 import outputhandler
@@ -25,7 +25,7 @@ from signal_handler import SignalHandler, SignalHandlerException
 
 def load_raptor_entry_module_by_path():
     spec = importlib.util.spec_from_file_location(
-        "raptor_main_under_test", os.path.join(raptor_dir, "raptor.py")
+        "raptor_main_under_test", Path(raptor_dir, "raptor.py")
     )
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -44,7 +44,8 @@ RUNNER_ARGS = (
     "gecko_profile_features extra_profiler_run etw_profile samply_profile perf_profile "
     "symbols_path host live_sites cold is_release_build debug_mode post_startup_delay "
     "activity intent device_name disable_perf_tuning conditioned_profile "
-    "install_extensions test_bytecode_cache chimera project verbose fission "
+    "install_extensions test_bytecode_cache chimera detect_mode base_binary "
+    "project verbose fission "
     "extra_summary_methods benchmark_repository benchmark_revision benchmark_branch "
     "page_timeout clean screenshot_on_failure power_test simpleperf perfherder_extra_options"
 ).split()
@@ -86,9 +87,11 @@ def run_main(monkeypatch):
         klass_side_effect=None,
         result_dir="does-not-exist",
         xtreme_regressions=None,
+        detect_failures=None,
     ):
         instance = mock.MagicMock()
         instance.results_handler.xtreme_regressions = xtreme_regressions or []
+        instance.results_handler.detect_failures = detect_failures or {}
         instance.results_handler.result_dir.return_value = str(result_dir)
         instance.run_tests.return_value = success
         instance.get_page_timeout_list.return_value = timeouts or []
@@ -249,6 +252,26 @@ def test_main_exits_on_xtreme_regressions(run_main):
     r.view.assert_not_called()
 
 
+@pytest.mark.parametrize("run_local", [True, False])
+def test_main_exits_on_detect_failures(run_main, run_local):
+    """Check that main exits with code 1 when a detect mode found regressions,
+    and tells what to do about them in CI."""
+    r = run_main(
+        make_args(run_local=run_local),
+        detect_failures={"speedometer3": ["score", "total"]},
+    )
+
+    assert r.exit_code == 1
+    (error,) = r.log.critical.call_args.args
+    assert error == (
+        "TEST-UNEXPECTED-FAIL | detect | speedometer3 regressed in 2 "
+        "measurement(s): score, total"
+    )
+    help_logged = mock.call(raptor_main.get_failure_help()) in r.log.info.mock_calls
+    assert help_logged == (not run_local)
+    r.view.assert_not_called()
+
+
 @pytest.mark.parametrize("gecko_profile", [False, True])
 def test_main_archives_results_in_ci(run_main, tmp_path, gecko_profile):
     """Check that CI runs archive an existing result dir with the profiling flag."""
@@ -290,7 +313,14 @@ def test_main_passes_existing_results(run_main):
 
 
 @pytest.mark.parametrize(
-    "flag", ["gecko_profile", "simpleperf", "samply_profile", "perf_profile"]
+    "flag",
+    [
+        "gecko_profile",
+        "extra_profiler_run",
+        "simpleperf",
+        "samply_profile",
+        "perf_profile",
+    ],
 )
 def test_main_launches_profile_viewer_locally(run_main, monkeypatch, flag):
     """Check that any profiler flag opens the profile viewer on local runs."""
@@ -299,20 +329,22 @@ def test_main_launches_profile_viewer_locally(run_main, monkeypatch, flag):
     r.view.assert_called_once_with()
 
 
-def test_main_profile_viewer_disabled_by_env(run_main, monkeypatch):
+@pytest.mark.parametrize("flag", ["gecko_profile", "extra_profiler_run"])
+def test_main_profile_viewer_disabled_by_env(run_main, monkeypatch, flag):
     """Check that DISABLE_PROFILE_LAUNCH=1 stops the profile viewer from opening."""
     monkeypatch.setenv("DISABLE_PROFILE_LAUNCH", "1")
-    r = run_main(make_args(gecko_profile=True))
+    r = run_main(make_args(**{flag: True}))
     r.view.assert_not_called()
     r.log.info.assert_any_call(
         "Not launching profiler.firefox.com because DISABLE_PROFILE_LAUNCH=1"
     )
 
 
-def test_main_profile_viewer_not_launched_in_ci(run_main, monkeypatch):
+@pytest.mark.parametrize("flag", ["gecko_profile", "extra_profiler_run"])
+def test_main_profile_viewer_not_launched_in_ci(run_main, monkeypatch, flag):
     """Check that the profile viewer is not opened on CI runs."""
     monkeypatch.delenv("DISABLE_PROFILE_LAUNCH", raising=False)
-    r = run_main(make_args(gecko_profile=True, run_local=False))
+    r = run_main(make_args(**{flag: True}, run_local=False))
     r.view.assert_not_called()
 
 

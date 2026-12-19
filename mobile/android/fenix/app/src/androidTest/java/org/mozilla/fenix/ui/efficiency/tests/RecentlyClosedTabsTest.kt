@@ -9,6 +9,7 @@ import org.junit.Test
 import org.mozilla.fenix.customannotations.Critical
 import org.mozilla.fenix.customannotations.SmokeTest
 import org.mozilla.fenix.helpers.TestAssetHelper.getGenericAsset
+import org.mozilla.fenix.helpers.TestAssetHelper.waitingTime
 import org.mozilla.fenix.ui.efficiency.helpers.BaseTest
 import org.mozilla.fenix.ui.efficiency.selectors.HistorySelectors
 import org.mozilla.fenix.ui.efficiency.selectors.RecentlyClosedTabsSelectors
@@ -23,7 +24,6 @@ class RecentlyClosedTabsTest : BaseTest() {
     }
 
     // TestRail link: https://mozilla.testrail.io/index.php?/cases/view/2195812
-    // Converted from legacy RecentlyClosedTabsTest.deleteRecentlyClosedTabsItemTest
     @SmokeTest
     @Test
     fun deleteRecentlyClosedTabsItemTest() {
@@ -35,12 +35,11 @@ class RecentlyClosedTabsTest : BaseTest() {
         on.home.navigateToPage()
         on.recentlyClosedTabs.navigateToPage()
         on.recentlyClosedTabs.verifyRecentlyClosedItem(website.title, website.url.toString())
-        on.recentlyClosedTabs.deleteRecentlyClosedItem()
+        on.recentlyClosedTabs.deleteRecentlyClosedItem(website.url.toString())
         on.recentlyClosedTabs.verifyEmptyRecentlyClosedList()
     }
 
     // TestRail link: https://mozilla.testrail.io/index.php?/cases/view/1065414
-    // Converted from legacy RecentlyClosedTabsTest.openRecentlyClosedItemTest
     @SmokeTest
     @Test
     fun openRecentlyClosedItemTest() {
@@ -53,9 +52,7 @@ class RecentlyClosedTabsTest : BaseTest() {
         on.recentlyClosedTabs.navigateToPage()
         on.recentlyClosedTabs.verifyRecentlyClosedItem(website.title, website.url.toString())
         on.recentlyClosedTabs.openRecentlyClosedItem(website.title)
-        // Tapping the item reopens it as a browser tab.
-        on.browserPage.navigateToPage()
-        on.browserPage.verifyUrl(website.url.toString())
+        on.browserPage.verifyUrl(website.url.toString(), timeout = waitingTime)
     }
 
     // TestRail link: https://mozilla.testrail.io/index.php?/cases/view/1065413

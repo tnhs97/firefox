@@ -1,13 +1,14 @@
 import os
 import sys
+from pathlib import Path
 from unittest import mock
 
 import mozunit
 import pytest
 
 # need this so the raptor unit tests can find raptor/raptor classes
-here = os.path.abspath(os.path.dirname(__file__))
-raptor_dir = os.path.join(os.path.dirname(here), "raptor")
+here = Path(__file__).absolute().parent
+raptor_dir = str(here.parent / "raptor")
 sys.path.insert(0, raptor_dir)
 
 from argparse import ArgumentParser, Namespace
@@ -50,7 +51,7 @@ def test_verify_options(filedir):
     with pytest.raises(SystemExit):
         verify_options(parser, args)
 
-    args.binary = os.path.join(filedir, "fake_binary.exe")
+    args.binary = str(Path(filedir, "fake_binary.exe"))
     verify_options(parser, args)  # assert no exception
 
     args = Namespace(
@@ -393,8 +394,10 @@ def test_verify_options_failure(ConcretePerftest, args, expected_failure):
             "win32",
             {"PROGRAMFILES": "C:\\Program Files"},
             {},
-            os.path.join(
-                "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe"
+            str(
+                Path(
+                    "C:\\Program Files", "Google", "Chrome", "Application", "chrome.exe"
+                )
             ),
         ),
         (
@@ -422,13 +425,13 @@ def test_default_desktop_binary(app, platform, env, which, expected):
     with mock.patch("cmdline.sys.platform", platform):
         with mock.patch.dict(os.environ, env, clear=True):
             with mock.patch("cmdline.shutil.which", side_effect=which.get):
-                with mock.patch("cmdline.os.path.isfile", return_value=True):
+                with mock.patch.object(Path, "is_file", return_value=True):
                     assert default_desktop_binary(app) == expected
 
 
 def test_default_desktop_binary_not_installed():
     with mock.patch("cmdline.sys.platform", "darwin"):
-        with mock.patch("cmdline.os.path.isfile", return_value=False):
+        with mock.patch.object(Path, "is_file", return_value=False):
             assert default_desktop_binary("chrome") is None
 
 
@@ -459,7 +462,7 @@ def test_absolute_binary_argv_unchanged(binary):
 
 @pytest.fixture
 def fake_binary(filedir):
-    return os.path.join(filedir, "fake_binary.exe")
+    return str(Path(filedir, "fake_binary.exe"))
 
 
 def _parse(*extra):
@@ -600,6 +603,23 @@ def test_verify_options_gecko_profile_on_chromium(capsys, fake_binary, app):
     _assert_parser_error(
         capsys, parser, args, "Gecko profiling is not supported on Chrome/Chromium!"
     )
+
+
+@pytest.mark.parametrize(
+    "extra,expected",
+    [
+        [["--extra-profiler-run"], True],
+        [["--gecko-profile"], False],
+        [["--gecko-profile", "--extra-profiler-run"], False],
+    ],
+)
+def test_verify_options_gecko_profile_disables_extra_profiler_run(
+    fake_binary, extra, expected
+):
+    """Check that --gecko-profile turns off --extra-profiler-run."""
+    parser, args = _parse("--binary", fake_binary, *extra)
+    verify_options(parser, args)
+    assert args.extra_profiler_run is expected
 
 
 @pytest.mark.parametrize(

@@ -27,8 +27,13 @@ export const DEFAULT_AITAB_PAGE_TYPE = AITAB_PAGE_TYPES.CHAT;
  * @property {string} name - Stable name, for logs and error messages.
  * @property {boolean} editable - Whether a stored page can be revised into a
  *   new version, from chat or from the page's own controls.
+ * @property {boolean} ownsConversation - Whether a stored page owns its
+ *   `convId` conversation so deleting the page deletes that conversation too.
  * @property {number} sourceTextBudget - Total characters of source text sent
  *   to the model for one generation, shared among the sources.
+ * @property {string|null} systemPromptAddendum - Name of an optional aitab prompt
+ *   module filled into the system prompt's `{pageTypeInstructions}` for pages
+ *   of this type, or null for none.
  */
 
 // Sized so that ten long pages still get about 2,500 characters each: below
@@ -44,19 +49,25 @@ const DESCRIPTORS = new Map(
       type: AITAB_PAGE_TYPES.CHAT,
       name: "chat",
       editable: true,
+      ownsConversation: false,
       sourceTextBudget: DEFAULT_SOURCE_TEXT_BUDGET,
+      systemPromptAddendum: null,
     },
     {
       type: AITAB_PAGE_TYPES.RESEARCH,
       name: "research",
       editable: false,
+      ownsConversation: true,
       sourceTextBudget: DEFAULT_SOURCE_TEXT_BUDGET,
+      systemPromptAddendum: null,
     },
     {
       type: AITAB_PAGE_TYPES.DIGEST,
       name: "digest",
       editable: false,
+      ownsConversation: false,
       sourceTextBudget: DEFAULT_SOURCE_TEXT_BUDGET,
+      systemPromptAddendum: "system-instructions-digest",
     },
   ].map(descriptor => [descriptor.type, Object.freeze(descriptor)])
 );
@@ -79,4 +90,15 @@ export function getAITabPageType(pageType) {
  */
 export function isAITabPageEditable(pageType) {
   return !!getAITabPageType(pageType)?.editable;
+}
+
+/**
+ * Whether deleting a page of `pageType` should also delete the conversation
+ * named by its `convId`.
+ *
+ * @param {number} pageType
+ * @returns {boolean}
+ */
+export function doesAITabPageOwnConversation(pageType) {
+  return !!getAITabPageType(pageType)?.ownsConversation;
 }

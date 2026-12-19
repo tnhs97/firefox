@@ -43,6 +43,7 @@
 #include "vm/BigIntType.h"
 #include "vm/ErrorObject.h"
 #include "wasm/WasmCodegenTypes.h"
+#include "wasm/WasmComponentBuiltins.h"
 #include "wasm/WasmDebug.h"
 #include "wasm/WasmDebugFrame.h"
 #include "wasm/WasmGcObject.h"
@@ -408,7 +409,7 @@ constexpr SymbolicAddressSignature SASigArrayCopy = {
 #ifdef ENABLE_WASM_JSPI
 constexpr SymbolicAddressSignature SASigContNew = {
     SymbolicAddress::ContNew, _RoN, _FailOnNullPtr,
-    _ThrowReported,           3,    {_PTR, _RoN, _PTR, _END}};
+    _ThrowReported,           4,    {_PTR, _RoN, _PTR, _I32, _END}};
 constexpr SymbolicAddressSignature SASigContNewEmpty = {
     SymbolicAddress::ContNewEmpty,
     _RoN,
@@ -484,7 +485,8 @@ ABIType ToABIType(MIRType type) {
 }
 
 ABIFunctionType ToABIType(const SymbolicAddressSignature& sig) {
-  MOZ_ASSERT_IF(sig.failureMode != FailureMode::Infallible,
+  MOZ_ASSERT_IF(sig.failureMode != FailureMode::Infallible &&
+                    sig.failureMode != FailureMode::FailOnInstanceFlag,
                 ToABIType(sig.failureMode) == ToABIType(sig.retType));
   int abiType = 0;
   for (int i = 0; i < sig.numArgs; i++) {
@@ -1781,7 +1783,7 @@ void* wasm::AddressOf(SymbolicAddress imm, ABIFunctionType* abiType) {
       return FuncCast(Instance::arrayCopy, *abiType);
 #ifdef ENABLE_WASM_JSPI
     case SymbolicAddress::ContNew:
-      *abiType = Args_General3;
+      *abiType = Args_General_GeneralGeneralGeneralInt32;
       MOZ_ASSERT(*abiType == ToABIType(SASigContNew));
       return FuncCast(Instance::contNew, *abiType);
     case SymbolicAddress::ContNewEmpty:

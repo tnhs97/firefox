@@ -1,5 +1,4 @@
 [DEFAULT]
-tags = "condprof"
 support-files = [
   "chrome_cleanup_script.js",
   "file_204_no_content.sjs",
@@ -163,7 +162,6 @@ skip-if = [
 
 ["test_ext_browsingData_serviceWorkers.html"]
 skip-if = [
-  "condprof", #   "Wait for 2 service workers to be registered - timed out after 50 tries."
   "http2",
   "http3",
 ]
@@ -180,8 +178,6 @@ skip-if = [
 
 ["test_ext_clipboard.html"]
 skip-if = [
-  "http2",
-  "http3",
   "os == 'android'", # Bug 1845607
 ]
 
@@ -206,8 +202,6 @@ fail-if = [
 ]
 skip-if = [
   "os == 'android' && debug", # bug 1348241
-  "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && display == 'x11' && debug && http2", # Bug 1927732
-  "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && display == 'x11' && debug && http3", # Bug 1927732
 ]
 
 ["test_ext_contentscript_canvas.html"]
@@ -251,7 +245,6 @@ skip-if = [
 
 ["test_ext_cookies.html"]
 skip-if = [
-  "condprof", # : "one tabId returned for store - Expected: 1, Actual: 3"
   "http2",
   "http3",
   "os == 'android'", # Bug 1845615
@@ -333,7 +326,6 @@ skip-if = [
 
 ["test_ext_new_tab_processType.html"]
 skip-if = [
-  "condprof", # : Page URL should match - got "https://example.com/tests/toolkit/components/extensions/test/mochitest/file_serviceWorker.html", expected "https://example.com/"
   "http2",
   "http3",
 ]
@@ -422,10 +414,6 @@ skip-if = [
 ["test_ext_scripting_executeScript_world.html"]
 
 ["test_ext_scripting_insertCSS.html"]
-skip-if = [
-  "http2",
-  "http3",
-]
 
 ["test_ext_scripting_permissions.html"]
 skip-if = [

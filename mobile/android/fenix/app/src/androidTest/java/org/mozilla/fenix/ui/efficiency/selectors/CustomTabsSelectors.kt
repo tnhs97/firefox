@@ -53,7 +53,7 @@ object CustomTabsSelectors : SelectorContainer {
     // Main-menu items (visible after opening the custom-tab menu)
     val MENU_BACK =
         Selector(
-            strategy = SelectorStrategy.COMPOSE_BY_CONTENT_DESCRIPTION_UNDER_TAG,
+            strategy = SelectorStrategy.COMPOSE_BY_TEXT_UNDER_TAG,
             value = getStringResource(R.string.browser_menu_back),
             secondaryValue = MenuTestTag.MAIN_MENU,
             description = "Custom tab menu: Back",
@@ -62,7 +62,7 @@ object CustomTabsSelectors : SelectorContainer {
 
     val MENU_FORWARD =
         Selector(
-            strategy = SelectorStrategy.COMPOSE_BY_CONTENT_DESCRIPTION_UNDER_TAG,
+            strategy = SelectorStrategy.COMPOSE_BY_TEXT_UNDER_TAG,
             value = getStringResource(R.string.browser_menu_forward),
             secondaryValue = MenuTestTag.MAIN_MENU,
             description = "Custom tab menu: Forward",
@@ -71,7 +71,7 @@ object CustomTabsSelectors : SelectorContainer {
 
     val MENU_REFRESH =
         Selector(
-            strategy = SelectorStrategy.COMPOSE_BY_CONTENT_DESCRIPTION_UNDER_TAG,
+            strategy = SelectorStrategy.COMPOSE_BY_TEXT_UNDER_TAG,
             value = getStringResource(R.string.browser_menu_refresh),
             secondaryValue = MenuTestTag.MAIN_MENU,
             description = "Custom tab menu: Refresh",
@@ -80,7 +80,7 @@ object CustomTabsSelectors : SelectorContainer {
 
     val MENU_SHARE =
         Selector(
-            strategy = SelectorStrategy.COMPOSE_BY_CONTENT_DESCRIPTION_UNDER_TAG,
+            strategy = SelectorStrategy.COMPOSE_BY_TEXT_UNDER_TAG,
             value = getStringResource(R.string.browser_menu_share),
             secondaryValue = MenuTestTag.MAIN_MENU,
             description = "Custom tab menu: Share",
@@ -111,6 +111,15 @@ object CustomTabsSelectors : SelectorContainer {
             groups = setOf(Group.CUSTOM_TAB_MAIN_MENU_ITEMS),
         )
 
+    // Not in CUSTOM_TAB_MAIN_MENU_ITEMS: it's conditional (needs the feature flag and async engine support), so it
+    // isn't always shown.
+    val MENU_TRANSLATE =
+        Selector(
+            strategy = SelectorStrategy.UIAUTOMATOR_WITH_TEXT_CONTAINS,
+            value = getStringResource(R.string.browser_menu_translate_page_2),
+            description = "Custom tab menu: Translate page",
+        )
+
     val MENU_POWERED_BY =
         Selector(
             strategy = SelectorStrategy.UIAUTOMATOR_WITH_TEXT_CONTAINS,
@@ -126,7 +135,7 @@ object CustomTabsSelectors : SelectorContainer {
     // the legacy robot's backButton() + LONG_CLICK_DURATION.
     val MENU_BACK_COMPOSE =
         Selector(
-            strategy = SelectorStrategy.COMPOSE_BY_CONTENT_DESCRIPTION_UNDER_TAG,
+            strategy = SelectorStrategy.COMPOSE_BY_TEXT_UNDER_TAG,
             value = getStringResource(R.string.browser_menu_back),
             secondaryValue = MenuTestTag.MAIN_MENU,
             description = "Custom tab menu: Back (Compose, for long-press)",

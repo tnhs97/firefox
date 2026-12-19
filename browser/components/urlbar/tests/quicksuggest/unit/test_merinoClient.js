@@ -105,8 +105,35 @@ add_task(async function noSuggestions() {
   MerinoTestUtils.server.response.body.suggestions = suggestions;
 });
 
+// Tests the country and locale search params.
+add_task(async function countryAndLocale() {
+  MerinoTestUtils.server.reset();
+
+  await QuickSuggestTestUtils.withRegionAndLocale({
+    region: "BE",
+    locale: "fr",
+    skipSuggestReset: true,
+    callback: async () => {
+      await fetchAndCheckSuggestions({
+        expected: EXPECTED_MERINO_SUGGESTIONS,
+      });
+      MerinoTestUtils.server.checkAndClearRequests([
+        {
+          params: {
+            [SEARCH_PARAMS.QUERY]: "search",
+            [SEARCH_PARAMS.SEQUENCE_NUMBER]: 0,
+            [SEARCH_PARAMS.COUNTRY]: "BE",
+            [SEARCH_PARAMS.LOCALE]: "fr",
+          },
+        },
+      ]);
+    },
+  });
+});
+
 // Tests `MerinoClient`'s simplistic caching mechanism.
 add_task(async function cache() {
+  MerinoTestUtils.server.reset();
   MerinoTestUtils.enableClientCache(true);
 
   // Stub `MerinoClient`'s `Date.now()` so we can artificially set the date.
@@ -195,6 +222,7 @@ add_task(async function cache() {
   ];
 
   // Do each fetch one after another.
+  let expectedSequenceNumber = 0;
   for (let i = 0; i < fetches.length; i++) {
     let fetch = fetches[i];
     info(`Fetch ${i} start: ` + JSON.stringify(fetch));
@@ -205,70 +233,31 @@ add_task(async function cache() {
     dateNowStub.returns(startDateMs + timeOffsetMs);
 
     // Do the fetch.
-    let callsByProvider = await doFetchAndGetCalls(client, {
+    await client.fetch({
       query,
       providers: [provider],
     });
-    info(`Fetch ${i} callsByProvider: ` + JSON.stringify(callsByProvider));
-
-    // Stringify each `URLSearchParams` in the `calls` array in each
-    // `[provider, calls]` for easier comparison.
-    let actualCalls = Object.entries(callsByProvider).map(([p, calls]) => [
-      p,
-      calls.map(params => {
-        params.delete(MerinoClient.SEARCH_PARAMS.SESSION_ID);
-        params.delete(MerinoClient.SEARCH_PARAMS.SEQUENCE_NUMBER);
-        return params.toString();
-      }),
-    ]);
 
     if (!shouldCallMerino) {
-      Assert.deepEqual(
-        actualCalls,
-        [],
-        `Fetch ${i} should not have called Merino`
-      );
+      MerinoTestUtils.server.checkAndClearRequests([]);
     } else {
-      // Build the expected params.
-      let expectedParams = new URLSearchParams();
-      expectedParams.set(MerinoClient.SEARCH_PARAMS.PROVIDERS, provider);
-      expectedParams.set(MerinoClient.SEARCH_PARAMS.QUERY, query);
-      expectedParams.sort();
-
-      Assert.deepEqual(
-        actualCalls,
-        [[provider, [expectedParams.toString()]]],
-        `Fetch ${i} should have called Merino`
-      );
+      MerinoTestUtils.server.checkAndClearRequests([
+        {
+          params: {
+            [MerinoClient.SEARCH_PARAMS.PROVIDERS]: provider,
+            [MerinoClient.SEARCH_PARAMS.QUERY]: query,
+            [MerinoClient.SEARCH_PARAMS.SEQUENCE_NUMBER]:
+              expectedSequenceNumber,
+          },
+        },
+      ]);
+      expectedSequenceNumber++;
     }
   }
 
   sandbox.restore();
   MerinoTestUtils.enableClientCache(false);
 });
-
-async function doFetchAndGetCalls(client, fetchArgs) {
-  let callsByProvider = {};
-
-  MerinoTestUtils.server.requestHandler = req => {
-    let params = new URLSearchParams(req.queryString);
-    params.sort();
-    let provider = params.get("providers");
-    callsByProvider[provider] ||= [];
-    callsByProvider[provider].push(params);
-    return {
-      body: {
-        request_id: "request_id",
-        suggestions: [{ foo: "bar" }],
-      },
-    };
-  };
-
-  await client.fetch(fetchArgs);
-
-  MerinoTestUtils.server.requestHandler = null;
-  return callsByProvider;
-}
 
 // Checks a 204 "No content" response.
 add_task(async function noContent() {
@@ -849,6 +838,94 @@ add_task(async function ohttp_noConfig() {
   );
 
   sandbox.restore();
+});
+
+// `lastFetchHttpStatus` should be the HTTP status of the last fetch's response.
+add_task(async function lastFetchHttpStatus() {
+  let tests = [
+    { response: {}, expected: ["success", 200] },
+    { response: { status: 204 }, expected: ["no_suggestion", 204] },
+    { response: { status: 500 }, expected: ["http_error", 500] },
+  ];
+
+  for (let { response, expected } of tests) {
+    info("Testing response: " + JSON.stringify(response));
+    MerinoTestUtils.server.reset();
+    Object.assign(MerinoTestUtils.server.response, response);
+
+    let client = new MerinoClient("status");
+    await client.fetch({ query: "search" });
+
+    Assert.deepEqual(
+      [client.lastFetchStatus, client.lastFetchHttpStatus],
+      expected
+    );
+  }
+
+  MerinoTestUtils.server.reset();
+});
+
+// A fetch that times out has no HTTP status, even when its response arrives
+// later.
+add_task(async function lastFetchHttpStatus_timeoutThenLateResponse() {
+  MerinoTestUtils.server.response = { status: 500, delay: 400 };
+
+  let client = new MerinoClient("status");
+  let responsePromise = client.waitForNextResponse();
+  await client.fetch({ query: "search", timeoutMs: 1 });
+  Assert.deepEqual(
+    [client.lastFetchStatus, client.lastFetchHttpStatus],
+    ["timeout", null]
+  );
+
+  let httpResponse = await responsePromise;
+  Assert.equal(httpResponse.status, 500, "The late response was received");
+  Assert.deepEqual(
+    [client.lastFetchStatus, client.lastFetchHttpStatus],
+    ["timeout", null],
+    "The late response doesn't change the status"
+  );
+
+  MerinoTestUtils.server.reset();
+});
+
+// The status is reset when a fetch starts, so it's null after a fetch that
+// sends no request and for a fetch that a newer one aborted.
+add_task(async function lastFetchStatus_reset() {
+  let client = new MerinoClient("status", { cachePeriodMs: 60 * 1000 });
+  let check = (expected, message) =>
+    Assert.deepEqual(
+      [client.lastFetchStatus, client.lastFetchHttpStatus],
+      expected,
+      message
+    );
+
+  await client.fetch({ query: "search" });
+  check(["success", 200], "A fetch that sends a request");
+
+  await client.fetch({ query: "search", endpointUrl: "not a url" });
+  check([null, null], "A fetch with an invalid endpoint URL");
+
+  MerinoTestUtils.enableClientCache(true);
+  let args = { query: "search", providers: ["test-provider"] };
+  await client.fetch(args);
+  check(["success", 200], "A fetch that fills the cache");
+  await client.fetch(args);
+  check([null, null], "A fetch served from the cache");
+  MerinoTestUtils.enableClientCache(false);
+
+  MerinoTestUtils.server.response.delay = 100 * TEST_TIMEOUT_MS;
+  let requestPromise = MerinoTestUtils.server.waitForNextRequest();
+  let firstFetch = client.fetch({ query: "first" });
+  await requestPromise;
+  MerinoTestUtils.server.response.delay = 300;
+  let secondFetch = client.fetch({ query: "second" });
+  Assert.deepEqual(await firstFetch, [], "The first fetch is aborted");
+  check([null, null], "A fetch that a newer one aborted");
+  await secondFetch;
+  check(["success", 200], "The newer fetch");
+
+  MerinoTestUtils.server.reset();
 });
 
 async function fetchAndCheckSuggestions({

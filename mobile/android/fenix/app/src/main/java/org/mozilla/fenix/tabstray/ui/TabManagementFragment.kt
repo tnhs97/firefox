@@ -228,6 +228,7 @@ class TabManagementFragment : Fragment() {
                 appStore = requireComponents.appStore,
                 tabsTrayStore = tabsTrayStore,
                 browserStore = requireComponents.core.store,
+                tabDataCoordinator = requireComponents.tabDataCoordinator,
                 settings = requireComponents.settings,
                 browsingModeManager = (activity as HomeActivity).browsingModeManager,
                 navController = findNavController(),
@@ -669,7 +670,7 @@ class TabManagementFragment : Fragment() {
                             restoredState.config.copy(
                                 displayTabsInGrid = settings.gridTabView,
                                 homepageAsNewTabEnabled = settings.enableHomepageAsNewTab,
-                                tabGroupsEnabled = settings.tabGroupsEnabled,
+                                isPerDeviceSyncCopyEnabled = settings.syncPerDeviceEnabled,
                             )
                     ) ?: createInitialState(args, settings),
                 middlewares =
@@ -734,7 +735,7 @@ class TabManagementFragment : Fragment() {
                 sync = TabsTrayState.SyncState(isSignedIn = settings.signedInFxaAccount),
                 config =
                     TabsTrayState.TabsTrayConfig(
-                        tabGroupsEnabled = settings.tabGroupsEnabled,
+                        isPerDeviceSyncCopyEnabled = settings.syncPerDeviceEnabled,
                         tabGroupsDragAndDropEnabled = settings.tabGroupsDragAndDropEnabled,
                         tabGroupsLiveReorderEnabled = settings.tabGroupsLiveReorderEnabled,
                         tabGroupsOnboardingEnabled = settings.tabGroupsOnboardingEnabled,

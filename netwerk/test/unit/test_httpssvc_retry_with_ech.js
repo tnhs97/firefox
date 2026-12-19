@@ -54,11 +54,12 @@ add_setup(async function setup() {
     "../../../security/manager/ssl/tests/unit/test_encrypted_client_hello"
   );
 
-  h3Port = Services.env.get("MOZHTTP3_PORT_ECH");
+  let h3Server = await get_h3_server();
+  h3Port = h3Server.ech_port();
   Assert.notEqual(h3Port, null);
   Assert.notEqual(h3Port, "");
 
-  h3EchConfig = Services.env.get("MOZHTTP3_ECH");
+  h3EchConfig = h3Server.ech_config();
   Assert.notEqual(h3EchConfig, null);
   Assert.notEqual(h3EchConfig, "");
 
@@ -197,7 +198,7 @@ add_task(async function testConnectWithECH() {
           name: "ech-private.example.com",
           values: [
             { key: "alpn", value: "http/1.1" },
-            { key: "port", value: 8443 },
+            { key: "port", value: gTLSServerPort },
             {
               key: "echconfig",
               value: ECH_CONFIG_FIXED,
@@ -269,7 +270,7 @@ add_task(async function testEchRetry() {
           name: "ech-private.example.com",
           values: [
             { key: "alpn", value: "http/1.1" },
-            { key: "port", value: 8443 },
+            { key: "port", value: gTLSServerPort },
             {
               key: "echconfig",
               value: ECH_CONFIG_TRUSTED_RETRY,

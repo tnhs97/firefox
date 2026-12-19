@@ -50,6 +50,11 @@ perf arguments:
   --safari-tp           Show tests available for Safari Technology Preview(disabled by default).
   --live-sites          Run tasks with live sites (if possible). You can also use the `live-sites` variant.
   --profile             Run tasks with profiling (if possible). You can also use the `profiling` variant.
+  --ab                  Run each selected task that supports it for the base and the new build back to back in one task, so
+                        that both builds run on the same machine, and compare their profiles. For now, only Firefox desktop
+                        Speedometer native profiling tasks support this. Half of the AB tasks run the base build first, and
+                        --rebuild sets how many there are in total. Needs a Git try remote. With --single-run, both sides
+                        run the same build.
   --single-run          Run tasks without a comparison
   --worker-override-new-only WORKER_OVERRIDE
                         Like --worker-override, but only for the new revision. The base revision runs on the default
@@ -78,6 +83,13 @@ perf arguments:
                         runs.
   --tests [TESTS ...], -t [TESTS ...]
                         Select from all tasks that run these specific tests (e.g. amazon, or speedometer3).
+  --again               Re-run one of the last 10 perf selections without opening the selection interface. Use --index to
+                        pick which one, and --list to see them.
+  --index AGAIN_INDEX   Index of the selection to re-run with --again, where 0 is the most recent (default 0). Implies
+                        --again.
+  --edit                Adjust the categories (or the tasks, if no categories were selected) of the selection re-run
+                        with --again before pushing. Implies --again.
+  --list                List the last 10 perf selections that can be re-run with --again, and exit.
 
 push arguments:
   -m [MESSAGE], --message [MESSAGE]
@@ -99,7 +111,6 @@ preset arguments:
 task configuration arguments:
   --artifact            Force artifact builds where possible.
   --no-artifact         Disable artifact builds even if being used locally.
-  --browsertime         Use browsertime during Raptor tasks.
   --build-car           Force rebuild of custom-car toolchains instead of reusing mozilla-central artifacts.
   --disable-pgo         Don't run PGO builds
   --env ENV             Set an environment variable, of the form FOO=BAR. Can be passed in multiple times.
@@ -249,6 +260,30 @@ Using the `--tests` option, you can run all tasks that run a specific test. This
 
 If it's used with `--alert <NUM>`, only the tasks that run the specific test will be run on try. If it's used with `--show-all` or `--full`, you will only see the tasks that run the specific test in the fuzzy interface. Finally, if it's used without either of those, then categories of the tests that were specified will be displayed in the fuzzy interface. For example, if `--tests amazon` is used, then categories like `amazon linux firefox` or `amazon desktop` will be displayed.
 
+## Re-running Previous Selections
+
+The last 10 selections pushed with `./mach try perf` are stored in `~/.mozbuild/try_perf_selection_history.json`. To push the most recent one again, use `./mach try perf --again`. This skips the selection interface, and reuses the tasks that were selected. Only the tasks and the categories they were selected through are stored, along with the defaults of those categories (e.g. their rebuild counts), which are applied again. No other options are stored, so any options (e.g. `--rebuild`, `--extra-args`, or `--comparator`) need to be passed again on the command line.
+
+Use `./mach try perf --list` to see the stored selections, and `--index <N>` to re-run a specific one, where `0` is the most recent. To adjust the selection before pushing, add `--edit`, which opens the previously selected categories in the selection interface so you can pick the ones to run again. If the selection wasn't made through categories (e.g. with `--show-all` or `--alert`), the previously selected tasks are shown instead.
+
+## Running Two Builds on the Same Machine
+
+CI machines of the same type still differ in performance. Results and profiles from two different machines can therefore differ even when the builds are the same. With `--ab`, each selected task that supports it runs the base build and the new build back to back in one task, on one machine, and records a profile of each. For now, only Firefox desktop Speedometer native profiling tasks support this.
+
+Every selected task gets two kinds of AB task. The `-ab` one runs the base build first and the `-ba` one the new build first, so that the machine warming up during the task doesn't favour one build. `--rebuild` sets how many AB tasks to run in total, half of each kind:
+
+```{eval-rst}
+.. parsed-literal::
+
+    $ ./mach try perf --ab --full --rebuild 4 -q "'windows11-64-24h2-shippable 'firefox-speedometer3-native-profiling !custom-car !hw-ref"
+```
+
+Without `--full`, `--ab` adds the `profiling` variant, so that the categories include the native profiling tasks. Neither push runs the selected tasks themselves. The base push only runs the builds that they need, and the new push runs the AB tasks. Their symbols end in `-ab-p` or `-ba-p`, for example `sp3-ab-p`. A task uploads the artifacts of the two builds under `base/` and `new/` in its `test_info` artifacts.
+
+`--ab` needs a Git try remote, because the new push has to know the base push's revision. With `--single-run`, there is no base push, and the AB tasks run the new push's build on both sides. This A/A comparison shows how much the two sides differ when the builds are the same.
+
+`--ab` can't be combined with `--comparator`, because a comparator can change what the two pushes compare, or with `--worker-override-new-only`, because the AB task runs both builds on one machine. It also can't be combined with `--again`, `--index` or `--edit`, because re-running a selection skips the task graph that `--ab` needs to find the AB tasks.
+
 ## Presets
 
 `./mach try perf` supports {doc}`presets </tools/try/presets>`, including fuzzy presets. These select the same tasks as `./mach try fuzzy --preset <name>` (in `--show-all` mode), but push both the base revision and your changes for comparison. Fuzzy options that the perf selector doesn't support result in an error.
@@ -289,7 +324,7 @@ $ ./mach try perf --no-push
 Artifact builds enabled, pass --no-artifact to disable
 Gathering tasks for Benchmarks desktop category
 Executing queries: 'browsertime 'benchmark, !android 'shippable !-32 !clang, !live, !profil, !chrom
-estimates: Runs 66 tasks (54 selected, 12 dependencies)
+estimates: Runs 57 tasks (45 selected, 12 dependencies)
 estimates: Total task duration 8:45:58
 estimates: In the shortest 38% of durations (thanks!)
 estimates: Should take about 1:04:58 (Finished around 2022-11-22 15:08)
@@ -302,15 +337,12 @@ Calculated try_task_config.json:
         "TRY_SELECTOR": "fuzzy"
     },
     "tasks": [
-        "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-ares6",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-assorted-dom",
-        "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-jetstream2",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-matrix-react-bench",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-motionmark-animometer",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-motionmark-htmlsuite",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-speedometer",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-stylebench",
-        "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-sunspider",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-twitch-animation",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-unity-webgl",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-firefox-webaudio",
@@ -320,15 +352,12 @@ Calculated try_task_config.json:
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-wasm-firefox-wasm-misc",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-wasm-firefox-wasm-misc-baseline",
         "test-linux1804-64-shippable-qr/opt-browsertime-benchmark-wasm-firefox-wasm-misc-optimizing",
-        "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-ares6",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-assorted-dom",
-        "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-jetstream2",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-matrix-react-bench",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-motionmark-animometer",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-motionmark-htmlsuite",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-speedometer",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-stylebench",
-        "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-sunspider",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-twitch-animation",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-unity-webgl",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-firefox-webaudio",
@@ -338,15 +367,12 @@ Calculated try_task_config.json:
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-wasm-firefox-wasm-misc",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-wasm-firefox-wasm-misc-baseline",
         "test-macosx1015-64-shippable-qr/opt-browsertime-benchmark-wasm-firefox-wasm-misc-optimizing",
-        "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-ares6",
         "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-assorted-dom",
-        "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-jetstream2",
         "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-matrix-react-bench",
         "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-motionmark-animometer",
         "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-motionmark-htmlsuite",
         "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-speedometer",
         "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-stylebench",
-        "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-sunspider",
         "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-twitch-animation",
         "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-unity-webgl",
         "test-windows10-64-shippable-qr/opt-browsertime-benchmark-firefox-webaudio",

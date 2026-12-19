@@ -16,7 +16,7 @@ use crate::serde::{Serialize, Deserialize};
 use crate::{
     AlphaMode, AlphaType, BorderRadius, BorderSide, BorderStyle, BoxShadowClipMode, ClipMode,
     ColorDepth, ColorF, ColorRange, ColorU, ExtendMode, FillRule, FontInstanceKey, GlyphOptions, GlyphShadowMode, ImageKey, ImageMask,
-    ImageRendering, LineOrientation, LineStyle, NormalBorder, PropertyBinding, RasterSpace, YuvColorSpace,
+    ImageRendering, LineOrientation, LineStyle, NormalBorder, PropertyBinding, RasterSpace, StrokeStyle, YuvColorSpace,
     YuvFormat,
 };
 use crate::interning::Handle;
@@ -339,10 +339,15 @@ pub enum ClipItemKeyKind {
     /// the clip's namespace on the receiver. A handle names one entry for the
     /// life of the builder, so a recycled path slot gives a different key.
     ///
-    /// The point is the origin of the clip's rect, which positions the path.
+    /// The point is the origin that the path's coordinates are relative to.
+    /// It is separate from the clip's rect, so that a path can be shared by
+    /// clips with different rects, such as the fill and the stroke of a shape.
     /// Clip rects are snapped to the device pixel grid, but the path stays at
     /// its unsnapped position.
     Path(Handle<Path>, FillRule, PointKey),
+    /// The interior of the outline of a stroked path. The path handle and the
+    /// point are the same as for `Path`.
+    Stroke(Handle<Path>, StrokeStyle, PointKey),
     Border(BorderClipKey),
 }
 

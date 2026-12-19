@@ -129,6 +129,11 @@
   -->
   <string name="preference_search_summary">Nastavi kot privzeto, samodejno dopolni</string>
   <!--
+    Preference summary for settings related to accessibility for web content,
+    including display font size and page zoom level.
+  -->
+  <string name="preference_accessibility_summary">Velikost pisave, povečava</string>
+  <!--
     Preference category description for settings screen for settings related to Mozilla
 
     About the app and help are links that are inside this menu
@@ -306,6 +311,8 @@
   <string name="search_add_error_duplicate_name">Nameščeni iskalnik že uporablja to ime.</string>
   <string name="search_add_error_empty_search">Vnesite iskalni niz</string>
   <string name="search_add_error_format">Prepričajte se, da se iskalni niz ujema z obliko primera</string>
+  <!-- Preference category for Accessibility settings -->
+  <string name="preference_category_accessibility">Dostopnost</string>
   <!--
     Content description (not visible, for screen readers etc.): Clicking on the website overlay
     while in typing mode will dismiss and go back to the browser. This text will be read when the
@@ -419,15 +426,6 @@
   <!--
     Text shown in Security Information Popup
 
-    %1$s will be replaced with the organization for which the certificate
-    used by the site was issued. For example, the certificate in use by
-    the site https://eidas.ec.europa.eu/ was issued to "The European
-    Commission".
-  -->
-  <string name="qualified_identity">Imetnik potrdila: %1$s</string>
-  <!--
-    Text shown in Security Information Popup
-
     The European Union eIDAS Regulation specifies a type of certificate
     called a "qualified website authentication certificate" (QWAC) and
     requires that browsers identify and indicate such certificates. This
@@ -442,7 +440,7 @@
   <!-- Title of the section that contains the website's certificate information (issued to, verified by, etc.) as verified by the browser (thus guaranteeing the HTTPS connection is secure) -->
   <string name="certificate_details_secure_connection_title">Varna povezava</string>
   <!-- Label for the organization, locality and country the website's certificate was issued to -->
-  <string name="certificate_details_issued_to_label">Potrdilo izdano:</string>
+  <string name="certificate_details_issued_to_label">Potrdilo izdano za:</string>
   <!-- Label for the name of the certificate authority that verified and issued the website's certificate -->
   <string name="certificate_details_verified_by_label">Preveril:</string>
   <!-- Content description (not visible, for screen readers etc.) for the EU trust mark logo, shown when the website's certificate is a Qualified Website Authentication Certificate (QWAC) as specified in EU Regulation 2024/1183 -->

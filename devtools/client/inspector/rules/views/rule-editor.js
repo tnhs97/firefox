@@ -4,7 +4,6 @@
 
 "use strict";
 
-const { l10n } = require("resource://devtools/shared/inspector/css-logic.js");
 const {
   PSEUDO_CLASSES,
   ELEMENT_SPECIFIC_PSEUDO_CLASSES,
@@ -32,7 +31,9 @@ const {
   SELECTOR_PSEUDO_CLASS,
 } = require("resource://devtools/shared/css/parsing-utils.js");
 const EventEmitter = require("resource://devtools/shared/event-emitter.js");
-const CssLogic = require("resource://devtools/shared/inspector/css-logic.js");
+const {
+  shortSource,
+} = require("resource://devtools/client/shared/stylesheet-utils.js");
 
 loader.lazyRequireGetter(
   this,
@@ -52,8 +53,7 @@ const STYLE_INSPECTOR_PROPERTIES =
 const { LocalizationHelper } = require("resource://devtools/shared/l10n.js");
 const STYLE_INSPECTOR_L10N = new LocalizationHelper(STYLE_INSPECTOR_PROPERTIES);
 
-const COMPONENT_PROPERTIES = "devtools/client/locales/components.properties";
-const COMPONENT_L10N = new LocalizationHelper(COMPONENT_PROPERTIES);
+const COMPONENTS_L10N = require("resource://devtools/client/shared/components-l10n.js");
 
 loader.lazyGetter(this, "NEW_PROPERTY_NAME_INPUT_LABEL", function () {
   return STYLE_INSPECTOR_L10N.getStr("rule.newPropertyName.label");
@@ -264,7 +264,9 @@ class RuleEditor extends EventEmitter {
           "aria-pressed": isHighlighted,
           // This is used in rules.js for the selector highlighter
           "data-computed-selector": computedSelector,
-          title: l10n("rule.selectorHighlighter.tooltip"),
+          title: STYLE_INSPECTOR_L10N.getStr(
+            "rule.selectorHighlighter.tooltip"
+          ),
         });
       }
     }
@@ -603,7 +605,7 @@ class RuleEditor extends EventEmitter {
       line = originalLocation.line;
     }
 
-    let sourceTextContent = CssLogic.shortSource({
+    let sourceTextContent = shortSource({
       constructed,
       href: displayURL,
     });
@@ -620,9 +622,9 @@ class RuleEditor extends EventEmitter {
         "devtools.debugger.features.stylesheets-in-debugger",
         false
       ) || !this.rule.sheet?.href
-        ? "frame.viewsourceinstyleeditor"
-        : "frame.viewsourceindebugger";
-    const title = COMPONENT_L10N.getFormatStr(panelStr, displayLocation);
+        ? "frame-view-source-in-style-editor"
+        : "frame-view-source-in-debugger";
+    const title = COMPONENTS_L10N.getStr(panelStr, { url: displayLocation });
 
     const sourceLabel = this.element.querySelector(
       ".ruleview-rule-source-label"

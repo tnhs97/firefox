@@ -4,9 +4,15 @@
 
 import importlib
 import inspect
+import json
+import math
 import pathlib
 
 BUILTIN_COMPARATORS = {}
+
+# An AB task's label is the label of the task it derives from, with one of
+# these suffixes.
+AB_SUFFIXES = ("-ab", "-ba")
 
 
 class ComparatorNotFound(Exception):
@@ -27,6 +33,12 @@ class GithubRequestFailure(Exception):
 
 class BadComparatorArgs(Exception):
     """Raised when the args given to the comparator are incorrect."""
+
+    pass
+
+
+class NoComparableTasks(Exception):
+    """Raised when a comparator can't compare any of the selected tasks."""
 
     pass
 
@@ -53,6 +65,58 @@ class BasePerfComparator:
 
         # Used to ensure that the local repo gets cleaned up appropriately on failures
         self._updated = False
+
+    @property
+    def reuses_base_push(self):
+        """Whether a cached base push from an earlier run can be reused.
+
+        Custom comparators change what the base push runs, so by default only
+        the default comparator reuses it.
+        """
+        return type(self) is BasePerfComparator
+
+    @classmethod
+    def check_options(cls, push_info, **kwargs):
+        """Return why this comparator can't be used with these options, or None.
+
+        This runs before the task selection.
+
+        :param push_info PerfPushInfo: Knows the Treeherder repo of the pushes.
+        :param kwargs: The options of mach try perf.
+        """
+        return None
+
+    def select_tasks(self, selected_tasks, try_config_params, full_task_set_path):
+        """Choose the tasks that the base and the new push run.
+
+        :param selected_tasks list: The labels of the selected tasks.
+        :param try_config_params dict: The try config, which can be modified.
+        :param full_task_set_path pathlib.Path: The full task set, as JSON.
+        :return: A tuple of the base push's and the new push's task labels.
+        :raises NoComparableTasks: If no selected task can be compared.
+        """
+        return selected_tasks, selected_tasks
+
+    def setup_new_try_config(self, try_config_params, base_revision):
+        """Add information about the base push to the new push's try config.
+
+        :param try_config_params dict: The new push's try config.
+        :param base_revision str: The base push's revision, or None if there
+            is no base push or its revision isn't known.
+        """
+        pass
+
+    def comparison_note(self, perfcompare_url, push_info):
+        """Return the note that tells where to find the comparison.
+
+        :param perfcompare_url str: The PerfCompare link of the two pushes.
+        :param push_info PerfPushInfo: The pushes that were made.
+        """
+        return (
+            "You'll be able to find a performance comparison here once the tests "
+            "are complete (the autodetected framework selection may not show all "
+            f"of your tests):\n {perfcompare_url}"
+        )
 
     def setup_base_revision(self, extra_args):
         """Setup the base try run/revision.
@@ -102,7 +166,7 @@ def get_github_pull_request_info(link):
         https://github.com/mozilla-mobile/firefox-android/pull/1627,
         https://github.com/mozilla-mobile/firefox-android/pull/1876/commits/17c7350cc37a4a85cea140a7ce54e9fd037b5365 #noqa
 
-    and returns the Github link, branch, and revision of the commit.
+    and returns the Github link, revision, and branch of the commit.
     """
     from urllib.parse import urlparse
 
@@ -191,15 +255,14 @@ class BenchmarkComparator(BasePerfComparator):
             base-branch=main
             base-revision=17c7350cc37a4a85cea140a7ce54e9fd037b5365
 
-        Otherwise, we'll use the default mach try perf
-        base behaviour.
+        If neither is provided, BadComparatorArgs is raised.
 
         TODO: Get the information automatically from a commit link. Github
         API doesn't provide the branch name from a link like that.
         """
         base_info = self._get_benchmark_info("base-")
 
-        # If no options were provided, use the default BasePerfComparator behaviour
+        # If no options were provided, fail
         if not any(v is not None for v in base_info.values()):
             raise BadComparatorArgs(
                 f"Could not find the correct base-revision arguments in: {self.comparator_args}"
@@ -215,13 +278,107 @@ class BenchmarkComparator(BasePerfComparator):
         """
         new_info = self._get_benchmark_info("new-")
 
-        # If no options were provided, use the default BasePerfComparator behaviour
+        # If no options were provided, fail
         if not any(v is not None for v in new_info.values()):
             raise BadComparatorArgs(
                 f"Could not find the correct new-revision arguments in: {self.comparator_args}"
             )
 
         self._setup_benchmark_args(extra_args, new_info)
+
+
+@comparator
+class ABComparator(BasePerfComparator):
+    """Run the base and the new build back to back in one task on one machine.
+
+    The new push runs the AB tasks of the selected tasks that have them, in
+    place of those tasks, and the base push only runs the builds that those
+    tasks test. The other selected tasks run on both pushes as usual.
+    """
+
+    reuses_base_push = True
+
+    @classmethod
+    def check_options(cls, push_info, worker_override_new_only=None, **kwargs):
+        if push_info.repo == "try":
+            return (
+                "--ab needs a Git try remote. Add this to ~/.mozbuild/machrc:\n"
+                "[try]\npushremote = git@github.com:mozilla-firefox/firefox-dev"
+            )
+        if worker_override_new_only:
+            return (
+                "--ab runs both builds in one task on one machine, so "
+                "--worker-override-new-only can't be used."
+            )
+        return None
+
+    def select_tasks(self, selected_tasks, try_config_params, full_task_set_path):
+        with full_task_set_path.open() as f:
+            full_task_set = json.load(f)
+        tasks = sorted(
+            task
+            for task in selected_tasks
+            if all(task + suffix in full_task_set for suffix in AB_SUFFIXES)
+        )
+        if not tasks:
+            raise NoComparableTasks(
+                "None of the selected tasks have AB tasks. For now, only "
+                "Firefox desktop Speedometer native profiling tasks do."
+            )
+        ab_tasks = sorted(task + suffix for task in tasks for suffix in AB_SUFFIXES)
+        builds = {full_task_set[task]["dependencies"]["build"] for task in tasks}
+        other_tasks = sorted(set(selected_tasks) - set(tasks))
+        try_config = (try_config_params or {}).setdefault("try_task_config", {})
+        base_rebuild, self._new_rebuild = self._split_rebuild(
+            try_config.get("rebuild"), other_tasks, tasks
+        )
+        self._set_rebuild(try_config, base_rebuild)
+        return sorted(set(other_tasks) | builds), sorted(
+            set(other_tasks) | set(ab_tasks)
+        )
+
+    @staticmethod
+    def _split_rebuild(rebuild, other_tasks, tasks):
+        """Return the rebuild counts of the base push and of the new push.
+
+        On the new push, the rebuild count of each task is split between its
+        two AB tasks. The builds that the base push needs run once.
+        """
+        rebuild = rebuild or 1
+
+        def count(task):
+            return rebuild.get(task, 1) if isinstance(rebuild, dict) else rebuild
+
+        base_counts = {task: count(task) for task in other_tasks}
+        new_counts = dict(base_counts)
+        for task in tasks:
+            for suffix in AB_SUFFIXES:
+                new_counts[task + suffix] = math.ceil(count(task) / len(AB_SUFFIXES))
+        return base_counts, new_counts
+
+    @staticmethod
+    def _set_rebuild(try_config, counts):
+        counts = {task: n for task, n in counts.items() if n > 1}
+        if counts:
+            try_config["rebuild"] = counts
+        else:
+            try_config.pop("rebuild", None)
+
+    def setup_new_try_config(self, try_config_params, base_revision):
+        self._set_rebuild(
+            try_config_params.setdefault("try_task_config", {}), self._new_rebuild
+        )
+        # The new push's decision task takes the base builds from this push.
+        if base_revision:
+            try_config_params.setdefault("try_task_config", {})["ab"] = {
+                "base-revision": base_revision
+            }
+
+    def comparison_note(self, perfcompare_url, push_info):
+        return (
+            "The AB tasks on the new push test the builds of both pushes, and "
+            "upload the profiles of both builds."
+        )
 
 
 def get_comparator(comparator):

@@ -6,17 +6,22 @@
 
 #include <dlfcn.h>
 
+#include "Colorspaces.h"
 #include "DMABufFormats.h"
 #include "ScreenHelperGTK.h"
 #include "WidgetUtilsGtk.h"
 #include "base/message_loop.h"  // for MessageLoop
 #include "base/task.h"          // for NewRunnableMethod, etc
+#include "gfxPlatform.h"
+#include "mozilla/Logging.h"
 #include "mozilla/Sprintf.h"
 #include "mozilla/StaticMutex.h"
 #include "mozilla/StaticPrefs_general.h"
+#include "mozilla/StaticPrefs_gfx.h"
 #include "mozilla/StaticPrefs_widget.h"
 #include "mozilla/StaticPtr.h"
 #include "mozilla/gfx/Logging.h"  // for gfxCriticalNote
+#include "mozilla/gfx/gfxVars.h"
 #include "nsGtkKeyUtils.h"
 #include "nsGtkUtils.h"
 #include "nsIAppStartup.h"
@@ -45,6 +50,8 @@ extern mozilla::LazyLogModule gWidgetWaylandLog;
 namespace mozilla::widget {
 
 static nsWaylandDisplay* gWaylandDisplay;
+
+static LazyLogModule sWaylandOutputLog("WaylandOutputColor");
 
 void WaylandDisplayRelease() {
   MOZ_RELEASE_ASSERT(NS_IsMainThread(),
@@ -413,7 +420,10 @@ static void keyboard_handle_key(void* data, struct wl_keyboard* keyboard,
 static void keyboard_handle_modifiers(void* data, struct wl_keyboard* keyboard,
                                       uint32_t serial, uint32_t mods_depressed,
                                       uint32_t mods_latched,
-                                      uint32_t mods_locked, uint32_t group) {}
+                                      uint32_t mods_locked, uint32_t group) {
+  KeymapWrapper::SetWaylandModifierState(mods_depressed, mods_latched,
+                                         mods_locked);
+}
 static void keyboard_handle_repeat_info(void* data,
                                         struct wl_keyboard* keyboard,
                                         int32_t rate, int32_t delay) {}
@@ -552,6 +562,50 @@ void nsWaylandDisplay::SetAppMenuManager(
 }
 
 void nsWaylandDisplay::SetFixes(wl_fixes* aFixes) { mFixes = aFixes; }
+
+static void background_effect_capabilities(
+    void* data,
+    struct ext_background_effect_manager_v1* background_effect_manager,
+    uint32_t flags) {
+  auto* display = static_cast<nsWaylandDisplay*>(data);
+  display->SetBackgroundEffectCapabilities(flags);
+}
+
+static const struct ext_background_effect_manager_v1_listener
+    background_effect_listener = {
+        background_effect_capabilities,
+};
+
+void nsWaylandDisplay::SetBackgroundEffectManager(
+    ext_background_effect_manager_v1* aBackgroundEffectManager, uint32_t aId) {
+  MozClearPointer(mBackgroundEffectManager,
+                  ext_background_effect_manager_v1_destroy);
+  mBackgroundEffectManager = aBackgroundEffectManager;
+  mBackgroundEffectManagerId = aBackgroundEffectManager ? aId : 0;
+  mBackgroundEffectBlurSupported = false;
+  if (mBackgroundEffectManager) {
+    LOG("nsWaylandDisplay::SetBackgroundEffectManager()");
+    ext_background_effect_manager_v1_add_listener(
+        mBackgroundEffectManager, &background_effect_listener, this);
+  }
+}
+
+void nsWaylandDisplay::RemoveBackgroundEffectManager(uint32_t aId) {
+  if (mBackgroundEffectManager && mBackgroundEffectManagerId == aId) {
+    LOG("nsWaylandDisplay::RemoveBackgroundEffectManager()");
+    MozClearPointer(mBackgroundEffectManager,
+                    ext_background_effect_manager_v1_destroy);
+    mBackgroundEffectManagerId = 0;
+    mBackgroundEffectBlurSupported = false;
+  }
+}
+
+void nsWaylandDisplay::SetBackgroundEffectCapabilities(uint32_t aFlags) {
+  mBackgroundEffectBlurSupported =
+      (aFlags & EXT_BACKGROUND_EFFECT_MANAGER_V1_CAPABILITY_BLUR) != 0;
+  LOG("nsWaylandDisplay::SetBackgroundEffectCapabilities(): blur %s",
+      mBackgroundEffectBlurSupported ? "supported" : "unsupported");
+}
 
 // BT2020/PQ is the minimum to enable HDR.
 bool nsWaylandDisplay::IsHDREnabled() const {
@@ -906,6 +960,11 @@ static void global_registry_handler(void* data, wl_registry* registry,
         registry, id, &zwp_pointer_gestures_v1_interface,
         ZWP_POINTER_GESTURES_V1_GET_HOLD_GESTURE_SINCE_VERSION);
     display->SetPointerGestures(gestures);
+  } else if (iface.EqualsLiteral("ext_background_effect_manager_v1")) {
+    auto* backgroundEffectManager =
+        WaylandRegistryBind<ext_background_effect_manager_v1>(
+            registry, id, &ext_background_effect_manager_v1_interface, 1);
+    display->SetBackgroundEffectManager(backgroundEffectManager, id);
   } else if (iface.EqualsLiteral("wp_color_manager_v1")) {
     auto* colorManager = WaylandRegistryBind<wp_color_manager_v1>(
         registry, id, &wp_color_manager_v1_interface, 1);
@@ -957,6 +1016,7 @@ static void global_registry_remover(void* data, wl_registry* registry,
 
   if (!display->RemoveMonitorConfig(id)) {
     display->RemoveSeat(id);
+    display->RemoveBackgroundEffectManager(id);
   }
 
   if (wl_fixes* fixes = display->GetFixes()) {
@@ -972,6 +1032,8 @@ static const struct wl_registry_listener registry_listener = {
 
 nsWaylandDisplay::~nsWaylandDisplay() {
   g_list_free_full(mAsyncRoundtrips, (GDestroyNotify)wl_callback_destroy);
+  MozClearPointer(mBackgroundEffectManager,
+                  ext_background_effect_manager_v1_destroy);
   MozClearPointer(mColorManager, wp_color_manager_v1_destroy);
   MozClearPointer(mColorRepresentationManager,
                   wp_color_representation_manager_v1_destroy);
@@ -1436,6 +1498,78 @@ bool nsWaylandDisplay::IsPrimariesSupported(uint32_t aPrimaries) {
 
 bool nsWaylandDisplay::IsParametricSupported() {
   return mColorManagerSupportedFeature.mParametric;
+}
+
+bool nsWaylandDisplay::IsSetPrimariesSupported() {
+  return mColorManagerSupportedFeature.mPrimaries;
+}
+
+bool nsWaylandDisplay::IsSetTFPowerSupported() {
+  return mColorManagerSupportedFeature.mFTPower;
+}
+
+// Values of gfx.color_management.wayland_output.
+static constexpr int32_t kWaylandOutputDisplayP3 = 1;
+
+Maybe<gfx::WaylandOutputDescription> nsWaylandDisplay::GetOutputColorSpace() {
+  MOZ_ASSERT(XRE_IsParentProcess() && NS_IsMainThread());
+  if (mOutputColorSpaceChosen) {
+    return mOutputColorSpace;
+  }
+  // The pref is read here rather than when the display is created, which
+  // happens before the profile's prefs are read: reading a `once` pref that
+  // early freezes every one at its default.
+  mOutputColorSpaceChosen = true;
+  if (StaticPrefs::gfx_color_management_wayland_output_AtStartup() !=
+      kWaylandOutputDisplayP3) {
+    return Nothing();
+  }
+  // An output profile set by prefs takes precedence over the compositor's.
+  bool hasDisplayProfile;
+  {
+    const auto displayProfile =
+        StaticPrefs::gfx_color_management_display_profile();
+    hasDisplayProfile = !displayProfile->IsEmpty();
+  }
+  if (StaticPrefs::gfx_color_management_force_srgb() ||
+      StaticPrefs::gfx_color_management_native_srgb() || hasDisplayProfile) {
+    MOZ_LOG(sWaylandOutputLog, LogLevel::Debug,
+            ("Output profile set by prefs, not using a wide-gamut output"));
+    return Nothing();
+  }
+  // WebRender's native compositor draws into NativeLayerWayland surfaces,
+  // which are not tagged.
+  if (gfx::gfxVars::UseWebRenderCompositor()) {
+    MOZ_LOG(sWaylandOutputLog, LogLevel::Debug,
+            ("WebRender compositor in use, not using a wide-gamut output"));
+    return Nothing();
+  }
+  if (!mColorManager || !IsParametricSupported() ||
+      !IsSetPrimariesSupported() || !IsSetTFPowerSupported()) {
+    MOZ_LOG(sWaylandOutputLog, LogLevel::Debug,
+            ("Compositor can't describe the output colour space, not using a "
+             "wide-gamut output"));
+    return Nothing();
+  }
+  constexpr auto p3 = color::Chromaticities::DisplayP3();
+  constexpr float kGamma = 2.2f;
+  mOutputColorSpace = Some(gfx::WaylandOutputDescription{
+      {{{p3.rx, p3.ry, 1.0}, {p3.gx, p3.gy, 1.0}, {p3.bx, p3.by, 1.0}},
+       {p3.wx, p3.wy, 1.0}},
+      kGamma});
+  MOZ_LOG(sWaylandOutputLog, LogLevel::Debug,
+          ("Rendering to Display P3, gamma %f", kGamma));
+  return mOutputColorSpace;
+}
+
+Maybe<gfx::WaylandOutputDescription>
+nsWaylandDisplay::GetOutputColorSpaceToTag() {
+  MOZ_ASSERT(NS_IsMainThread());
+  if (!mOutputColorSpace || !gfx::gfxVars::WaylandWideGamutOutput() ||
+      gfxPlatform::GetCMSMode() != CMSMode::All) {
+    return Nothing();
+  }
+  return mOutputColorSpace;
 }
 
 }  // namespace mozilla::widget

@@ -1414,9 +1414,9 @@ export class UrlbarInputBaseTestUtils {
     );
 
     // If this is an engine search mode, check that all results are either
-    // search results with the same engine or have the same host as the engine.
-    // Search mode preview can show other results since it is not supposed to
-    // start a query.
+    // search results with the same engine or have the same host as the engine,
+    // except the result to visit a typed URL. Search mode preview can show
+    // other results since it is not supposed to start a query.
     if (
       expectedSearchMode.engineName &&
       !expectedSearchMode.isPreview &&
@@ -1441,7 +1441,11 @@ export class UrlbarInputBaseTestUtils {
               "Search mode result matches engine name."
             );
           }
-        } else if (!historyInSearchMode && inParentProcess) {
+        } else if (
+          !historyInSearchMode &&
+          inParentProcess &&
+          result.result.providerName != "UrlbarProviderSearchModeUrl"
+        ) {
           // The search service is only available in the main process.
           // Skip the check in child processes.
           let engine = lazy.SearchService.getEngineByName(
@@ -2022,15 +2026,6 @@ export class UrlbarInputBaseTestUtils {
 
     let promisePanelOpen = this.#waitForEvent(popup, "shown");
     let rebuildPromise = this.#waitForEvent(popup, "rebuild");
-    // In XUL windows the panel-list is wrapped in a XUL panel, which it opens
-    // asynchronously, so its "shown" event can fire before the panel is open
-    // and its contents are interactive. Bug 2063011 will fix this in
-    // panel-list itself, and remove this wait.
-    let xulPanel = popup.parentElement;
-    let promisePopupShown =
-      xulPanel.localName == "panel"
-        ? lazy.BrowserTestUtils.waitForPopupEvent(xulPanel, "shown")
-        : null;
     if (openFn) {
       await openFn();
     } else {
@@ -2040,7 +2035,7 @@ export class UrlbarInputBaseTestUtils {
       );
       button.click();
     }
-    await Promise.all([promisePanelOpen, rebuildPromise, promisePopupShown]);
+    await Promise.all([promisePanelOpen, rebuildPromise]);
 
     return popup;
   }

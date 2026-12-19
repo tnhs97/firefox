@@ -17,7 +17,13 @@ sidebar-menu-custom-widgets-label =
 # homepage or sidebar.
 preferences-ai-controls-custom-widgets-group =
     .label = Custom widgets
-    .description = Create widgets to add to your homepage or sidebar. We don’t store your prompts, widgets, or widget data.
+    .description = Create widgets to add to your homepage or sidebar. For your privacy, Mozilla can’t access your widgets.
+
+# Badge next to the "Custom widgets" heading in the AI controls section of
+# Settings, marking the feature as a Firefox Labs experiment. "LABS" is the
+# uppercase short form of { -firefoxlabs-brand-name }.
+preferences-ai-controls-custom-widgets-badge =
+    .label = LABS
 
 # Label of the dropdown in the AI controls section of Settings that makes
 # custom widgets available, enabled or blocked.
@@ -39,6 +45,13 @@ widget-studio-move-to-homepage-button =
   .label = Move to homepage
   .aria-label = Move “{ $name }” to homepage
 
+# Opens the composer to change the focused widget's prompt.
+# Variables:
+#   $name (String) - The name of the widget.
+widget-studio-edit-widget-button =
+  .title = Edit widget
+  .aria-label = Edit “{ $name }”
+
 # Moves a widget off the homepage and shows it in full in the sidebar.
 # Variables:
 #   $name (String) - The name of the widget.
@@ -46,11 +59,63 @@ widget-studio-move-to-sidebar-button =
   .label = Move to sidebar
   .aria-label = Move “{ $name }” to sidebar
 
+## Menu of a widget card in the widgets sidebar.
+
+# Opens the menu of a widget card. .menu-label is the accessible name and
+# tooltip of the card's menu button.
+# Variables:
+#   $name (String) - The name of the widget.
+widget-studio-card-menu-button =
+  .menu-label = Open “{ $name }” menu
+widget-studio-card-menu-edit = Edit
+widget-studio-card-menu-move-to-homepage = Move to homepage
+widget-studio-card-menu-move-to-sidebar = Move to sidebar
+widget-studio-card-menu-change-size = Change Size
+widget-studio-card-menu-size-medium = Medium
+widget-studio-card-menu-size-large = Large
+# Opens a confirmation dialog to delete the widget.
+widget-studio-card-menu-delete = Delete
+
+## Confirmation dialog shown before deleting a widget.
+
+# Variables:
+#   $name (String) - The name of the widget.
+widget-studio-delete-confirm-title = Delete { $name }?
+widget-studio-delete-confirm-message = This permanently removes the widget and its data.
+widget-studio-delete-confirm-button =
+  .label = Delete
+
+##
+
 # Opens Mozilla Connect to share feedback about custom widgets.
 widget-studio-menu-share-feedback = Share Feedback
 
 # Opens the support page about custom widgets.
 widget-studio-menu-about = About Custom Widgets
+
+## Headings of the two collapsible sections of the Custom Widgets sidebar:
+## widgets that are on the homepage, and widgets that are only in the sidebar.
+## Variables:
+##   $count (Number) - Number of widgets in the section.
+
+widget-studio-group-homepage =
+  .heading = On homepage ({ $count })
+widget-studio-group-sidebar =
+  .heading = In sidebar ({ $count })
+
+## Shown inside the "On homepage" section of the Custom Widgets sidebar when
+## none of the widgets are on the homepage.
+
+widget-studio-empty-title = Put your homepage to work
+widget-studio-empty-description = Add custom widgets you want to see on your homepage.
+
+## Shown inside the "In sidebar" section of the Custom Widgets sidebar when
+## the section has no widgets.
+
+widget-studio-sidebar-empty-title = Plenty of room here
+widget-studio-sidebar-empty-description = Fill it with widgets you can use while you browse.
+
+##
 
 # Text field describing the widget to make.
 widget-composer-input =
@@ -67,7 +132,7 @@ widget-composer-disclaimer = Widgets are built with AI. Check that yours works a
 
 ## Tip shown once, above the text field for describing a widget, the first
 ## time someone types in it. It can be dismissed. The heading is followed by a
-## bulleted list (the first two messages) and a closing line.
+## bulleted list of the three messages below.
 
 widget-composer-tip =
     .heading = More details make better widgets
@@ -88,25 +153,13 @@ widget-composer-examples-intro = Start with these examples, or write your own…
 
 widget-composer-example-plants =
   .label = A plant watering schedule
-  .prompt = Make a plant watering schedule where I list my plants, how often each needs water, and check off the ones I watered today.
-widget-composer-example-fitness =
-  .label = A daily fitness tracker
-  .prompt = Make a daily fitness tracker where I log my workout type and minutes each day and see my weekly total.
-widget-composer-example-trivia =
-  .label = A movie trivia quiz
-  .prompt = Make a movie trivia quiz with ten multiple-choice questions, a running score, and a new set of questions each time.
+  .prompt = Make a plant watering schedule that starts with three plants due today: a monstera every 7 days, basil every 2 days and a cactus every 3 weeks. I can add, edit and remove plants and check off the ones I water.
 widget-composer-example-books =
   .label = A book reading log
-  .prompt = Make a book reading log where I add titles, track the page I’m on, and mark books as finished with a star rating.
-widget-composer-example-recipe =
-  .label = A recipe scaler
-  .prompt = Make a recipe scaler where I enter ingredients and amounts, choose how many servings I need, and see the amounts adjust.
-widget-composer-example-packing =
-  .label = A packing checklist
-  .prompt = Make a packing checklist for a trip with sections for clothes, toiletries, and documents, where I can add items and check them off.
+  .prompt = Make a book reading log that starts with Pride and Prejudice at page 120 of 432 and The Hobbit finished with 5 stars. I can add, edit and remove books, update my page and rate finished books.
 widget-composer-example-word =
   .label = A word of the day
-  .prompt = Make a word of the day widget that shows a new word each day with its meaning and an example sentence.
+  .prompt = Make a word of the day widget that picks a new word each day from a built-in list of 30 words and shows its meaning and an example sentence, with arrows to go back through the past week’s words.
 
 ##
 
@@ -117,7 +170,7 @@ experimental-features-group-custom-widgets =
 # Custom widgets are widgets that people create by describing them to AI.
 experimental-features-custom-widgets =
     .label = Custom widgets
-experimental-features-custom-widgets-description = Build your own widgets for { -firefox-home-brand-name } or your sidebar just by describing what you want. For example, a habit tracker, word count tool, or dad joke generator. Each widget stays on your device. We don’t store your prompts, widgets, or widget data, and we don’t use your data to train AI. <a data-l10n-name="connect">Share feedback</a>
+experimental-features-custom-widgets-description = Build widgets for your homepage or sidebar by simply describing what you want, like a habit tracker or word counter. For your privacy, Mozilla can’t access your widgets.<br/><a data-l10n-name="learn-more">Learn more</a><br/><a data-l10n-name="connect">Share feedback</a>
 
 # Labels the placeholder of a widget being made.
 widget-placeholder-building =
@@ -132,18 +185,23 @@ widget-placeholder-cancel-button =
   .title = Cancel
   .aria-label = Cancel
 
-# Reopens the prompt of a widget that couldn’t be made.
-widget-placeholder-edit-button =
+# Sends the failed request for a widget again.
+widget-placeholder-retry-button =
   .label = Try again
 
-## Errors shown on the placeholder of a widget that couldn’t be created. Each
-## has a heading that says what went wrong and a message that says what to do.
+# Dismisses the error of a widget that couldn’t be made and reopens its prompt.
+widget-placeholder-dismiss-button =
+  .label = Cancel
+
+## Errors shown on the placeholder of a widget that couldn’t be created, or
+## above the text field for describing a widget. Each has an optional heading
+## that says what went wrong and a message that says what to do.
 
 # Custom widgets are turned off in AI Controls. “AI controls” in the heading
 # refers to the AI controls section of Settings.
 widget-generation-error-blocked =
-    .heading = Your current AI controls block custom widgets
-    .message = Change your settings to create a custom widget.
+    .heading = Your AI controls block custom widgets
+    .message = To create a widget, enable custom widgets in your settings.
 
 # The account can’t be verified.
 widget-generation-error-auth =
@@ -158,25 +216,40 @@ widget-generation-error-service =
 
 # The account reached its daily limit.
 widget-generation-error-budget =
-    .heading = Daily widget limit reached
-    .message = Try again tomorrow.
+    .message = Daily widget limit reached. Try again tomorrow.
 
 # Too many widgets were requested in a short time.
 widget-generation-error-rate-limit =
     .heading = Widget creation is temporarily paused
     .message = Try again in a few minutes.
 
-# The network blocks the widget service.
+# The network blocks the widget service. “VPN” is a virtual private network.
 widget-generation-error-network =
     .heading = We’re having trouble connecting to the widget service
-    .message = Check your network connection.
+    .message = Check your network connection or turn off VPN.
+
+# The device isn’t connected to the internet.
+widget-generation-error-offline =
+    .heading = Looks like you’re offline
+    .message = Check your connection, then try again.
+
+# The widget couldn’t be made from the AI’s response. Sending the same request
+# again can work.
+widget-generation-error-output =
+    .heading = Couldn’t create this widget
+    .message = Try again, or describe it a different way.
 
 # The widget couldn’t be made from the prompt.
 widget-generation-error-generation =
     .heading = Couldn’t create this widget
     .message = Try describing it a different way or adding more details about what it should show or do.
 
-# The request needs more than a widget can do, or doesn’t describe a widget.
+# The widget description is longer than the widget service accepts.
+widget-generation-error-prompt-too-long =
+    .heading = Your description is too long
+    .message = Shorten it, then try again.
+
+# The request needs more than a widget can do.
 widget-generation-error-unsupported =
     .heading = A widget can’t handle that request
     .message = Try a different idea.
@@ -185,6 +258,18 @@ widget-generation-error-unsupported =
 widget-generation-error-policy =
     .heading = We can’t help with this request
     .message = Try asking something else.
+
+## Operating system notification shown when a custom widget is ready or can’t be
+## created while the Custom Widgets sidebar is closed. Clicking the notification
+## opens the sidebar. Script reads .title and .body and shows them as the title
+## and text of the notification. Keep .title short, as some systems cut it off.
+
+custom-widgets-notification-created =
+    .title = Your widget is ready
+    .body = Open Custom Widgets to see it.
+custom-widgets-notification-failed =
+    .title = Your widget couldn’t be created
+    .body = Open Custom Widgets to try again.
 
 ## Prompt shown in Widget Studio when nobody is signed in.
 
@@ -207,3 +292,9 @@ widget-studio-sign-in-calendar-title =
     }
 # Decoration only: the period the habit tracker preview shows.
 widget-studio-sign-in-calendar-period = This month
+
+##
+
+# Shown at the bottom of the Custom Widgets sidebar, instead of the sign-in
+# prompt, to people who are signed out but still have widgets they made earlier.
+widget-studio-signed-out-message = Sign in again to create or edit widgets.

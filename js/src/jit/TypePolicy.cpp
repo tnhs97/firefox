@@ -138,19 +138,6 @@ bool ArithPolicy::adjustInputs(TempAllocator& alloc, MInstruction* ins) const {
   return true;
 }
 
-bool BigIntArithPolicy::adjustInputs(TempAllocator& alloc,
-                                     MInstruction* ins) const {
-  MOZ_ASSERT(ins->type() == MIRType::BigInt);
-
-  for (size_t i = 0, e = ins->numOperands(); i < e; i++) {
-    if (!ConvertOperand<MToBigInt>(alloc, ins, i, MIRType::BigInt)) {
-      return false;
-    }
-  }
-
-  return true;
-}
-
 bool AllDoublePolicy::staticAdjustInputs(TempAllocator& alloc,
                                          MInstruction* ins) {
   for (size_t i = 0, e = ins->numOperands(); i < e; i++) {
@@ -727,26 +714,6 @@ bool ToInt32Policy::staticAdjustInputs(TempAllocator& alloc,
   return true;
 }
 
-bool ToBigIntPolicy::staticAdjustInputs(TempAllocator& alloc,
-                                        MInstruction* ins) {
-  MOZ_ASSERT(ins->isToBigInt());
-
-  MDefinition* in = ins->getOperand(0);
-  switch (in->type()) {
-    case MIRType::BigInt:
-    case MIRType::Value:
-      // No need for boxing for these types.
-      return true;
-    default:
-      // Any other types need to be boxed.
-      break;
-  }
-
-  in = BoxAt(alloc, ins, in);
-  ins->replaceOperand(0, in);
-  return true;
-}
-
 bool ToStringPolicy::staticAdjustInputs(TempAllocator& alloc,
                                         MInstruction* ins) {
   MOZ_ASSERT(ins->isToString());
@@ -853,24 +820,6 @@ bool CallPolicy::adjustInputs(TempAllocator& alloc, MInstruction* ins) const {
     EnsureOperandNotFloat32(alloc, call, MCallBase::IndexOfStackArg(i));
   }
 
-  return true;
-}
-
-bool MegamorphicSetElementPolicy::adjustInputs(TempAllocator& alloc,
-                                               MInstruction* ins) const {
-  // The first operand should be an object.
-  if (!SingleObjectPolicy::staticAdjustInputs(alloc, ins)) {
-    return false;
-  }
-
-  // Box the index and value operands.
-  for (size_t i = 1, e = ins->numOperands(); i < e; i++) {
-    MDefinition* in = ins->getOperand(i);
-    if (in->type() == MIRType::Value) {
-      continue;
-    }
-    ins->replaceOperand(i, BoxAt(alloc, ins, in));
-  }
   return true;
 }
 
@@ -1031,27 +980,24 @@ bool ClampPolicy::adjustInputs(TempAllocator& alloc, MInstruction* ins) const {
 }
 
 // Lists of all TypePolicy specializations which are used by MIR Instructions.
-#define TYPE_POLICY_LIST(_)      \
-  _(AllDoublePolicy)             \
-  _(ArithPolicy)                 \
-  _(BigIntArithPolicy)           \
-  _(BitwisePolicy)               \
-  _(BoxInputsPolicy)             \
-  _(CallPolicy)                  \
-  _(MegamorphicSetElementPolicy) \
-  _(ClampPolicy)                 \
-  _(ComparePolicy)               \
-  _(PowPolicy)                   \
-  _(SignPolicy)                  \
-  _(StoreDataViewElementPolicy)  \
-  _(StoreTypedArrayHolePolicy)   \
-  _(StoreUnboxedScalarPolicy)    \
-  _(TestPolicy)                  \
-  _(ToDoublePolicy)              \
-  _(ToInt32Policy)               \
-  _(ToBigIntPolicy)              \
-  _(ToStringPolicy)              \
-  _(ToInt64Policy)               \
+#define TYPE_POLICY_LIST(_)     \
+  _(AllDoublePolicy)            \
+  _(ArithPolicy)                \
+  _(BitwisePolicy)              \
+  _(BoxInputsPolicy)            \
+  _(CallPolicy)                 \
+  _(ClampPolicy)                \
+  _(ComparePolicy)              \
+  _(PowPolicy)                  \
+  _(SignPolicy)                 \
+  _(StoreDataViewElementPolicy) \
+  _(StoreTypedArrayHolePolicy)  \
+  _(StoreUnboxedScalarPolicy)   \
+  _(TestPolicy)                 \
+  _(ToDoublePolicy)             \
+  _(ToInt32Policy)              \
+  _(ToStringPolicy)             \
+  _(ToInt64Policy)              \
   _(TypedArrayFillPolicy)
 
 #define TEMPLATE_TYPE_POLICY_LIST(_)                                          \
@@ -1107,6 +1053,7 @@ bool ClampPolicy::adjustInputs(TempAllocator& alloc, MInstruction* ins) const {
   _(MixPolicy<UnboxedInt32Policy<0>, UnboxedInt32Policy<1>>)                  \
   _(MixPolicy<Int32OrIntPtrPolicy<0>, Int32OrIntPtrPolicy<1>>)                \
   _(MixPolicy<IntPtrPolicy<0>, IntPtrPolicy<1>>)                              \
+  _(MixPolicy<BigIntPolicy<0>, BigIntPolicy<1>>)                              \
   _(MixPolicy<ObjectPolicy<0>, BoxPolicy<1>>)                                 \
   _(MixPolicy<BoxExceptPolicy<0, MIRType::Object>, CacheIdPolicy<1>>)         \
   _(MixPolicy<CacheIdPolicy<0>, ObjectPolicy<1>>)                             \

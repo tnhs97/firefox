@@ -6,6 +6,9 @@
 const { CustomKeys } = ChromeUtils.importESModule(
   "moz-src:///browser/components/customkeys/CustomKeys.sys.mjs"
 );
+const { sinon } = ChromeUtils.importESModule(
+  "resource://testing-common/Sinon.sys.mjs"
+);
 
 /**
  * Test the behavior of assigning keys, resetting keys, etc. via the CustomKeys module. The UI is tested separately.
@@ -120,6 +123,186 @@ add_task(async function testAddedKey() {
   ok(true, "The added key ran with its customized shortcut");
   keyEl.remove();
   CustomKeys.resetKey(id);
+});
+
+// Test that the app menu, panel items and toolbar button tooltips show a
+// shortcut that changed while the window was open.
+add_task(async function testShortcutLabelsFollowChanges() {
+  const { CustomizableUITestUtils } = ChromeUtils.importESModule(
+    "resource://testing-common/CustomizableUITestUtils.sys.mjs"
+  );
+  const cuiTestUtils = new CustomizableUITestUtils(window);
+  const newTabButton = PanelMultiView.getViewNode(
+    document,
+    "appMenu-new-tab-button2"
+  );
+  const builtIn = ShortcutUtils.prettifyShortcut(
+    document.getElementById("key_newNavigatorTab")
+  );
+
+  await cuiTestUtils.openMainMenu();
+  is(
+    newTabButton.getAttribute("shortcut"),
+    builtIn,
+    "The app menu shows the built-in shortcut"
+  );
+  await cuiTestUtils.hideMainMenu();
+
+  CustomKeys.changeKey("key_newNavigatorTab", {
+    modifiers: consts.unusedModifiers,
+    key: consts.unusedKey,
+  });
+  await cuiTestUtils.openMainMenu();
+  is(
+    newTabButton.getAttribute("shortcut"),
+    consts.unusedDisplay,
+    "The app menu shows the changed shortcut"
+  );
+  await cuiTestUtils.hideMainMenu();
+  ok(
+    DynamicShortcutTooltip.getText("tabs-newtab-button").includes(
+      consts.unusedDisplay
+    ),
+    "The new tab button tooltip shows the changed shortcut"
+  );
+
+  const subviewItem = document.createXULElement("toolbarbutton");
+  subviewItem.setAttribute("key", "key_newNavigatorTab");
+  CustomizableUI.addShortcut(subviewItem);
+  is(
+    subviewItem.getAttribute("shortcut"),
+    consts.unusedDisplay,
+    "addShortcut uses the changed shortcut"
+  );
+
+  CustomKeys.resetKey("key_newNavigatorTab");
+  CustomizableUI.addShortcut(subviewItem);
+  is(
+    subviewItem.getAttribute("shortcut"),
+    builtIn,
+    "addShortcut picks up the built-in shortcut again"
+  );
+  await cuiTestUtils.openMainMenu();
+  is(
+    newTabButton.getAttribute("shortcut"),
+    builtIn,
+    "The app menu shows the built-in shortcut again"
+  );
+  await cuiTestUtils.hideMainMenu();
+  ok(
+    DynamicShortcutTooltip.getText("tabs-newtab-button").includes(builtIn),
+    "The new tab button tooltip shows the built-in shortcut again"
+  );
+
+  CustomKeys.clearKey("key_newNavigatorTab");
+  const stopConsoleListener = TestUtils.listenForConsoleMessages();
+  for (let i = 0; i < 2; i++) {
+    await cuiTestUtils.openMainMenu();
+    await cuiTestUtils.hideMainMenu();
+  }
+  CustomizableUI.addShortcut(subviewItem);
+  DynamicShortcutTooltip.getText("tabs-newtab-button");
+  const warnings = (await stopConsoleListener()).filter(message =>
+    message.arguments?.some(
+      arg => typeof arg == "string" && arg.includes('missing "key"')
+    )
+  );
+  is(warnings.length, 0, "A cleared key doesn't log a warning");
+  is(
+    newTabButton.getAttribute("shortcut"),
+    "",
+    "The app menu shows no shortcut for a cleared key"
+  );
+  is(
+    subviewItem.getAttribute("shortcut"),
+    "",
+    "addShortcut shows no shortcut for a cleared key"
+  );
+  CustomKeys.resetKey("key_newNavigatorTab");
+});
+
+// Test that toolbar button tooltips and the new tab button's accessible name
+// show a shortcut once it changes.
+add_task(async function testShortcutsInToolbarFollowChanges() {
+  CustomizableUI.addWidgetToArea("find-button", CustomizableUI.AREA_NAVBAR);
+  CustomizableUI.addWidgetToArea("zoom-controls", CustomizableUI.AREA_NAVBAR);
+  registerCleanupFunction(() => {
+    CustomizableUI.removeWidgetFromArea("find-button");
+    CustomizableUI.removeWidgetFromArea("zoom-controls");
+  });
+
+  const l10nShortcut = id =>
+    document.l10n.getAttributes(document.getElementById(id)).args?.shortcut;
+  // These are updated synchronously when the shortcut changes.
+  const cases = [
+    {
+      keyId: "key_find",
+      name: "Find button tooltip",
+      read: () => l10nShortcut("find-button"),
+    },
+    {
+      keyId: "goBackKb",
+      name: "Back button tooltip",
+      read: () => l10nShortcut("back-button-tooltip-description"),
+    },
+    {
+      keyId: "toggleSidebarKb",
+      name: "Sidebar button tooltip",
+      read: () => l10nShortcut("sidebar-button"),
+    },
+    {
+      // With containers enabled, which is the default, the button's tooltip
+      // differs from this name.
+      keyId: "key_newNavigatorTab",
+      name: "New tab button accessible name",
+      read: () =>
+        document
+          .getElementById("tabs-newtab-button")
+          .getAttribute("aria-label"),
+      format: shortcut =>
+        DynamicShortcutTooltip.l10n.formatValueSync(
+          "dynamic-shortcut-tooltip-new-tab",
+          { shortcut }
+        ),
+    },
+  ];
+  for (const { keyId, name, read, format = shortcut => shortcut } of cases) {
+    const builtIn = ShortcutUtils.prettifyShortcut(
+      document.getElementById(keyId)
+    );
+    CustomKeys.changeKey(keyId, {
+      modifiers: consts.unusedModifiers,
+      key: consts.unusedKey,
+    });
+    is(
+      read(),
+      format(consts.unusedDisplay),
+      `${name} shows the changed shortcut`
+    );
+    CustomKeys.resetKey(keyId);
+    is(read(), format(builtIn), `${name} shows the built-in shortcut again`);
+  }
+
+  // The Reset Zoom button's tooltip is formatted asynchronously.
+  const zoomReset = document.getElementById("zoom-reset-button");
+  const showsInTooltip = shortcut =>
+    BrowserTestUtils.waitForMutationCondition(
+      zoomReset,
+      { attributeFilter: ["tooltiptext"] },
+      () => zoomReset.getAttribute("tooltiptext")?.includes(shortcut)
+    );
+  const builtIn = ShortcutUtils.prettifyShortcut(
+    document.getElementById("key_fullZoomReset")
+  );
+  await showsInTooltip(builtIn);
+  CustomKeys.changeKey("key_fullZoomReset", {
+    modifiers: consts.unusedModifiers,
+    key: consts.unusedKey,
+  });
+  await showsInTooltip(consts.unusedDisplay);
+  CustomKeys.resetKey("key_fullZoomReset");
+  await showsInTooltip(builtIn);
+  ok(true, "The Reset Zoom button tooltip follows the shortcut");
 });
 
 // Test clearing a key.
@@ -388,6 +571,102 @@ add_task(async function testDuplicateTab() {
   CustomKeys.resetAll();
 });
 
+// Test that key_unloadTab (which has no default binding) can be assigned
+// and unloads the selected tab(s).
+add_task(async function testUnloadTab() {
+  is(
+    CustomKeys.getDefaultKey("key_unloadTab"),
+    null,
+    "key_unloadTab is not customized"
+  );
+  CustomKeys.changeKey("key_unloadTab", {
+    modifiers: consts.unusedModifiers,
+    key: consts.unusedKey,
+  });
+  const spy = sinon.spy(gBrowser, "runBeforeUnloadForTabs");
+  registerCleanupFunction(() => spy.restore());
+  try {
+    await BrowserTestUtils.withNewTab(
+      "https://example.com/",
+      async browser1 => {
+        const tab1 = gBrowser.getTabForBrowser(browser1);
+        ok(tab1.linkedPanel, "Tab1 is initially loaded");
+
+        const discarded1 = BrowserTestUtils.waitForEvent(
+          tab1,
+          "TabBrowserDiscarded"
+        );
+        EventUtils.synthesizeKey(
+          consts.unusedKey,
+          consts.unusedOptions,
+          window
+        );
+        await discarded1;
+        ok(!tab1.linkedPanel, "Tab1 is unloaded");
+
+        await BrowserTestUtils.withNewTab(
+          "https://example.com/",
+          async browser2 => {
+            const tab2 = gBrowser.getTabForBrowser(browser2);
+            await BrowserTestUtils.switchTab(gBrowser, tab1);
+            await TestUtils.waitForCondition(
+              () => tab1.linkedPanel,
+              "Tab1 is loaded again"
+            );
+            gBrowser.addToMultiSelectedTabs(tab1);
+            gBrowser.addToMultiSelectedTabs(tab2);
+            const discardedBoth = Promise.all([
+              BrowserTestUtils.waitForEvent(tab1, "TabBrowserDiscarded"),
+              BrowserTestUtils.waitForEvent(tab2, "TabBrowserDiscarded"),
+            ]);
+            EventUtils.synthesizeKey(
+              consts.unusedKey,
+              consts.unusedOptions,
+              window
+            );
+            await discardedBoth;
+            ok(
+              !tab1.linkedPanel && !tab2.linkedPanel,
+              "Both multiselected tabs are unloaded"
+            );
+          }
+        );
+      }
+    );
+
+    await BrowserTestUtils.withNewTab(
+      "https://example.com/",
+      async browser1 => {
+        const tab1 = gBrowser.getTabForBrowser(browser1);
+        await BrowserTestUtils.withNewTab("about:robots", async browser2 => {
+          const aboutTab = gBrowser.getTabForBrowser(browser2);
+          spy.resetHistory();
+          EventUtils.synthesizeKey(
+            consts.unusedKey,
+            consts.unusedOptions,
+            window
+          );
+          await TestUtils.waitForTick();
+          ok(
+            spy.notCalled,
+            "runBeforeUnloadForTabs is not called for non-remote tab"
+          );
+          is(
+            gBrowser.selectedTab,
+            aboutTab,
+            "Pressing unload shortcut on non-remote tab does not switch tabs"
+          );
+          ok(aboutTab.linkedPanel, "Non-remote tab remains loaded");
+        });
+        ok(tab1.linkedPanel, "Other remote tab remains loaded");
+      }
+    );
+  } finally {
+    spy.restore();
+    CustomKeys.resetAll();
+  }
+});
+
 add_task(async function testCopyTabURL() {
   await SpecialPowers.pushPrefEnv({
     set: [
@@ -643,4 +922,269 @@ add_task(async function testSystemAssignedKey() {
     originalModifiers,
     "The original modifiers are back"
   );
+});
+
+// Test that tooltips built in code use a node's own name once its shortcut is
+// cleared, since their strings include the shortcut.
+add_task(async function testTooltipsWithoutShortcut() {
+  CustomKeys.clearKey("key_reload");
+  is(
+    DynamicShortcutTooltip.getText("reload-button"),
+    document.getElementById("reload-button").getAttribute("label"),
+    "The Reload button tooltip is its label"
+  );
+  CustomKeys.resetKey("key_reload");
+  ok(
+    DynamicShortcutTooltip.getText("reload-button").includes(
+      ShortcutUtils.prettifyShortcut(document.getElementById("key_reload"))
+    ),
+    "The Reload button tooltip shows the shortcut again"
+  );
+
+  CustomKeys.clearKey("key_toggleReaderMode");
+  is(
+    DynamicShortcutTooltip.getText("reader-mode-button-icon"),
+    "",
+    "A node without a name has no tooltip"
+  );
+  CustomKeys.resetKey("key_toggleReaderMode");
+
+  const newTabButton = document.getElementById("tabs-newtab-button");
+  CustomKeys.clearKey("key_newNavigatorTab");
+  ok(
+    !newTabButton.hasAttribute("aria-label"),
+    "The new tab button is named by its label"
+  );
+  CustomKeys.resetKey("key_newNavigatorTab");
+  ok(
+    newTabButton
+      .getAttribute("aria-label")
+      .includes(
+        ShortcutUtils.prettifyShortcut(
+          document.getElementById("key_newNavigatorTab")
+        )
+      ),
+    "The new tab button's name shows the shortcut again"
+  );
+});
+
+// Test that toolbar buttons use their messages without the shortcut while it
+// is cleared, both when it changes and when the button is created afterwards.
+add_task(async function testToolbarButtonsWithoutShortcut() {
+  CustomizableUI.addWidgetToArea("find-button", CustomizableUI.AREA_NAVBAR);
+  CustomizableUI.addWidgetToArea("zoom-controls", CustomizableUI.AREA_NAVBAR);
+  registerCleanupFunction(() => {
+    CustomizableUI.removeWidgetFromArea("find-button");
+    CustomizableUI.removeWidgetFromArea("zoom-controls");
+  });
+  const plainZoomReset = await document.l10n.formatValue(
+    "toolbar-button-zoom-reset-without-shortcut-tooltip"
+  );
+  const check = async (win, state) => {
+    const find = win.document.getElementById("find-button");
+    is(
+      win.document.l10n.getAttributes(find).id,
+      "toolbar-button-find-without-shortcut",
+      `${state}: the Find button uses its message without the shortcut`
+    );
+    const zoomReset = win.document.getElementById("zoom-reset-button");
+    await BrowserTestUtils.waitForMutationCondition(
+      zoomReset,
+      { attributeFilter: ["tooltiptext"] },
+      () => zoomReset.getAttribute("tooltiptext") == plainZoomReset
+    );
+    ok(true, `${state}: the Reset Zoom tooltip has no shortcut`);
+  };
+
+  CustomKeys.clearKey("key_find");
+  CustomKeys.clearKey("key_fullZoomReset");
+  await check(window, "Cleared while open");
+
+  const newWin = await BrowserTestUtils.openNewBrowserWindow();
+  await check(newWin, "Created after clearing");
+  await BrowserTestUtils.closeWindow(newWin);
+
+  CustomKeys.resetKey("key_find");
+  CustomKeys.resetKey("key_fullZoomReset");
+  is(
+    document.l10n.getAttributes(document.getElementById("find-button")).id,
+    "toolbar-button-find",
+    "The Find button uses its message with the shortcut again"
+  );
+});
+
+// Test that the Back tooltip, the bookmark star, the Picture-in-Picture button
+// and the sidebar button use their messages without the shortcut while it is
+// cleared.
+add_task(async function testMoreTooltipsWithoutShortcut() {
+  const l10nId = el => document.l10n.getAttributes(el).id;
+
+  const back = document.getElementById("back-button-tooltip-description");
+  CustomKeys.clearKey("goBackKb");
+  is(
+    l10nId(back),
+    "navbar-tooltip-back-without-shortcut",
+    "The Back tooltip has no shortcut"
+  );
+  CustomKeys.resetKey("goBackKb");
+  is(l10nId(back), "navbar-tooltip-back-3", "The Back tooltip has it again");
+
+  CustomKeys.clearKey("addBookmarkAsKb");
+  BookmarkingUI._updateStar();
+  is(
+    l10nId(BookmarkingUI.starBox),
+    "urlbar-star-add-bookmark-without-shortcut",
+    "The bookmark star has no shortcut"
+  );
+  CustomKeys.resetKey("addBookmarkAsKb");
+  BookmarkingUI._updateStar();
+  is(
+    l10nId(BookmarkingUI.starBox),
+    "urlbar-star-add-bookmark",
+    "The bookmark star has it again"
+  );
+
+  const pipButton = document.getElementById("picture-in-picture-button");
+  CustomKeys.clearKey("key_togglePictureInPicture");
+  PictureInPicture.updateUrlbarHoverText(
+    document,
+    pipButton,
+    "picture-in-picture-urlbar-button-open"
+  );
+  is(
+    l10nId(pipButton),
+    "picture-in-picture-urlbar-button-open-without-shortcut",
+    "The Picture-in-Picture button has no shortcut"
+  );
+  CustomKeys.resetKey("key_togglePictureInPicture");
+  PictureInPicture.updateUrlbarHoverText(
+    document,
+    pipButton,
+    "picture-in-picture-urlbar-button-open"
+  );
+  is(
+    l10nId(pipButton),
+    "picture-in-picture-urlbar-button-open",
+    "The Picture-in-Picture button has it again"
+  );
+
+  const sidebarButton = SidebarController.toolbarButton;
+  if (sidebarButton) {
+    CustomKeys.clearKey("toggleSidebarKb");
+    ok(
+      sidebarButton.dataset.l10nId.endsWith("-without-shortcut"),
+      `The sidebar button has no shortcut: ${sidebarButton.dataset.l10nId}`
+    );
+    CustomKeys.resetKey("toggleSidebarKb");
+    ok(
+      !sidebarButton.dataset.l10nId.endsWith("-without-shortcut"),
+      "The sidebar button has it again"
+    );
+  }
+});
+
+// Test that the context menu's Back item has no shortcut while it is cleared.
+// macOS uses plain menu items there, without the shortcut.
+add_task(async function testContextMenuBackWithoutShortcut() {
+  if (AppConstants.platform == "macosx") {
+    ok(true, "The context menu shows no shortcut on macOS");
+    return;
+  }
+  const contextMenu = document.getElementById("contentAreaContextMenu");
+  const openBackItem = async () => {
+    const shown = BrowserTestUtils.waitForPopupEvent(contextMenu, "shown");
+    await BrowserTestUtils.synthesizeMouseAtCenter(
+      "#target",
+      { type: "contextmenu", button: 2 },
+      gBrowser.selectedBrowser
+    );
+    await shown;
+    const id = document.l10n.getAttributes(
+      document.getElementById("context-back")
+    ).id;
+    const hidden = BrowserTestUtils.waitForPopupEvent(contextMenu, "hidden");
+    contextMenu.hidePopup();
+    await hidden;
+    return id;
+  };
+  const url =
+    "data:text/html,<div id='target' style='height: 100px'>Context menu</div>";
+  await BrowserTestUtils.withNewTab(url, async () => {
+    CustomKeys.clearKey("goBackKb");
+    is(
+      await openBackItem(),
+      "main-context-menu-back-without-shortcut",
+      "The Back item has no shortcut"
+    );
+    CustomKeys.resetKey("goBackKb");
+    is(
+      await openBackItem(),
+      "main-context-menu-back-3",
+      "The Back item has it again"
+    );
+  });
+});
+
+// Test that the shortcut tooltip already has the right text when it opens,
+// and doesn't briefly show the text from the previous button.
+add_task(async function testDynamicShortcutTooltipOpensWithText() {
+  const tooltip = document.getElementById("dynamic-shortcut-tooltip");
+  const reloadLabel = document
+    .getElementById("reload-button")
+    .getAttribute("label");
+  // Runs after the handler in main-popupset.js, before the tooltip opens.
+  let labelWhenShowing;
+  const onShowing = event => {
+    if (event.target == tooltip) {
+      labelWhenShowing = tooltip.getAttribute("label");
+    }
+  };
+  registerCleanupFunction(() => {
+    window.removeEventListener("popupshowing", onShowing);
+    window.windowUtils.disableNonTestMouseEvents(false);
+    CustomKeys.resetKey("key_reload");
+  });
+  const hover = async (id, expected, description) => {
+    const node = document.getElementById(id);
+    labelWhenShowing = undefined;
+    window.addEventListener("popupshowing", onShowing);
+    window.windowUtils.disableNonTestMouseEvents(true);
+    try {
+      const shown = BrowserTestUtils.waitForPopupEvent(tooltip, "shown");
+      EventUtils.synthesizeMouse(node, 1, 1, { type: "mouseover" });
+      EventUtils.synthesizeMouse(node, 2, 2, { type: "mousemove" });
+      EventUtils.synthesizeMouse(node, 3, 3, { type: "mousemove" });
+      EventUtils.synthesizeMouse(node, 4, 4, { type: "mousemove" });
+      await shown;
+      is(labelWhenShowing, expected, description);
+      const hidden = BrowserTestUtils.waitForPopupEvent(tooltip, "hidden");
+      EventUtils.synthesizeMouse(node, 0, 0, { type: "mouseout" });
+      EventUtils.synthesizeMouseAtCenter(document.documentElement, {
+        type: "mousemove",
+      });
+      tooltip.hidePopup();
+      await hidden;
+    } finally {
+      window.removeEventListener("popupshowing", onShowing);
+      window.windowUtils.disableNonTestMouseEvents(false);
+    }
+  };
+
+  await hover(
+    "reload-button",
+    DynamicShortcutTooltip.getText("reload-button"),
+    "The Reload button tooltip opens with its text"
+  );
+  await hover(
+    "tabs-newtab-button",
+    DynamicShortcutTooltip.getText("tabs-newtab-button"),
+    "The tooltip opens with the new tab button text after the Reload button"
+  );
+  CustomKeys.clearKey("key_reload");
+  await hover(
+    "reload-button",
+    reloadLabel,
+    "The Reload button tooltip opens with its label without a shortcut"
+  );
+  CustomKeys.resetKey("key_reload");
 });

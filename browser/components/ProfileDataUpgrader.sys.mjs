@@ -8,7 +8,8 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   AddonManager: "resource://gre/modules/AddonManager.sys.mjs",
-  FormAutofillUtils: "resource://gre/modules/shared/FormAutofillUtils.sys.mjs",
+  FormAutofillUtils:
+    "moz-src:///toolkit/components/formautofill/shared/FormAutofillUtils.sys.mjs",
   FirefoxBridgeExtensionUtils:
     "resource:///modules/FirefoxBridgeExtensionUtils.sys.mjs",
   LoginHelper: "resource://gre/modules/LoginHelper.sys.mjs",
@@ -1078,17 +1079,6 @@ export let ProfileDataUpgrader = {
       Services.prefs.clearUserBranch("browser.promo.cookiebanners.");
     }
 
-    if (existingDataVersion < 180) {
-      // Bug 2056232: the IP Protection UI is now gated on the l10n coverage of
-      // browser/ipProtection.ftl, and only for users who have never seen the
-      // feature. Existing profiles are assumed to have already seen it, so the
-      // gate never takes it away from them.
-      const IPP_HAS_SEEN_FEATURE_PREF = "browser.ipProtection.hasSeenFeature";
-      if (!Services.prefs.prefHasUserValue(IPP_HAS_SEEN_FEATURE_PREF)) {
-        Services.prefs.setBoolPref(IPP_HAS_SEEN_FEATURE_PREF, true);
-      }
-    }
-
     if (existingDataVersion < 181) {
       // Bug 2058359 - Re-enable "update service" setting for auto-disabled installations
       if (
@@ -1160,6 +1150,30 @@ export let ProfileDataUpgrader = {
           );
           Services.prefs.clearUserPref(oldPref);
         }
+      }
+    }
+
+    if (existingDataVersion < 186) {
+      // Bug 2100047: the IP Protection l10n coverage gate was removed.
+      Services.prefs.clearUserPref("browser.ipProtection.hasSeenFeature");
+      Services.prefs.clearUserPref("browser.ipProtection.l10nGateVersion");
+    }
+
+    if (
+      existingDataVersion < 187 &&
+      !Services.prefs.prefHasUserValue("sidebar.openTabsPanel.enabled")
+    ) {
+      // Open tabs was a default launcher tool behind a disabled pref. Now that
+      // the panel is enabled, keep it opt-in for users who never turned it on
+      // themselves.
+      let tools = Services.prefs
+        .getCharPref("sidebar.main.tools", "")
+        .split(",");
+      if (tools.includes("opentabs")) {
+        Services.prefs.setCharPref(
+          "sidebar.main.tools",
+          tools.filter(t => t != "opentabs").join(",")
+        );
       }
     }
 

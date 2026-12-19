@@ -698,12 +698,12 @@ MOZ_CAN_RUN_SCRIPT_BOUNDARY NS_IMETHODIMP PK11PasswordPromptRunnable::Run() {
 
   nsAutoString promptString;
   if (PK11_IsInternal(mSlot)) {
-    rv = GetPIPNSSBundleString("CertPasswordPromptDefault", promptString);
+    rv = GetPIPNSSString("pipnss-primary-password-prompt"_ns, promptString);
   } else {
-    AutoTArray<nsString, 1> formatStrings = {
-        NS_ConvertUTF8toUTF16(PK11_GetTokenName(mSlot))};
-    rv = PIPBundleFormatStringFromName("CertSecurityDeviceAuthenticationPrompt",
-                                       formatStrings, promptString);
+    rv = GetPIPNSSString(
+        "pipnss-security-device-authentication-prompt"_ns,
+        {{"tokenName"_ns, nsDependentCString(PK11_GetTokenName(mSlot))}},
+        promptString);
   }
   if (NS_FAILED(rv)) {
     return rv;
@@ -784,33 +784,29 @@ nsCString getKeaGroupName(uint32_t aKeaGroup) {
   return groupName;
 }
 
-nsCString getSignatureName(uint32_t aSignatureScheme) {
-  nsCString signatureName;
-  switch (aSignatureScheme) {
+const nsLiteralCString SignatureSchemeToName(
+    SSLSignatureScheme signatureScheme) {
+  switch (signatureScheme) {
     case ssl_sig_none:
-      signatureName = "none"_ns;
-      break;
+      return "none"_ns;
     case ssl_sig_rsa_pkcs1_sha1md5:
-      signatureName = "RSA-PKCS1-SHA1MD5"_ns;
-      break;
+      return "RSA-PKCS1-SHA1MD5"_ns;
 
 #define ENABLED_SCHEME(SCHEME, NAME) \
   case SCHEME:                       \
-    signatureName = NAME##_ns;       \
-    break;
+    return NAME##_ns;
 
       FOR_EACH_ENABLED_SIGNATURE_SCHEME(ENABLED_SCHEME);
 
 #undef ENABLED_SCHEME
 
-    // All other groups are not enabled in Firefox. See sEnabledSignatureSchemes
-    // in nsNSSIOLayer.cpp.
+    // All other signature schemes are not enabled in Firefox. See
+    // sEnabledSignatureSchemes in nsNSSIOLayer.cpp.
     default:
       // This really shouldn't happen!
-      MOZ_ASSERT_UNREACHABLE("Invalid signature scheme.");
-      signatureName = "unknown signature"_ns;
+      MOZ_ASSERT_UNREACHABLE("unhandled or invalid signature scheme");
+      return "__other__"_ns;
   }
-  return signatureName;
 }
 
 static void PreliminaryHandshakeDone(PRFileDesc* fd) {
@@ -850,6 +846,12 @@ static void PreliminaryHandshakeDone(PRFileDesc* fd) {
         state == SSL_NEXT_PROTO_SELECTED) {
       socketControl->SetNegotiatedNPN(
           BitwiseCast<char*, unsigned char*>(npnbuf), npnlen);
+      // RFC 9113 Section 9.2.1: HTTP/2 endpoints MUST NOT use renegotiation.
+      if (npnlen == 2 && memcmp(npnbuf, "h2", 2) == 0 &&
+          SSL_OptionSet(fd, SSL_ENABLE_RENEGOTIATION, SSL_RENEGOTIATE_NEVER) !=
+              SECSuccess) {
+        socketControl->SetCanceled(SEC_ERROR_LIBRARY_FAILURE);
+      }
     } else {
       socketControl->SetNegotiatedNPN(nullptr, 0);
     }
@@ -1097,6 +1099,21 @@ glean::tls::AuthEcdsaCurveLabel AuthCurveLabelFromBitLength(
   }
 }
 
+const nsLiteralCString TLSVersionToLabel(uint16_t tlsVersion) {
+  switch (tlsVersion) {
+    case SSL_LIBRARY_VERSION_TLS_1_0:
+      return "tls1.0"_ns;
+    case SSL_LIBRARY_VERSION_TLS_1_1:
+      return "tls1.1"_ns;
+    case SSL_LIBRARY_VERSION_TLS_1_2:
+      return "tls1.2"_ns;
+    case SSL_LIBRARY_VERSION_TLS_1_3:
+      return "tls1.3"_ns;
+    default:
+      MOZ_ASSERT_UNREACHABLE("unhandled or invalid TLS version");
+      return "__other__"_ns;
+  }
+}
 void HandshakeCallback(PRFileDesc* fd, void* client_data) {
   // Do the bookkeeping that needs to be done after the
   // server's ServerHello...ServerHelloDone have been processed, but that
@@ -1162,6 +1179,11 @@ void HandshakeCallback(PRFileDesc* fd, void* client_data) {
           .EnumGet(AuthCurveLabelFromBitLength(channelInfo.authKeyBits))
           .Add();
     }
+
+    glean::tls::signature_scheme
+        .Get(TLSVersionToLabel(channelInfo.protocolVersion),
+             SignatureSchemeToName(channelInfo.signatureScheme))
+        .Add();
   }
 
   PRBool siteSupportsSafeRenego;

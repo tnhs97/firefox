@@ -26,7 +26,7 @@ const SHADOWROOT_TEST_PAGE = TEST_ROOT + "test-page-shadowRoot.html";
 const MISSING_TITLE_TEST_PAGE = TEST_ROOT + "missing-title-test-page.html";
 
 const { MAX_CAPTURE_DIMENSION, MAX_CAPTURE_AREA } = ChromeUtils.importESModule(
-  "moz-src:///browser/components/screenshots/ScreenshotsUtils.sys.mjs"
+  "moz-src:///toolkit/modules/ScreenshotDimensions.sys.mjs"
 );
 
 const gScreenshotUISelectors = {
@@ -556,32 +556,56 @@ class ScreenshotsHelper {
       );
       return outerHeight === targetH && outerWidth === targetW;
     }, "Waiting for window to resize");
+    // The content process only gets its new size once the parent has laid out
+    // the resized window, which can happen after outerWidth/outerHeight change.
+    await TestUtils.waitForCondition(async () => {
+      let { clientWidth, clientHeight } = this.browser;
+      let [contentWidth, contentHeight] = await SpecialPowers.spawn(
+        this.browser,
+        [],
+        () => [content.innerWidth, content.innerHeight]
+      );
+      return contentWidth === clientWidth && contentHeight === clientHeight;
+    }, "Waiting for the content to get its new size");
   }
 
-  waitForContentMousePosition(left, top) {
-    return SpecialPowers.spawn(this.browser, [left, top], async (x, y) => {
-      function isCloseEnough(a, b, diff) {
-        return Math.abs(a - b) <= diff;
-      }
-
-      let cursorX = {};
-      let cursorY = {};
-
-      await ContentTaskUtils.waitForCondition(() => {
-        content.window.windowUtils.getLastOverWindowPointerLocationInCSSPixels(
-          cursorX,
-          cursorY
-        );
-        if (
-          isCloseEnough(cursorX.value, x, 1) &&
-          isCloseEnough(cursorY.value, y, 1)
-        ) {
-          return true;
+  /**
+   * Wait for the content's last known pointer location to be within
+   * `tolerance` CSS pixels of (left, top).
+   *
+   * @param {number} left
+   * @param {number} top
+   * @param {number} [tolerance] Callers waiting for a 1px keyboard step need
+   *   less than 1, otherwise the position from before the step is accepted.
+   */
+  waitForContentMousePosition(left, top, tolerance = 1) {
+    return SpecialPowers.spawn(
+      this.browser,
+      [left, top, tolerance],
+      async (x, y, maxDiff) => {
+        function isCloseEnough(a, b, diff) {
+          return Math.abs(a - b) <= diff;
         }
-        info(`Got: ${JSON.stringify({ cursorX, cursorY, x, y })}`);
-        return false;
-      }, `Wait for cursor to be ${x}, ${y}`);
-    });
+
+        let cursorX = {};
+        let cursorY = {};
+
+        await ContentTaskUtils.waitForCondition(() => {
+          content.window.windowUtils.getLastOverWindowPointerLocationInCSSPixels(
+            cursorX,
+            cursorY
+          );
+          if (
+            isCloseEnough(cursorX.value, x, maxDiff) &&
+            isCloseEnough(cursorY.value, y, maxDiff)
+          ) {
+            return true;
+          }
+          info(`Got: ${JSON.stringify({ cursorX, cursorY, x, y })}`);
+          return false;
+        }, `Wait for cursor to be ${x}, ${y}`);
+      }
+    );
   }
 
   async clickDownloadButton() {
@@ -1036,15 +1060,15 @@ class ScreenshotsHelper {
 }
 
 /**
- * Create a new tab in the current window and wait for its browser to be loaded
+ * Open a new foreground tab in the current window and wait for its browser to
+ * be loaded. Loading a low priority background tab can take very long on a
+ * loaded machine.
  *
  * @param {string} [url] Optional url to load, defaults to value of TEST_PAGE
  * @returns The tab
  */
-async function addTabAndLoadBrowser(url = TEST_PAGE) {
-  const tab = BrowserTestUtils.addTab(gBrowser, url);
-  await BrowserTestUtils.browserLoaded(tab.linkedBrowser);
-  return tab;
+function addTabAndLoadBrowser(url = TEST_PAGE) {
+  return BrowserTestUtils.openNewForegroundTab(gBrowser, url);
 }
 
 /**
@@ -1214,36 +1238,82 @@ async function clearAllTelemetryEvents() {
   });
 }
 
-async function waitForScreenshotsEventCount(count, process = "parent") {
+async function waitForScreenshotsEventCount(count) {
   await TestUtils.waitForCondition(
-    () => {
-      let events = TelemetryTestUtils.getEvents(
-        { category: "screenshots" },
-        { process }
-      );
+    async () => {
+      await Services.fog.testFlushAllChildren();
+      let events = Object.keys(Glean.screenshots).reduce((acc, metricKey) => {
+        const value = Glean.screenshots[metricKey].testGetValue();
+        if (
+          !value?.includes ||
+          value.length === 0 ||
+          typeof value[0] !== "object"
+        ) {
+          return acc;
+        }
+        value.forEach(() => {
+          acc.push(metricKey);
+        });
+        return acc;
+      }, []);
 
-      info(`Got ${events?.length} event(s)`);
+      info(`Got ${events?.length} event(s) waiting for ${count} event(s)`);
       info(`Actual events: ${JSON.stringify(events, null, 2)}`);
       return events.length === count ? events : null;
     },
-    `Waiting for ${count} ${process} event(s).`,
+    `Waiting for ${count} event(s).`,
     200,
     100
   );
 }
 
-async function assertScreenshotsEvents(
-  expectedEvents,
-  process = "parent",
-  clearEvents = true
-) {
+async function assertScreenshotsEvents(expectedEvents, clearEvents = true) {
   info(`Expected events: ${JSON.stringify(expectedEvents, null, 2)}`);
   // Make sure we have recorded the correct number of events
-  await waitForScreenshotsEventCount(expectedEvents.length, process);
-
-  TelemetryTestUtils.assertEvents(
-    expectedEvents,
-    { category: "screenshots" },
-    { clear: clearEvents, process }
+  await waitForScreenshotsEventCount(
+    expectedEvents.reduce((acc, curr) => acc + (curr.count ?? 1), 0)
   );
+
+  let eventsMap = Object.keys(Glean.screenshots).reduce((acc, metricKey) => {
+    const value = Glean.screenshots[metricKey].testGetValue();
+    if (
+      !value?.includes ||
+      value.length === 0 ||
+      typeof value[0] !== "object"
+    ) {
+      return acc;
+    }
+    acc[metricKey] = value;
+    return acc;
+  }, {});
+  info(`Actual event map: ${JSON.stringify(eventsMap, null, 2)}`);
+
+  if (clearEvents) {
+    Services.fog.testResetFOG();
+  }
+
+  for (const expectedEvent of expectedEvents) {
+    info(`Expected event: ${JSON.stringify(expectedEvent, null, 2)}`);
+    const events = eventsMap[expectedEvent.event];
+    Assert.equal(
+      events?.length,
+      expectedEvent.count ?? 1,
+      `Expected ${expectedEvent.count ?? 1} of ${expectedEvent.event}. Actual: ${events?.length}`
+    );
+
+    if (expectedEvent.extra) {
+      info("Expected event has an extra.");
+      for (const event of events) {
+        info(`Event: ${JSON.stringify(event, null, 2)}`);
+        for (const extraKey of Object.keys(expectedEvent.extra)) {
+          info(`Checking ${extraKey}`);
+          Assert.equal(
+            expectedEvent.extra[extraKey],
+            event.extra[extraKey],
+            `Key ${extraKey} does not match. Expected: ${expectedEvent.extra[extraKey]}; actual: ${event.extra[extraKey]}`
+          );
+        }
+      }
+    }
+  }
 }

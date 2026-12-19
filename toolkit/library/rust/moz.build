@@ -30,6 +30,7 @@ RUST_TESTS = [
     "selectors",
     "servo_arc",
     "qcms",
+    "xpcom",
     # this does nothing, but is needed so that `gkrust_features` are recognized
     # also see: https://github.com/rust-lang/cargo/issues/9856
     "gkrust",
@@ -61,6 +62,7 @@ if not CONFIG["MOZ_CODE_COVERAGE"]:
         "dom_fragmentdirectives",
         "dom_speculationrules",
         "lockstore_rs",
+        "neqo_glue",
         "style",
         "stylo_tests",
     ]

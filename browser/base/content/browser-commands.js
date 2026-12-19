@@ -101,11 +101,28 @@ var BrowserCommands = {
   },
 
   separateTabSplitView() {
-    gBrowser.selectedTab?.splitview?.unsplitTabs("keyboard_shortcut");
+    gBrowser.selectedTab?.splitview?.unsplitTabs("keyboard_shortcut_separate");
+  },
+
+  reverseTabsSplitView() {
+    gBrowser.selectedTab?.splitview?.reverseTabs("keyboard_shortcut");
+  },
+
+  closeTabsSplitView() {
+    gBrowser.selectedTab?.splitview?.close("keyboard_shortcut_close");
   },
 
   duplicateTab() {
     duplicateTabIn(gBrowser.selectedTab, "tab");
+  },
+
+  unloadTab() {
+    if (!window.toolbar.visible) {
+      return;
+    }
+    gBrowser.explicitUnloadTabs(gBrowser.selectedTabs, {
+      openTabIfNeeded: false,
+    });
   },
 
   reloadOrDuplicate(aEvent) {
@@ -402,7 +419,21 @@ var BrowserCommands = {
   tryToCloseWindow(event) {
     if (WindowIsClosing(event)) {
       window.close();
+      return true;
     } // WindowIsClosing does all the necessary checks
+    return false;
+  },
+
+  closeAllWindows() {
+    const windows = Array.from(Services.wm.getEnumerator("navigator:browser"));
+    for (const win of windows) {
+      if (win.closed) {
+        continue;
+      }
+      if (!win.BrowserCommands.tryToCloseWindow()) {
+        break;
+      }
+    }
   },
 
   /**

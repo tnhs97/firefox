@@ -31,11 +31,11 @@ origin:
 
   # Human-readable identifier for this version/release
   # Generally "version NNN", "tag SSS", "bookmark SSS"
-  release: 5bfa5dfae623cd052028d9f63c204f14bf17efe7 (2026-11-29T05:03:24).
+  release: b33f0808eebe3d59a24a027a5e37933b244e1cb4 (2026-12-18T05:02:14).
 
   # Revision to pull in
   # Must be a long or short commit SHA (long preferred)
-  revision: 5bfa5dfae623cd052028d9f63c204f14bf17efe7
+  revision: b33f0808eebe3d59a24a027a5e37933b244e1cb4
 
   # The package's license, where possible using the mnemonic from
   # https://spdx.org/licenses/
@@ -60,16 +60,14 @@ vendoring:
   source-host-path: appservices_version_bump.ASHost
   tracking: tag
 
-  skip-vendoring-steps:
+  skip-steps:
     - fetch
-    - keep
-    - include
-    - exclude
-    - move-contents
     - update-moz-build
 
-  update-actions:
-    - action: run-script
-      script: '{yaml_dir}/appservices_version_bump.py'
-      cwd: '.'
-      args: ['{revision}']
+  stages:
+    - name: import
+      actions:
+        - action: run-script
+          script: '{yaml_dir}/appservices_version_bump.py'
+          cwd: '.'
+          args: ['{revision}']

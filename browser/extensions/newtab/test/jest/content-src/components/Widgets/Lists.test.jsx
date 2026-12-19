@@ -22,6 +22,14 @@ const mockState = {
   },
 };
 
+const largeState = {
+  ...mockState,
+  Prefs: {
+    ...mockState.Prefs,
+    values: { ...mockState.Prefs.values, "widgets.lists.size": "large" },
+  },
+};
+
 // jsdom's global crypto does not implement randomUUID, which the component uses
 // to id new tasks/lists. Provide a deterministic-enough unique generator.
 // jsdom's URL also lacks canParse, used to detect URL-shaped task values.
@@ -106,7 +114,7 @@ describe("<Lists>", () => {
   });
 
   it("should render the component and selected list", () => {
-    const { container } = renderLists();
+    const { container } = renderLists(largeState);
     const listsWidget = container.querySelector(".lists");
 
     expect(listsWidget).toBeInTheDocument();
@@ -154,7 +162,7 @@ describe("<Lists>", () => {
   });
 
   it("adds an explicit accessible name to the add-task input", () => {
-    const { container } = renderLists();
+    const { container } = renderLists(largeState);
     const input = container.querySelector("input.add-task-input");
 
     expect(input.getAttribute("data-l10n-id")).toBe(
@@ -166,7 +174,7 @@ describe("<Lists>", () => {
   });
 
   it("should update task input and add a new task on Enter key", () => {
-    const { container } = renderLists();
+    const { container } = renderLists(largeState);
     const input = container.querySelector("input.add-task-input");
 
     fireEvent.change(input, { target: { value: "nathan's cool task" } });
@@ -225,7 +233,7 @@ describe("<Lists>", () => {
 
     it("should un-complete a task when its completed label is clicked", () => {
       const { container } = renderLists({
-        ...mockState,
+        ...largeState,
         ListsWidget: {
           ...mockState.ListsWidget,
           lists: {
@@ -262,7 +270,7 @@ describe("<Lists>", () => {
   });
 
   it("should not dispatch an action when input is empty and Enter is pressed", () => {
-    const { container } = renderLists();
+    const { container } = renderLists(largeState);
     const input = container.querySelector("input.add-task-input");
 
     fireEvent.change(input, { target: { value: "" } });
@@ -299,7 +307,7 @@ describe("<Lists>", () => {
   });
 
   it("should add a task with a valid URL and render it as a link", () => {
-    const { container } = renderLists();
+    const { container } = renderLists(largeState);
     const input = container.querySelector("input.add-task-input");
     const testUrl = "https://www.example.com";
 
@@ -432,18 +440,6 @@ describe("<Lists>", () => {
     expect(container.querySelectorAll(".completed-task-wrapper")).toHaveLength(
       0
     );
-  });
-
-  it("renders the full layout as large when widgets are maximized", () => {
-    const { container } = renderLists(mockState, {
-      isMaximized: true,
-      widgetsMayBeMaximized: true,
-    });
-    const listsWidget = container.querySelector(".lists");
-
-    expect(listsWidget.classList.contains("large-widget")).toBe(true);
-    expect(listsWidget.classList.contains("medium-widget")).toBe(false);
-    expect(listsWidget.classList.contains("compact-widget")).toBe(false);
   });
 
   it("respects the Lists widget size pref when resized individually", () => {
@@ -1298,6 +1294,7 @@ describe("<Lists>", () => {
           ...mockState.Prefs?.values,
           // At limit (3), so input should be disabled and icon greyed
           "widgets.lists.maxListItems": 3,
+          "widgets.lists.size": "large",
         },
       },
     };
@@ -1320,6 +1317,7 @@ describe("<Lists>", () => {
         values: {
           ...mockState.Prefs?.values,
           "widgets.lists.maxListItems": 5,
+          "widgets.lists.size": "large",
         },
       },
     };
@@ -1335,17 +1333,16 @@ describe("<Lists>", () => {
   });
 });
 
-describe("<Lists> size submenu (nova)", () => {
+describe("<Lists> size submenu", () => {
   let dispatch;
   let handleUserInteraction;
 
-  const novaState = {
+  const mediumState = {
     ...mockState,
     Prefs: {
       ...mockState.Prefs,
       values: {
         ...mockState.Prefs.values,
-        "nova.enabled": true,
         "widgets.lists.size": "medium",
       },
     },
@@ -1368,15 +1365,8 @@ describe("<Lists> size submenu (nova)", () => {
     );
   }
 
-  it("does not render size submenu when nova is disabled", () => {
-    const { container } = renderLists(mockState);
-    expect(
-      container.querySelector("panel-list[id='lists-size-submenu']")
-    ).not.toBeInTheDocument();
-  });
-
-  it("renders size submenu with medium/large items when nova is enabled", () => {
-    const { container } = renderLists(novaState, {
+  it("renders size submenu with medium/large items", () => {
+    const { container } = renderLists(mediumState, {
       widgetsMayBeMaximized: true,
     });
     const submenu = container.querySelector(
@@ -1395,7 +1385,7 @@ describe("<Lists> size submenu (nova)", () => {
   });
 
   it("marks the current size as checked and others as undefined", () => {
-    const { container } = renderLists(novaState, {
+    const { container } = renderLists(mediumState, {
       widgetsMayBeMaximized: true,
     });
     const submenu = container.querySelector(
@@ -1408,13 +1398,13 @@ describe("<Lists> size submenu (nova)", () => {
     expect(largeItem.hasAttribute("checked")).toBe(false);
   });
 
-  it("treats a stale small pref as medium in Nova", () => {
+  it("treats a stale small pref as medium", () => {
     const staleSmallState = {
-      ...novaState,
+      ...mediumState,
       Prefs: {
-        ...novaState.Prefs,
+        ...mediumState.Prefs,
         values: {
-          ...novaState.Prefs.values,
+          ...mediumState.Prefs.values,
           "widgets.lists.size": "small",
         },
       },
@@ -1437,7 +1427,7 @@ describe("<Lists> size submenu (nova)", () => {
   });
 
   it("dispatches SET_PREF and WIDGETS_USER_EVENT when clicking a size item", () => {
-    const { container } = renderLists(novaState, {
+    const { container } = renderLists(mediumState, {
       widgetsMayBeMaximized: true,
     });
     const submenuNode = container.querySelector(
@@ -1459,22 +1449,9 @@ describe("<Lists> size submenu (nova)", () => {
 });
 
 describe("<Lists> change-size context menu item", () => {
-  it("hides submenu when nova is disabled", () => {
+  it("hides submenu when widgetsMayBeMaximized is false", () => {
     const { container } = render(
-      <WrapWithProvider state={makeState({ "nova.enabled": false })}>
-        <Lists {...defaultProps} widgetsMayBeMaximized={true} />
-      </WrapWithProvider>
-    );
-    expect(
-      container.querySelector(
-        "span[data-l10n-id='newtab-widget-menu-change-size']"
-      )
-    ).not.toBeInTheDocument();
-  });
-
-  it("hides submenu when nova is enabled but widgetsMayBeMaximized is false", () => {
-    const { container } = render(
-      <WrapWithProvider state={makeState({ "nova.enabled": true })}>
+      <WrapWithProvider state={makeState()}>
         <Lists {...defaultProps} widgetsMayBeMaximized={false} />
       </WrapWithProvider>
     );
@@ -1485,9 +1462,9 @@ describe("<Lists> change-size context menu item", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("shows submenu when nova is enabled and widgetsMayBeMaximized is true", () => {
+  it("shows submenu when widgetsMayBeMaximized is true", () => {
     const { container } = render(
-      <WrapWithProvider state={makeState({ "nova.enabled": true })}>
+      <WrapWithProvider state={makeState()}>
         <Lists {...defaultProps} widgetsMayBeMaximized={true} />
       </WrapWithProvider>
     );

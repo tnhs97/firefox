@@ -135,6 +135,16 @@ const ROLLOUT_URI_PREF = "doh-rollout.uri";
 const TRR_SELECT_DRY_RUN_RESULT_PREF =
   "doh-rollout.trr-selection.dry-run-result";
 
+// Cleared when DISABLED_PREF is cleared, so heuristics and DDR start fresh.
+const ROLLOUT_STATE_PREFS = [
+  ROLLOUT_MODE_PREF,
+  ROLLOUT_URI_PREF,
+  BREADCRUMB_PREF,
+  SKIP_HEURISTICS_PREF,
+  TRR_SELECT_DRY_RUN_RESULT_PREF,
+  "doh-rollout.doorhanger-decision",
+];
+
 const kLinkStatusChangedTopic = "network:link-status-changed";
 const kConnectivityTopic = "network:captive-portal-connectivity-changed";
 const kNetworkIDChangedTopic = "network:networkid-changed";
@@ -165,12 +175,21 @@ function getHashedNetworkID() {
 export const DoHController = {
   _heuristicsAreEnabled: false,
 
+  // reason is a setState() state name, "incomplete" or null when enabled.
+  offReason: { reason: null, trippedHeuristics: [] },
+
+  _setOffReason(reason, trippedHeuristics = []) {
+    this.offReason = { reason, trippedHeuristics };
+    Services.obs.notifyObservers(null, "doh:off-reason-changed");
+  },
+
   async init() {
     await lazy.DoHConfigController.initComplete;
 
     Services.obs.addObserver(this, lazy.DoHConfigController.kConfigUpdateTopic);
     Services.prefs.addObserver(NETWORK_TRR_MODE_PREF, this);
     Services.prefs.addObserver(NETWORK_TRR_URI_PREF, this);
+    Services.prefs.addObserver(DISABLED_PREF, this);
 
     if (lazy.DoHConfigController.currentConfig.enabled) {
       // At init time set these heuristics to false if we may run heuristics
@@ -182,12 +201,9 @@ export const DoHController = {
     } else if (this.shouldRunDDR()) {
       // No DoHConfig applies, but DDR is enabled and DoH is off. Run heuristics
       // and, if they pass, try to discover a designated resolver (RFC 9462).
-      let enabled = await this.maybeEnableDDR();
-      if (!enabled && Services.prefs.getBoolPref(FIRST_RUN_PREF, false)) {
-        await this.rollback();
-      }
-    } else if (Services.prefs.getBoolPref(FIRST_RUN_PREF, false)) {
-      await this.rollback();
+      await this.maybeEnableDDR();
+    } else {
+      await this._maybeRollback();
     }
 
     this._asyncShutdownBlocker = async () => {
@@ -219,6 +235,7 @@ export const DoHController = {
     );
     Services.prefs.removeObserver(NETWORK_TRR_MODE_PREF, this);
     Services.prefs.removeObserver(NETWORK_TRR_URI_PREF, this);
+    Services.prefs.removeObserver(DISABLED_PREF, this);
     lazy.AsyncShutdown.profileBeforeChange.removeBlocker(
       this._asyncShutdownBlocker
     );
@@ -243,6 +260,7 @@ export const DoHController = {
   // 2. If there are any non-DoH enterprise policies active
   async maybeEnableHeuristics() {
     if (Services.prefs.getBoolPref(DISABLED_PREF, false)) {
+      this._setOffReason("manuallyDisabled");
       return;
     }
 
@@ -269,6 +287,7 @@ export const DoHController = {
           Glean.networking.dohHeuristicsResult.set(
             lazy.Heuristics.Telemetry.enterpriseEnabled
           );
+          this._setOffReason(null);
           break;
       }
       Services.prefs.setBoolPref(SKIP_HEURISTICS_PREF, true);
@@ -287,6 +306,12 @@ export const DoHController = {
     }
 
     await this.runTRRSelection();
+    if (
+      this._heuristicsAreEnabled ||
+      Services.prefs.getBoolPref(DISABLED_PREF, false)
+    ) {
+      return;
+    }
     // If we enter this branch it means that no automatic selection was possible.
     // In this case, we try to set a fallback (as defined by DoHConfigController).
     if (!Services.prefs.prefHasUserValue(ROLLOUT_URI_PREF)) {
@@ -304,6 +329,11 @@ export const DoHController = {
 
       Services.prefs.setStringPref(ROLLOUT_URI_PREF, uri || "");
     }
+    this._startHeuristics();
+  },
+
+  _startHeuristics() {
+    this._setOffReason("incomplete");
     this.runHeuristicsThrottled("startup");
     Services.obs.addObserver(this, kLinkStatusChangedTopic);
     Services.obs.addObserver(this, kConnectivityTopic);
@@ -323,27 +353,25 @@ export const DoHController = {
   },
 
   _ddrModeActive: false,
-  // Resolves to whether DDR mode was enabled.
   async maybeEnableDDR() {
     if (Services.prefs.getBoolPref(DISABLED_PREF, false)) {
-      return false;
+      await this._maybeRollback("manuallyDisabled");
+      return;
     }
 
     let policyResult = await lazy.Heuristics.checkEnterprisePolicy();
     if (policyResult != "no_policy_set") {
       Services.prefs.setBoolPref(SKIP_HEURISTICS_PREF, true);
-      return false;
+      await this._maybeRollback(
+        policyResult == "enable_doh" ? null : "policyDisabled"
+      );
+      return;
     }
     Services.prefs.clearUserPref(SKIP_HEURISTICS_PREF);
 
     this._ddrModeActive = true;
-    this.runHeuristicsThrottled("startup");
-    Services.obs.addObserver(this, kLinkStatusChangedTopic);
-    Services.obs.addObserver(this, kConnectivityTopic);
     Services.obs.addObserver(this, kNetworkIDChangedTopic);
-
-    this._heuristicsAreEnabled = true;
-    return true;
+    this._startHeuristics();
   },
 
   // Incremented whenever the network changes, so that a DDR attempt started on
@@ -509,7 +537,10 @@ export const DoHController = {
       return;
     }
 
-    let decision = Object.values(results).includes(lazy.Heuristics.DISABLE_DOH)
+    let trippedHeuristics = lazy.Heuristics.Telemetry.heuristicNames().filter(
+      name => results[name] === lazy.Heuristics.DISABLE_DOH
+    );
+    let decision = trippedHeuristics.length
       ? lazy.Heuristics.DISABLE_DOH
       : lazy.Heuristics.ENABLE_DOH;
 
@@ -552,7 +583,7 @@ export const DoHController = {
       Glean.networking.dohHeuristicsResult.set(
         lazy.Heuristics.Telemetry.fromResults(results)
       );
-      await this.setState("disabled");
+      await this.setState("disabled", trippedHeuristics);
     } else {
       Glean.networking.dohHeuristicsResult.set(lazy.Heuristics.Telemetry.pass);
       Glean.networking.dohHeuristicsPassCount.add(1);
@@ -608,7 +639,7 @@ export const DoHController = {
     Glean.doh.evaluateV2Heuristics.record(resultsForTelemetry);
   },
 
-  async setState(state) {
+  async setState(state, trippedHeuristics = []) {
     switch (state) {
       case "disabled":
         Services.prefs.setIntPref(ROLLOUT_MODE_PREF, 0);
@@ -644,6 +675,10 @@ export const DoHController = {
           Services.prefs.clearUserPref(ROLLOUT_MODE_PREF);
         }
         break;
+    }
+
+    if (state != "shutdown") {
+      this._setOffReason(state == "enabled" ? null : state, trippedHeuristics);
     }
 
     Glean.doh["state" + state[0].toUpperCase() + state.slice(1)].record({
@@ -701,6 +736,14 @@ export const DoHController = {
 
   async rollback() {
     await this.disableHeuristics("rollback");
+  },
+
+  // Rolls back what a previous run may have enabled, then sets the off reason.
+  async _maybeRollback(reason = "rollback") {
+    if (Services.prefs.getBoolPref(FIRST_RUN_PREF, false)) {
+      await this.rollback();
+    }
+    this._setOffReason(reason);
   },
 
   async runTRRSelection() {
@@ -816,6 +859,18 @@ export const DoHController = {
       case NETWORK_TRR_MODE_PREF:
         Services.prefs.setBoolPref(DISABLED_PREF, true);
         await this.disableHeuristics("manuallyDisabled");
+        break;
+      case DISABLED_PREF:
+        if (
+          Services.prefs.getBoolPref(DISABLED_PREF, false) ||
+          this._heuristicsAreEnabled
+        ) {
+          break;
+        }
+        for (let name of ROLLOUT_STATE_PREFS) {
+          Services.prefs.clearUserPref(name);
+        }
+        await this.reset();
         break;
     }
   },

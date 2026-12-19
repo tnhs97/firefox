@@ -32,18 +32,13 @@
 #
 # operands
 # ========
-# A list of operands for the MIR op class constructor. Each operand is a
-# MIR node. The operand kind is specified from the one of the kinds from
-# the MIRType enum in IonTypes.h or `any` if the operand has no specific type.
-# The specified types for the operands will decide the type policy for the
-# instruction.
-#
-# The naming of operands is how the NAMED_OPERANDS macro will define
-# its operands.
+# Maps constructor operand names to types. Each operand is a MIR node.
+# Use `any` if the operand has no specific type. By default, operand types
+# determine the instruction's type policy and names determine its accessors.
 #
 # For example:
 #   object: Object
-#   id: Value
+#   idValue: Value
 #   value: Object
 #
 # Will result in an instruction having the type policy of:
@@ -52,7 +47,9 @@
 #   NAMED_OPERANDS((0, object), (1, idValue), (2, value))
 #
 #   - attribute not specified (default): no code generated
-#   - operand list: MIRTypes (See MIRType in jit/IonTypes.h)
+#   - operand list: MIRTypes (see jit/IonTypes.h) or policy pseudo-types
+#     CacheId, ConvertToInt32, ConvertToString, NoFloat, ValueOrObject
+#     Pseudo-types require an inferred policy.
 #
 # arguments
 # =========
@@ -80,12 +77,13 @@
 #   - operand list: argument names and their full type signature
 #
 # type_policy
-# ============
-# If this attribute is present, then the type policy for that opcode will be
-# NoTypePolicy. This is used for opcode that should have no type policy.
-#   - attribute not specified (default): no code generated, type policy
-#     is based off of operands
-#   - none: defines the type policy as opcode's NoTypePolicy
+# ===========
+# Overrides the opcode's type policy instead of deriving one from operands.
+#   - attribute not specified (default): type policy is based off of operands
+#   - none: defines the type policy as NoTypePolicy
+#   - PolicyClass: defines a custom whole-op type policy (<PolicyClass>::Data)
+# MIR types without a default policy (for example Int64) require an explicit
+# type_policy, usually none.
 #
 # result_type
 # ===========
@@ -109,6 +107,25 @@
 #   - attribute not specified (default): no code generated
 #   - true: adds setMovable call in opcode constructor
 #
+# commutative
+# ===========
+# Only for binary instructions. Generated congruence checks accept either
+# operand order when this flag is set.
+#   - attribute not specified (default): no code generated
+#   - true: adds setCommutative() call in opcode constructor
+#
+# recovered_on_bailout
+# ====================
+# Sets the recoveredOnBailout flag in the opcode constructor.
+#   - attribute not specified (default): no code generated
+#   - true: adds setRecoveredOnBailout() call in opcode constructor
+#
+# bailout_kind
+# ============
+# Sets the instruction's BailoutKind in the opcode constructor.
+#   - attribute not specified (default): no code generated
+#   - BailoutKind string: adds setBailoutKind(BailoutKind::<kind>) call
+#
 # folds_to
 # ========
 # The foldsTo method is used for determining if an instruction can be folded into
@@ -128,9 +145,9 @@
 # Used by ValueNumbering to determine if two values are congruent.
 #   - attribute not specified (default): no code generated, congruentTo(foo) returns
 #     false
-#   - if_operands_equal: congruentTo(foo) will return congruentIfOperandsEqual(foo)
-#   - if_operands_equal_ignore_arguments: congruentTo(foo) will return congruentIfOperandsEqual(foo), but ignore any arguments
-#   - if_operands_and_arguments_equal: congruentTo(foo) will return congruentIfOperandsEqual(foo) and all arguments are equal
+#   - if_operands_equal: compares the operands of instructions with no stored arguments
+#   - if_operands_equal_ignore_arguments: compares only the operands
+#   - if_operands_and_arguments_equal: compares the operands and all stored arguments
 #   - custom: custom C++ implementation
 #
 # alias_set
@@ -152,11 +169,15 @@
 #           - ObjectFields
 #           - Element
 #
-# possibly_calls
+# probably_calls
 # ==============
-# Defines if a opcode can possibly call.
-#   - attribute not specified (default): no code generated, opcode does not call
-#   - true: possiblyCalls returns true
+# Defines if an opcode is likely to generate a call on the fast path. This has minor
+# effects on LICM.  When generate_lir is true, this also sets the 'isCall' flag on
+# the LIR op, which implies that it will clobber all registers. The register
+# allocator will save and restore all live registers around the op. If an opcode
+# only generates a call on a rare fallback path, this should be omitted.
+#   - attribute not specified (default): no code generated
+#   - true: probablyCalls returns true
 #   - custom: custom C++ implementation
 #
 # compute_range
@@ -189,6 +210,46 @@
 # Possible values:
 #   - attribute not specified (default): no code generated
 #   - true: canConsumeFloat32 returns true
+#
+# assert_valid
+# ============
+# Calls assertValid() at the end of the constructor in DEBUG builds.
+# Possible values:
+#   - attribute not specified (default): no code generated
+#   - custom: declares and calls assertValid() under #ifdef DEBUG
+#
+# can_produce_float32
+# ===================
+# Indicates whether this instruction can produce MIRType::Float32.
+# Possible values:
+#   - attribute not specified (default): no code generated
+#   - true: canProduceFloat32 returns true
+#   - custom: declares custom C++ canProduceFloat32()
+#
+# is_consistent_float32_use
+# =========================
+# Defines isConsistentFloat32Use in DEBUG builds.
+#   - attribute not specified (default): no code generated
+#   - true: isConsistentFloat32Use returns true under #ifdef DEBUG
+#
+# print_opcode
+# ============
+# Declares a custom printOpcode method under #ifdef JS_JITSPEW.
+#   - attribute not specified (default): no code generated
+#   - custom: custom C++ implementation
+#
+# get_extras
+# ==========
+# Declares a custom getExtras method under #ifdef JS_JITSPEW.
+#   - attribute not specified (default): no code generated
+#   - custom: custom C++ implementation
+#
+# compute_wasm_ref_type
+# =====================
+# Declares a custom computeWasmRefType method. Mutually exclusive with
+# wasm_ref_type.
+#   - attribute not specified (default): no code generated
+#   - custom: custom C++ implementation
 #
 # generate_lir
 # ===================
@@ -301,7 +362,7 @@
     value: Value
   alias_set:
     store: ExceptionState
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: ThrowWithStack
@@ -310,7 +371,7 @@
     stack: Value
   alias_set:
     store: ExceptionState
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: NewArray
@@ -345,7 +406,7 @@
   # Throws if length is negative.
   alias_set:
     store: ExceptionState
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 3
 
@@ -359,7 +420,7 @@
     initialHeap: gc::Heap
   result_type: Object
   guard: true
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: NewTypedArrayFromArrayBuffer
@@ -374,20 +435,20 @@
     initialHeap: gc::Heap
   result_type: Object
   guard: true
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: NewMapObject
   arguments:
     templateObject: JSObject*
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
 
 - name: NewSetObject
   arguments:
     templateObject: JSObject*
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
 
 - name: NewMapObjectFromIterable
   operands:
@@ -395,7 +456,7 @@
   arguments:
     templateObject: JSObject*
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 2
 
@@ -405,7 +466,7 @@
   arguments:
     templateObject: JSObject*
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 2
 
@@ -463,7 +524,7 @@
     object: Object
     value: Value
   result_type: None
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: InitPropGetterSetter
@@ -472,7 +533,7 @@
     value: Object
   arguments:
     name: PropertyName*
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: InitElemGetterSetter
@@ -480,7 +541,7 @@
     object: Object
     id: Value
     value: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: Call
@@ -520,7 +581,16 @@
   generate_lir: true
 
 - name: AssertRecoveredOnBailout
-  gen_boilerplate: false
+  operands:
+    input: any
+  arguments:
+    mustBeRecovered: bool
+  result_type: Value
+  recovered_on_bailout: true
+  guard: true
+  # Needed to assert that float32 instructions are correctly recovered.
+  can_consume_float32: true
+  can_recover: true
 
 - name: AssertFloat32
   operands:
@@ -611,16 +681,42 @@
   generate_lir: true
 
 - name: Box
-  gen_boilerplate: false
+  doc: Takes a typed value and returns an untyped value.
+  operands:
+    input: any
+  result_type: Value
+  movable: true
+  folds_to: custom
+  congruent_to: if_operands_equal
+  alias_set: none
+  clone: true
+  assert_valid: custom
 
 - name: Unbox
   gen_boilerplate: false
 
 - name: AssertRange
-  gen_boilerplate: false
+  operands:
+    input: any
+  arguments:
+    # This is the range checked by the assertion. Don't confuse this with
+    # MDefinition::range_.
+    assertedRange: const Range*
+  guard: true
+  result_type: None
+  alias_set: none
+  print_opcode: custom
 
 - name: AssertClass
-  gen_boilerplate: false
+  operands:
+    object: Object
+  arguments:
+    clasp: const JSClass*
+  type_policy: none
+  alias_set: none
+  guard: true
+  generate_lir: true
+  lir_temps: 1
 
 - name: AssertShape
   operands:
@@ -644,7 +740,7 @@
   # with an own |.prototype| property.
   alias_set:
     load: Any
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: CreateArgumentsObject
@@ -656,7 +752,7 @@
     templateObject: ArgumentsObject*
   result_type: Object
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   can_recover: true
   generate_lir: true
   lir_temps: 3
@@ -773,7 +869,7 @@
   arguments:
     shape: Shape*
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: GuardArgumentsObjectFlags
@@ -882,9 +978,17 @@
   clone: true
   can_recover: true
 
-# Converts a uint32 to a float32.
 - name: UnsignedToFloat32
-  gen_boilerplate: false
+  doc: Converts a uint32 to a float32.
+  operands:
+    input: any
+  result_type: Float32
+  movable: true
+  folds_to: custom
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_produce_float32: true
+  clone: true
 
 - name: WrapInt64ToInt32
   operands:
@@ -994,7 +1098,14 @@
   lir_temps: 1
 
 - name: WasmNewI31Ref
-  gen_boilerplate: false
+  operands:
+    input: Int32
+  type_policy: none
+  result_type: WasmAnyRef
+  movable: true
+  wasm_ref_type: wasm::MaybeRefType(wasm::RefType::i31().asNonNullable())
+  congruent_to: if_operands_equal
+  alias_set: none
 
 - name: WasmI31RefGet
   operands:
@@ -1036,7 +1147,20 @@
   generate_lir: true
 
 - name: AdjustDataViewLength
-  gen_boilerplate: false
+  doc: |
+    Subtracts (byteSize - 1) from the input value. Bails out if the result is
+    negative. This is used to implement bounds checks for DataView accesses.
+  operands:
+    input: IntPtr
+  arguments:
+    byteSize: uint32_t
+  type_policy: none
+  result_type: IntPtr
+  movable: true
+  guard: true
+  congruent_to: if_operands_and_arguments_equal
+  alias_set: none
+  assert_valid: custom
 
 - name: Int64ToFloatingPoint
   gen_boilerplate: false
@@ -1061,9 +1185,6 @@
   gen_boilerplate: false
 
 - name: WasmBuiltinTruncateToInt32
-  gen_boilerplate: false
-
-- name: ToBigInt
   gen_boilerplate: false
 
 - name: ToInt64
@@ -1149,14 +1270,33 @@
   generate_lir: true
 
 - name: TypeOfIs
-  gen_boilerplate: false
+  operands:
+    input: any
+  arguments:
+    jsop: JSOp
+    jstype: JSType
+  result_type: Boolean
+  movable: true
+  congruent_to: if_operands_and_arguments_equal
+  alias_set: none
+  print_opcode: custom
+  assert_valid: custom
 
 - name: ToAsyncIter
   operands:
     iterator: Object
     nextMethod: Value
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
+  generate_lir: true
+
+- name: CloneObject
+  operands:
+    value: Value
+  arguments:
+    propertyCount: uint32_t
+  result_type: Object
+  probably_calls: true
   generate_lir: true
 
 - name: ToPropertyKeyCache
@@ -1226,7 +1366,7 @@
   movable: true
   congruent_to: if_operands_equal
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   can_recover: true
   clone: true
 
@@ -1281,13 +1421,43 @@
   gen_boilerplate: false
 
 - name: BigIntAdd
-  gen_boilerplate: false
+  # Like MConcat, don't mark this as a guard even though an oversized
+  # result can throw JSMSG_BIGINT_TOO_LARGE.
+  operands:
+    left: BigInt
+    right: BigInt
+  result_type: BigInt
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntSub
-  gen_boilerplate: false
+  # See BigIntAdd for why we don't mark this as a guard.
+  operands:
+    left: BigInt
+    right: BigInt
+  result_type: BigInt
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntMul
-  gen_boilerplate: false
+  # See BigIntAdd for why we don't mark this as a guard.
+  operands:
+    left: BigInt
+    right: BigInt
+  result_type: BigInt
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntDiv
   gen_boilerplate: false
@@ -1302,31 +1472,111 @@
   gen_boilerplate: false
 
 - name: BigIntBitAnd
-  gen_boilerplate: false
+  # Don't mark this as a guard because it can only fail on OOM.
+  operands:
+    left: BigInt
+    right: BigInt
+  result_type: BigInt
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntBitOr
-  gen_boilerplate: false
+  # Don't mark this as a guard because it can only fail on OOM.
+  operands:
+    left: BigInt
+    right: BigInt
+  result_type: BigInt
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntBitXor
-  gen_boilerplate: false
+  # Don't mark this as a guard because it can only fail on OOM.
+  operands:
+    left: BigInt
+    right: BigInt
+  result_type: BigInt
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntLsh
-  gen_boilerplate: false
+  # See BigIntAdd for why we don't mark this as a guard.
+  operands:
+    left: BigInt
+    right: BigInt
+  result_type: BigInt
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntRsh
-  gen_boilerplate: false
+  # See BigIntAdd for why we don't mark this as a guard.
+  operands:
+    left: BigInt
+    right: BigInt
+  result_type: BigInt
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntIncrement
-  gen_boilerplate: false
+  # See BigIntAdd for why we don't mark this as a guard.
+  operands:
+    input: BigInt
+  result_type: BigInt
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntDecrement
-  gen_boilerplate: false
+  # See BigIntAdd for why we don't mark this as a guard.
+  operands:
+    input: BigInt
+  result_type: BigInt
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntNegate
-  gen_boilerplate: false
+  # Don't mark this as a guard because it can only fail on OOM.
+  operands:
+    input: BigInt
+  result_type: BigInt
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntBitNot
-  gen_boilerplate: false
+  # See BigIntAdd for why we don't mark this as a guard.
+  operands:
+    input: BigInt
+  result_type: BigInt
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: BigIntToIntPtr
   operands:
@@ -1354,13 +1604,45 @@
   lir_temps: 1
 
 - name: BigIntPtrAdd
-  gen_boilerplate: false
+  operands:
+    left: IntPtr
+    right: IntPtr
+  result_type: IntPtr
+  type_policy: none
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  folds_to: custom
+  can_recover: true
+  clone: true
 
 - name: BigIntPtrSub
-  gen_boilerplate: false
+  operands:
+    left: IntPtr
+    right: IntPtr
+  result_type: IntPtr
+  type_policy: none
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  folds_to: custom
+  can_recover: true
+  clone: true
 
 - name: BigIntPtrMul
-  gen_boilerplate: false
+  operands:
+    left: IntPtr
+    right: IntPtr
+  result_type: IntPtr
+  type_policy: none
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  folds_to: custom
+  can_recover: true
+  clone: true
 
 - name: BigIntPtrDiv
   gen_boilerplate: false
@@ -1372,13 +1654,46 @@
   gen_boilerplate: false
 
 - name: BigIntPtrBitAnd
-  gen_boilerplate: false
+  operands:
+    left: IntPtr
+    right: IntPtr
+  result_type: IntPtr
+  type_policy: none
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  folds_to: custom
+  can_recover: true
+  clone: true
 
 - name: BigIntPtrBitOr
-  gen_boilerplate: false
+  operands:
+    left: IntPtr
+    right: IntPtr
+  result_type: IntPtr
+  type_policy: none
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  folds_to: custom
+  can_recover: true
+  clone: true
 
 - name: BigIntPtrBitXor
-  gen_boilerplate: false
+  operands:
+    left: IntPtr
+    right: IntPtr
+  result_type: IntPtr
+  type_policy: none
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
+  folds_to: custom
+  can_recover: true
+  clone: true
 
 - name: BigIntPtrLsh
   gen_boilerplate: false
@@ -1387,7 +1702,17 @@
   gen_boilerplate: false
 
 - name: BigIntPtrBitNot
-  gen_boilerplate: false
+  operands:
+    input: IntPtr
+  type_policy: none
+  result_type: IntPtr
+  movable: true
+  folds_to: custom
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
+  generate_lir: true
 
 - name: Int32ToStringWithBase
   operands:
@@ -1410,7 +1735,7 @@
   movable: true
   congruent_to: if_operands_equal
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 1
 
@@ -1425,7 +1750,17 @@
   lir_temps: 1
 
 - name: Concat
-  gen_boilerplate: false
+  operands:
+    left: ConvertToString
+    right: ConvertToString
+  result_type: String
+  movable: true
+  folds_to: custom
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
+  assert_valid: custom
 
 - name: LinearizeString
   operands:
@@ -1614,7 +1949,7 @@
   movable: true
   congruent_to: if_operands_equal
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: StringIndexOf
@@ -1627,7 +1962,7 @@
   movable: true
   congruent_to: if_operands_equal
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: StringLastIndexOf
@@ -1640,7 +1975,7 @@
   movable: true
   congruent_to: if_operands_equal
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: StringStartsWith
@@ -1653,7 +1988,7 @@
   movable: true
   congruent_to: if_operands_equal
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: StringEndsWith
@@ -1666,7 +2001,7 @@
   movable: true
   congruent_to: if_operands_equal
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: StringConvertCase
@@ -1676,7 +2011,7 @@
     stringCase: StringCase
   result_type: String
   movable: true
-  possibly_calls: true
+  probably_calls: true
   alias_set: none
   congruent_to: if_operands_and_arguments_equal
   folds_to: custom
@@ -1700,7 +2035,7 @@
   movable: true
   congruent_to: if_operands_equal
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: StringTrimEndIndex
@@ -1713,7 +2048,7 @@
   movable: true
   congruent_to: if_operands_equal
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: StringSplit
@@ -1721,7 +2056,7 @@
     string: String
     separator: String
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   # Although this instruction returns a new array, we don't have to mark
   # it as store instruction, see also MNewArray.
   alias_set: none
@@ -1735,7 +2070,7 @@
     globalThis: JSObject*
   result_type: Object
   folds_to: custom
-  possibly_calls: true
+  probably_calls: true
   # This instruction can allocate a new object for wrapped primitives, but
   # has no effect on existing objects.
   alias_set: none
@@ -1802,7 +2137,20 @@
   generate_lir: true
 
 - name: LexicalCheck
-  gen_boilerplate: false
+  doc: |
+    Checks if a value is JS_UNINITIALIZED_LEXICAL, bailing out if so, leaving
+    it to baseline to throw at the correct pc.
+  operands:
+    input: Value
+  result_type: Value
+  movable: true
+  guard: true
+  # If this instruction bails out, we will set a flag to prevent
+  # lexical checks in this script from being moved.
+  bailout_kind: UninitializedLexical
+  folds_to: custom
+  congruent_to: if_operands_equal
+  alias_set: none
 
 - name: ThrowRuntimeLexicalError
   doc: |
@@ -1813,7 +2161,7 @@
   guard: true
   alias_set:
     store: ExceptionState
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: ThrowMsg
@@ -1825,7 +2173,7 @@
   guard: true
   alias_set:
     store: ExceptionState
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: GlobalDeclInstantiation
@@ -1840,7 +2188,7 @@
     source: RegExpObject*
     hasShared: bool
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   alias_set: none
 
 - name: RegExpMatcher
@@ -1849,7 +2197,7 @@
     string: String
     lastIndex: Int32
   result_type: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: RegExpSearcher
@@ -1861,7 +2209,7 @@
     string: String
     lastIndex: Int32
   result_type: Int32
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: RegExpSearcherLastLimit
@@ -1878,7 +2226,7 @@
     regexp: Object
     string: String
   result_type: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: RegExpExecTest
@@ -1886,7 +2234,7 @@
     regexp: Object
     string: String
   result_type: Boolean
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: RegExpHasCaptureGroups
@@ -1894,10 +2242,18 @@
     regexp: Object
     input: String
   result_type: Boolean
-  possibly_calls: true
+  probably_calls: true
 
 - name: GetFirstDollarIndex
-  gen_boilerplate: false
+  doc: Returns the index of the first '$' in str, or -1 if str contains no '$'.
+  operands:
+    str: String
+  result_type: Int32
+  # Codegen assumes string length > 0, so this instruction isn't movable: LICM
+  # mustn't move it before the .length > 1 check in RegExpReplace in RegExp.js.
+  movable: false
+  alias_set: none
+  folds_to: custom
 
 - name: StringReplace
   gen_boilerplate: false
@@ -1919,7 +2275,7 @@
   arguments:
     module: JSObject*
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: DynamicImport
@@ -1929,7 +2285,7 @@
   arguments:
     phase: ImportPhase
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: Lambda
@@ -1945,7 +2301,7 @@
   arguments:
     prefixKind: uint8_t
   result_type: None
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: Slots
@@ -2265,7 +2621,7 @@
       - UnboxedElement
     store:
       - UnboxedElement
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: TypedArraySetFromSubarray
@@ -2286,7 +2642,7 @@
       - UnboxedElement
     store:
       - UnboxedElement
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: GuardTypedArraySetOffset
@@ -2365,10 +2721,35 @@
   gen_boilerplate: false
 
 - name: StoreHoleValueElement
-  gen_boilerplate: false
+  doc: |
+    Stores MagicValue(JS_ELEMENTS_HOLE) and marks the elements as non-packed.
+  operands:
+    elements: Elements
+    index: Int32
+  type_policy: none
+  result_type: None
+  alias_set:
+    store:
+      - Element
+      - ObjectFields
+  clone: true
+  generate_lir: true
 
 - name: StoreElementHole
-  gen_boilerplate: false
+  doc: Like MStoreElement, but also supports index == initialized length.
+  operands:
+    object: Object
+    elements: Elements
+    index: any
+    value: NoFloat
+  # This can update the initialized length or array length and reallocate
+  # the elements vector, so we can't hoist the elements load or bounds check.
+  alias_set:
+    store:
+      - ObjectFields
+      - Element
+  clone: true
+  assert_valid: custom
 
 - name: ArrayPopShift
   gen_boilerplate: false
@@ -2400,7 +2781,7 @@
     templateObj: JSObject*
     initialHeap: gc::Heap
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 2
 
@@ -2415,7 +2796,7 @@
     templateObj: JSObject*
     initialHeap: gc::Heap
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 2
 
@@ -2430,7 +2811,7 @@
     initialHeap: gc::Heap
   result_type: Object
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
 
 # Array.prototype.slice on an inlined arguments object.
 - name: InlineArgumentsSlice
@@ -2456,7 +2837,7 @@
     array: Object
     separator: String
   result_type: String
-  possibly_calls: true
+  probably_calls: true
   folds_to: custom
   generate_lir: true
   lir_temps: 1
@@ -2472,7 +2853,7 @@
   arguments:
     resultShape: Shape*
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: ObjectKeysFromIterator
@@ -2501,13 +2882,50 @@
   gen_boilerplate: false
 
 - name: EffectiveAddress3
-  gen_boilerplate: false
+  doc: |
+    Compute a 3-component "effective address":
+      base + index * scale + displacement
+  operands:
+    base: Int32
+    index: Int32
+  arguments:
+    scale: Scale
+    displacement: int32_t
+  type_policy: none
+  movable: true
+  result_type: Int32
+  alias_set: none
+  get_extras: custom
+  clone: true
 
 - name: EffectiveAddress2
-  gen_boilerplate: false
+  doc: |
+    Compute a 2-component "effective address":
+      index * scale + displacement
+  operands:
+    index: Int32
+  arguments:
+    scale: Scale
+    displacement: int32_t
+  type_policy: none
+  movable: true
+  result_type: Int32
+  alias_set: none
+  get_extras: custom
+  clone: true
 
 - name: ClampToUint8
-  gen_boilerplate: false
+  doc: Clamp input to range [0, 255] for Uint8ClampedArray.
+  operands:
+    input: any
+  type_policy: ClampPolicy
+  result_type: Int32
+  movable: true
+  folds_to: custom
+  congruent_to: if_operands_equal
+  alias_set: none
+  compute_range: custom
+  clone: true
 
 - name: LoadFixedSlot
   gen_boilerplate: false
@@ -2536,10 +2954,19 @@
   gen_boilerplate: false
 
 - name: StoreDynamicSlotFromOffset
-  gen_boilerplate: false
+  operands:
+    slots: Slots
+    offset: Int32
+    value: NoFloat
+  alias_set:
+    store: DynamicSlot
+  clone: true
 
 - name: GetPropertyCache
-  gen_boilerplate: false
+  operands:
+    value: ValueOrObject
+    idval: CacheId
+  result_type: Value
 
 - name: HomeObjectSuperBase
   operands:
@@ -2552,7 +2979,12 @@
   generate_lir: true
 
 - name: GetPropSuperCache
-  gen_boilerplate: false
+  operands:
+    object: Object
+    receiver: ValueOrObject
+    idval: CacheId
+  result_type: Value
+  guard: true
 
 - name: BindNameCache
   operands:
@@ -2671,10 +3103,30 @@
     load: ObjectFields
 
 - name: GuardProto
-  gen_boilerplate: false
+  doc: Guard the object's proto is |expected|.
+  operands:
+    object: Object
+    expected: any
+  guard: true
+  movable: true
+  result_type: Object
+  congruent_to: if_operands_equal
+  alias_set:
+    load: ObjectFields
+  might_alias: custom
+  assert_valid: custom
 
 - name: GuardNullProto
-  gen_boilerplate: false
+  doc: Guard the object has no proto.
+  operands:
+    object: Object
+  result_type: Object
+  guard: true
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set:
+    load: ObjectFields
+  might_alias: custom
 
 - name: GuardIsNativeObject
   doc: |
@@ -2750,7 +3202,7 @@
   arguments:
     id: jsid
   result_type: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 1
 
@@ -2759,7 +3211,7 @@
     proxy: Object
     idVal: Value
   result_type: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: ProxyHasProp
@@ -2769,7 +3221,7 @@
   arguments:
     hasOwn: bool
   result_type: Boolean
-  possibly_calls: true
+  probably_calls: true
 
 - name: ProxySet
   operands:
@@ -2778,7 +3230,7 @@
   arguments:
     id: jsid
     strict: bool
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 1
 
@@ -2789,7 +3241,7 @@
     rhs: Value
   arguments:
     strict: bool
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: CallSetArrayLength
@@ -2798,7 +3250,7 @@
     rhs: Value
   arguments:
     strict: bool
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: MegamorphicLoadSlot
@@ -2810,7 +3262,7 @@
   # Bails when non-native or accessor properties are encountered, so we can't
   # DCE this instruction.
   guard: true
-  possibly_calls: true
+  probably_calls: true
   congruent_to: if_operands_and_arguments_equal
   alias_set:
     load:
@@ -2827,7 +3279,7 @@
     name: PropertyKey
   result_type: Value
   guard: true
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 4
 
@@ -2846,7 +3298,7 @@
       - ObjectFields
       - FixedSlot
       - DynamicSlot
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 3
 
@@ -2857,7 +3309,7 @@
   result_type: Value
   guard: true
   folds_to: custom
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 #ifdef JS_CODEGEN_X86
   lir_temps: 3
@@ -2872,7 +3324,7 @@
   arguments:
     name: PropertyKey
     strict: bool
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 #ifdef JS_CODEGEN_X86
   lir_temps: 1
@@ -2896,7 +3348,7 @@
       - ObjectFields
       - FixedSlot
       - DynamicSlot
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 3
 
@@ -3031,7 +3483,22 @@
   lir_result_type: none
 
 - name: GuardFunctionFlags
-  gen_boilerplate: false
+  doc: |
+    Guard on function flags.
+    expectedFlags: at least one of the expected flags must be set.
+    unexpectedFlags: none of the unexpected flags must be set.
+  operands:
+    function: Object
+  arguments:
+    expectedFlags: uint16_t
+    unexpectedFlags: uint16_t
+  guard: true
+  movable: true
+  result_type: Object
+  congruent_to: if_operands_and_arguments_equal
+  alias_set:
+    load: ObjectFields
+  assert_valid: custom
 
 - name: GuardFunctionIsNonBuiltinCtor
   operands:
@@ -3082,10 +3549,36 @@
   lir_result_type: none
 
 - name: GuardObjectIdentity
-  gen_boilerplate: false
+  doc: Guard on an object's identity, inclusively or exclusively.
+  operands:
+    object: Object
+    expected: any
+  arguments:
+    bailOnEquality: bool
+  result_type: Object
+  guard: true
+  movable: true
+  folds_to: custom
+  congruent_to: if_operands_and_arguments_equal
+  alias_set: none
 
 - name: GuardSpecificFunction
-  gen_boilerplate: false
+  doc: |
+    Guard on a specific JSFunction. Used instead of MGuardObjectIdentity,
+    so we can store some metadata related to the expected function.
+  operands:
+    function: Object
+    expected: any
+  arguments:
+    nargs: uint16_t
+    flags: FunctionFlags
+  guard: true
+  movable: true
+  result_type: Object
+  folds_to: custom
+  congruent_to: if_operands_and_arguments_equal
+  alias_set: none
+  assert_valid: custom
 
 - name: GuardSpecificAtom
   operands:
@@ -3103,7 +3596,16 @@
   lir_temps: 1
 
 - name: GuardSpecificSymbol
-  gen_boilerplate: false
+  operands:
+    symbol: Symbol
+  arguments:
+    expected: JS::Symbol*
+  guard: true
+  movable: true
+  result_type: Symbol
+  congruent_to: if_operands_and_arguments_equal
+  folds_to: custom
+  alias_set: none
 
 - name: GuardSpecificInt32
   operands:
@@ -3173,7 +3675,14 @@
   lir_temps: 1
 
 - name: GuardTagNotEqual
-  gen_boilerplate: false
+  operands:
+    left: Int32
+    right: Int32
+  guard: true
+  movable: true
+  commutative: true
+  congruent_to: if_operands_equal
+  alias_set: none
 
 - name: LoadDynamicSlot
   gen_boilerplate: false
@@ -3245,7 +3754,7 @@
     shape: Shape*
     numNewSlots: uint32_t
     preserveWrapper: bool
-  possibly_calls: true
+  probably_calls: true
   alias_set:
     store:
       - ObjectFields
@@ -3269,7 +3778,7 @@
   arguments:
     name: PropertyName*
   result_type: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: CallGetWasmMutableGlobal
@@ -3278,7 +3787,7 @@
     slot: uint32_t
     name: PropertyName*
   result_type: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: DeleteProperty
@@ -3288,7 +3797,7 @@
     name: PropertyName*
     strict: bool
   result_type: Boolean
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: DeleteElement
@@ -3298,17 +3807,30 @@
   arguments:
     strict: bool
   result_type: Boolean
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: SetPropertyCache
   gen_boilerplate: false
 
 - name: MegamorphicSetElement
-  gen_boilerplate: false
+  operands:
+    object: Object
+    index: Value
+    value: Value
+  arguments:
+    strict: bool
+  probably_calls: true
 
 - name: SetDOMProperty
-  gen_boilerplate: false
+  operands:
+    object: Object
+    value: Value
+  arguments:
+    fun: JSJitSetterOp
+    objectKind: DOMObjectKind
+    setterRealm: Realm*
+  probably_calls: true
 
 - name: GetDOMProperty
   gen_boilerplate: false
@@ -3337,7 +3859,7 @@
   operands:
     value: Value
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: IteratorHasIndices
@@ -3436,7 +3958,17 @@
   generate_lir: true
 
 - name: LoadDOMExpandoValueGuardGeneration
-  gen_boilerplate: false
+  operands:
+    proxy: Object
+  arguments:
+    expandoAndGeneration: JS::ExpandoAndGeneration*
+    generation: uint64_t
+  result_type: Value
+  guard: true
+  movable: true
+  congruent_to: if_operands_and_arguments_equal
+  alias_set:
+    load: DOMProxyExpando
 
 - name: LoadDOMExpandoValueIgnoreGeneration
   operands:
@@ -3539,7 +4071,7 @@
     iter: Object
   arguments:
     completionKind: uint8_t
-  possibly_calls: true
+  probably_calls: true
 
 - name: OptimizeGetIteratorCache
   operands:
@@ -3549,7 +4081,11 @@
   lir_temps: 1
 
 - name: InCache
-  gen_boilerplate: false
+  doc: Implementation for 'in' operator using inline cache
+  operands:
+    key: CacheId
+    object: Object
+  result_type: Boolean
 
 - name: InArray
   gen_boilerplate: false
@@ -3572,14 +4108,20 @@
   arguments:
     name: JSOffThreadAtom*
   result_type: Symbol
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: CheckPrivateFieldCache
-  gen_boilerplate: false
+  operands:
+    value: ValueOrObject
+    idval: CacheId
+  result_type: Boolean
 
 - name: HasOwnCache
-  gen_boilerplate: false
+  operands:
+    value: ValueOrObject
+    idval: CacheId
+  result_type: Boolean
 
 - name: InstanceOf
   doc: |
@@ -3657,17 +4199,36 @@
     numFormals: unsigned
     shape: Shape*
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   alias_set: none
   can_recover: true
   generate_lir: true
   lir_temps: 4
 
 - name: PostWriteBarrier
-  gen_boilerplate: false
+  doc: |
+    Given a value being written to another object, update the generational
+    store buffer if the value is in the nursery and object is in the tenured
+    heap.
+  operands:
+    object: Object
+    value: any
+  guard: true
+  alias_set: none
+  clone: true
 
 - name: PostWriteElementBarrier
-  gen_boilerplate: false
+  doc: |
+    Given a value being written to another object's elements at the specified
+    index, update the generational store buffer if the value is in the nursery
+    and object is in the tenured heap.
+  operands:
+    object: Object
+    value: any
+    index: Int32
+  guard: true
+  alias_set: none
+  clone: true
 
 - name: AssertCanElidePostWriteBarrier
   operands:
@@ -3763,13 +4324,35 @@
   generate_lir: true
 
 - name: HasClass
-  gen_boilerplate: false
+  doc: Checks whether an object has the given JSClass.
+  operands:
+    object: Object
+  arguments:
+    clasp: const JSClass*
+  movable: true
+  result_type: Boolean
+  folds_to: custom
+  congruent_to: if_operands_and_arguments_equal
+  # ProxyObject::swap can change the JSClass of certain proxy objects.
+  alias_set:
+    load: ObjectFields
+  assert_valid: custom
 
 - name: GuardToClass
   gen_boilerplate: false
 
 - name: GuardToFunction
-  gen_boilerplate: false
+  doc: Guards that an object is a JSFunction.
+  operands:
+    object: Object
+  guard: true
+  movable: true
+  result_type: Object
+  folds_to: custom
+  congruent_to: if_operands_equal
+  # Functions can't be swapped, so we don't need MGuardToClass's alias set.
+  alias_set: none
+  assert_valid: custom
 
 - name: IsArray
   doc: |
@@ -3789,7 +4372,7 @@
   guard: true
   movable: true
   congruent_to: if_operands_equal
-  possibly_calls: true
+  probably_calls: true
   # Tests @@toStringTag is neither present on this object nor on any object
   # of the prototype chain.
   alias_set:
@@ -3827,7 +4410,7 @@
     generator: Object
     value: Value
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: AsyncAwait
@@ -3835,7 +4418,7 @@
     value: Value
     generator: Object
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: GeneratorResume
@@ -3845,7 +4428,7 @@
   arguments:
     resumeKind: int32_t
   result_type: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 2
 
@@ -3900,7 +4483,7 @@
     environmentChain: Object
     argsObject: Value
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: ModuleGenerator
@@ -3908,19 +4491,22 @@
     module: Object
     environmentChain: Object
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: CanSkipAwait
   operands:
     value: Value
   result_type: Boolean
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 1
 
 - name: MaybeExtractAwaitValue
-  gen_boilerplate: false
+  operands:
+    value: Value
+    canSkip: any
+  result_type: Value
 
 - name: IncrementWarmUpCounter
   arguments:
@@ -3930,7 +4516,15 @@
   lir_temps: 1
 
 - name: AtomicIsLockFree
-  gen_boilerplate: false
+  operands:
+    input: ConvertToInt32
+  result_type: Boolean
+  movable: true
+  folds_to: custom
+  congruent_to: if_operands_equal
+  alias_set: none
+  can_recover: true
+  clone: true
 
 - name: AtomicPause
   guard: true
@@ -3948,7 +4542,7 @@
   gen_boilerplate: false
 
 - name: Debugger
-  gen_boilerplate: false
+  bailout_kind: Debugger
 
 - name: CheckIsObj
   operands:
@@ -3988,7 +4582,7 @@
     checkValue: Value
   result_type: Value
   guard: true
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_result_type: none
 
@@ -4040,11 +4634,28 @@
   result_type: Object
   # May throw if prototype is neither an object nor null.
   guard: true
-  possibly_calls: true
+  probably_calls: true
+  generate_lir: true
+
+- name: CloneObjectCopyInto
+  operands:
+    target: Object
+    source: Value
+  result_type: Object
+  probably_calls: true
   generate_lir: true
 
 - name: ObjectStaticProto
-  gen_boilerplate: false
+  doc: |
+    Used to load the prototype of an object known to have a static prototype.
+  operands:
+    object: Object
+  result_type: Object
+  movable: true
+  congruent_to: if_operands_equal
+  alias_set:
+    load: ObjectFields
+  might_alias: custom
 
 # This is basically just a limited case of Constant, for objects which are
 # the prototype of another object and will be used for a GuardShape. It
@@ -4057,7 +4668,7 @@
   arguments:
     builtinObjectKind: BuiltinObjectKind
   result_type: Object
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: SuperFunction
@@ -4161,7 +4772,7 @@
   result_type: Object
   guard: true
   movable: true
-  possibly_calls: true
+  probably_calls: true
   congruent_to: if_operands_and_arguments_equal
   alias_set:
     load: ObjectFields
@@ -4268,7 +4879,7 @@
     value: Value
   arguments:
     strict: bool
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: CallGetSparseElement
@@ -4279,7 +4890,7 @@
     object: Object
     index: Int32
   result_type: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: CallNativeGetElement
@@ -4287,7 +4898,7 @@
     object: Object
     index: Int32
   result_type: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: CallNativeGetElementSuper
@@ -4296,7 +4907,7 @@
     index: Int32
     receiver: Value
   result_type: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: CallObjectHasSparseElement
@@ -4308,7 +4919,7 @@
   result_type: Boolean
   guard: true
   congruent_to: if_operands_equal
-  possibly_calls: true
+  probably_calls: true
   alias_set:
     load:
       - Element
@@ -4325,7 +4936,7 @@
   result_type: BigInt
   movable: true
   congruent_to: if_operands_equal
-  possibly_calls: true
+  probably_calls: true
   folds_to: custom
   alias_set: none
   can_recover: true
@@ -4339,7 +4950,7 @@
   result_type: BigInt
   movable: true
   congruent_to: if_operands_equal
-  possibly_calls: true
+  probably_calls: true
   folds_to: custom
   alias_set: none
   can_recover: true
@@ -4497,7 +5108,7 @@
   congruent_to: if_operands_equal
   alias_set:
     load: MapOrSetHashTable
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: SetObjectDelete
@@ -4505,14 +5116,14 @@
     setObject: Object
     key: Value
   result_type: Boolean
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: SetObjectAdd
   operands:
     setObject: Object
     key: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: SetObjectSize
@@ -4573,7 +5184,7 @@
   congruent_to: if_operands_equal
   alias_set:
     load: MapOrSetHashTable
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: MapObjectGetNonBigInt
@@ -4624,7 +5235,7 @@
   congruent_to: if_operands_equal
   alias_set:
     load: MapOrSetHashTable
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: MapObjectDelete
@@ -4632,7 +5243,7 @@
     mapObject: Object
     key: Value
   result_type: Boolean
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: MapObjectSet
@@ -4640,7 +5251,7 @@
     mapObject: Object
     key: Value
     value: Value
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: MapObjectSize
@@ -4666,7 +5277,7 @@
   movable: false
   generate_lir: true
 #ifdef JS_CODEGEN_X86
-  possibly_calls: true
+  probably_calls: true
   lir_temps: 1
 #else
   lir_temps: 7
@@ -4682,7 +5293,7 @@
   movable: false
   generate_lir: true
 #ifdef JS_CODEGEN_X86
-  possibly_calls: true
+  probably_calls: true
 #else
   lir_temps: 7
 #endif
@@ -4695,7 +5306,7 @@
   alias_set:
     load: MapOrSetHashTable
   movable: false
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: DateFillLocalTimeSlots
@@ -4742,7 +5353,7 @@
 - name: DateNow
   result_type: Double
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 1
 
@@ -4756,7 +5367,7 @@
   # instruction can neither be marked as movable nor implement congruentTo.
   alias_set: none
   folds_to: custom
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 1
 
@@ -4777,7 +5388,7 @@
   type_policy: none
   # Neither movable nor implements congruentTo, see DateParse.
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 1
 
@@ -4787,7 +5398,7 @@
   result_type: Value
   # Neither movable nor implements congruentTo, see DateParse.
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 2
 
@@ -4797,7 +5408,7 @@
   result_type: Value
   # Neither movable nor implements congruentTo, see DateParse.
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 2
 
@@ -4807,7 +5418,7 @@
   result_type: Value
   # Neither movable nor implements congruentTo, see DateParse.
   alias_set: none
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
   lir_temps: 2
 
@@ -4945,40 +5556,136 @@
   gen_boilerplate: false
 
 - name: WasmLoadInstanceScratch2xI32
-  gen_boilerplate: false
+  doc: |
+    Fetch 64 bits of data from a specified byte offset inside
+    Instance::baselineScratchWords_.  The low 32 bits are read from
+    [offset .. offset+3] and the upper 32 bits from [offset+4 .. offset+7],
+    regardless of the endianness of the host.  However, each 32-bit unit is
+    loaded using the host's own endianness.  See also
+    MWasmStoreInstanceScratch2xI32, and comments on Instance::addSubI128.
+  operands:
+    instance: Pointer
+  arguments:
+    byteOffset: uint32_t
+  type_policy: none
+  result_type: Int64
+  movable: true
+  alias_set:
+    load: WasmInstanceScratchWords
+  congruent_to: if_operands_and_arguments_equal
+  get_extras: custom
+  clone: true
+  assert_valid: custom
 
 - name: WasmLoadGlobalCell
   gen_boilerplate: false
 
 - name: WasmLoadTableElement
-  gen_boilerplate: false
+  operands:
+    elements: any
+    index: any
+  arguments:
+    refType: wasm::RefType
+  result_type: WasmAnyRef
+  wasm_ref_type: wasm::MaybeRefType(refType)
+  alias_set:
+    load: WasmTableElement
 
 - name: WasmStoreInstanceDataField
-  gen_boilerplate: false
+  operands:
+    value: any
+    instance: any
+  arguments:
+    instanceDataOffset: unsigned
+  alias_set:
+    store: WasmInstanceData
 
 - name: WasmStoreInstanceScratch2xI32
-  gen_boilerplate: false
+  doc: |
+    Store 64 bits of data at a specified byte offset inside
+    Instance::baselineScratchWords_.  See comments on
+    MWasmLoadInstanceScratch2xI32 for important details.
+  operands:
+    value: Int64
+    instance: Pointer
+  arguments:
+    byteOffset: uint32_t
+  type_policy: none
+  alias_set:
+    store: WasmInstanceScratchWords
+  get_extras: custom
+  clone: true
+  assert_valid: custom
 
 - name: WasmStoreGlobalCell
-  gen_boilerplate: false
+  operands:
+    value: any
+    cellPtr: any
+  alias_set:
+    store: WasmGlobalCell
+  clone: true
 
 - name: WasmStoreStackResult
-  gen_boilerplate: false
+  operands:
+    stackResultArea: any
+    value: any
+  arguments:
+    offset: uint32_t
+  alias_set:
+    store: WasmStackResult
 
 - name: WasmDerivedPointer
   gen_boilerplate: false
 
 - name: WasmDerivedIndexPointer
-  gen_boilerplate: false
+  doc: |
+    As with MWasmDerivedPointer, DO NOT use this with a base value of any
+    JS-heap-resident object type.
+  operands:
+    # Must stay Pointer; don't allow a GC-heap allocated type here.
+    base: Pointer
+    index: any
+  arguments:
+    scale: Scale
+  type_policy: none
+  result_type: Pointer
+  movable: true
+  congruent_to: if_operands_and_arguments_equal
+  alias_set: none
+  clone: true
 
 - name: WasmStoreRef
   gen_boilerplate: false
 
 - name: WasmPostWriteBarrierWholeCell
-  gen_boilerplate: false
+  doc: |
+    Given a value being written to another object, update the generational store
+    buffer if the value is in the nursery and object is in the tenured heap.
+  operands:
+    instance: any
+    object: WasmAnyRef
+    value: WasmAnyRef
+  type_policy: none
+  guard: true
+  alias_set: none
+  clone: true
 
 - name: WasmPostWriteBarrierEdgeAtIndex
-  gen_boilerplate: false
+  doc: |
+    Given a value being written to another object, update the generational store
+    buffer if the value is in the nursery and object is in the tenured heap.
+  operands:
+    instance: any
+    object: WasmAnyRef
+    valueBase: any
+    index: any
+    value: WasmAnyRef
+  arguments:
+    elemSize: uint32_t
+  type_policy: none
+  guard: true
+  alias_set: none
+  clone: true
 
 - name: WasmParameter
   gen_boilerplate: false
@@ -5017,7 +5724,19 @@
   gen_boilerplate: false
 
 - name: WasmCallLandingPrePad
-  gen_boilerplate: false
+  doc: |
+    A marker instruction for a block which is the landing pad for a catchable
+    wasm call. This instruction does not emit any code, only filling in
+    metadata. This instruction must be the first instruction added to the
+    landing pad block.
+
+    callBlock contains the call that may unwind to this landing pad.
+    tryNoteIndex identifies the try note to initialize for the landing pad.
+  arguments:
+    callBlock: MBasicBlock*
+    tryNoteIndex: size_t
+  guard: true
+  alias_set: none
   generate_lir: true
 
 - name: WasmReturnCall
@@ -5052,7 +5771,7 @@
   arguments:
     callSiteDesc: wasm::CallSiteDesc
   type_policy: none
-  possibly_calls: true
+  probably_calls: true
   alias_set: custom
 
 - name: WasmResumeBarrier
@@ -5068,22 +5787,33 @@
 - name: WasmPrepareResume
   doc: |
     Prepares a resume: validates the continuation (null/resumable checks that
-    trap on failure) and returns the destination paramsArea pointer (the resumer's
-    resumeParamsArea for a fresh continuation, or the suspender's advertised
-    suspendResultsArea for a suspended one). Emitted for every resume, so the
-    resumability check happens here. resumeParamsArea is an MWasmStackResultArea
-    (empty when the cont takes no params), read via ->base() at codegen.
+    trap on failure) and returns the resume target's unboundParamsArea, where
+    the params not bound by cont.bind are written. Emitted for every resume, so
+    the resumability check happens here.
   operands:
     cont: WasmAnyRef
-    resumeParamsArea: StackResults
   arguments:
     trapSiteDesc: wasm::TrapSiteDesc
   result_type: Pointer
   guard: true
   type_policy: none
+  generate_lir: true
 
 - name: WasmResume
   gen_boilerplate: false
+
+# Advances the resume target's unboundParamsArea by boundBytes and moves the
+# ContStack from inputCont to outputCont.
+- name: WasmFinishContBind
+  operands:
+    inputCont: WasmAnyRef
+    outputCont: WasmAnyRef
+  arguments:
+    boundBytes: uint32_t
+  guard: true
+  type_policy: none
+  generate_lir: true
+  lir_temps: 1
 #endif
 
 - name: WasmSelect
@@ -5215,10 +5945,44 @@
   gen_boilerplate: false
 
 - name: WasmRefTestConcrete
-  gen_boilerplate: false
+  doc: |
+    Tests if the wasm ref `ref` is a subtype of `superSTV` and returns the
+    boolean representing the result.
+
+    The actual super type definition must be known at compile time, so that the
+    subtyping depth of super type depth can be used.
+  operands:
+    ref: any
+    superSTV: any
+  arguments:
+    destType: wasm::RefType
+  type_policy: none
+  result_type: Int32
+  movable: true
+  congruent_to: if_operands_and_arguments_equal
+  value_hash: custom
+  folds_to: custom
+  alias_set: none
+  clone: true
+  assert_valid: custom
 
 - name: WasmRefTestAbstract
-  gen_boilerplate: false
+  doc: |
+    Tests if the wasm ref `ref` is a subtype of `destType` and returns the
+    boolean representing the result.
+  operands:
+    ref: any
+  arguments:
+    destType: wasm::RefType
+  type_policy: none
+  result_type: Int32
+  movable: true
+  congruent_to: if_operands_and_arguments_equal
+  value_hash: custom
+  folds_to: custom
+  alias_set: none
+  clone: true
+  assert_valid: custom
 
 - name: WasmRefCastConcrete
   gen_boilerplate: false
@@ -5241,7 +6005,18 @@
   congruent_to: if_operands_and_arguments_equal
 
 - name: WasmRefConvertAnyExtern
-  gen_boilerplate: false
+  operands:
+    ref: any
+  arguments:
+    destTypeKind: wasm::RefType::Kind
+  type_policy: none
+  result_type: WasmAnyRef
+  movable: true
+  compute_wasm_ref_type: custom
+  congruent_to: if_operands_and_arguments_equal
+  value_hash: custom
+  alias_set: none
+  assert_valid: custom
 
 - name: WasmNewStructObject
   gen_boilerplate: false
@@ -5250,17 +6025,58 @@
   gen_boilerplate: false
 
 - name: WasmAddSubI128HI64
-  gen_boilerplate: false
+  doc: High 64 bits of I128 add/sub
+  operands:
+    lhsLo: Int64
+    lhsHi: Int64
+    rhsLo: Int64
+    rhsHi: Int64
+  arguments:
+    isAdd: bool
+  type_policy: none
+  movable: true
+  result_type: Int64
+  alias_set: none
+  congruent_to: if_operands_and_arguments_equal
+  folds_to: custom
+  get_extras: custom
+  clone: true
 
 - name: WasmMulI64WideHI64
-  gen_boilerplate: false
+  doc: High 64 bits of widening I64 x I64 -> I128 multiply
+  operands:
+    lhs: Int64
+    rhs: Int64
+  arguments:
+    isSigned: bool
+  type_policy: none
+  movable: true
+  commutative: true
+  result_type: Int64
+  alias_set: none
+  congruent_to: if_operands_and_arguments_equal
+  get_extras: custom
+  clone: true
 
 #ifdef FUZZING_JS_FUZZILLI
 - name: FuzzilliHash
-  gen_boilerplate: false
+  operands:
+    input: any
+  result_type: Int32
+  movable: true
+  alias_set: custom
+  is_consistent_float32_use: true
+  clone: true
 
 - name: FuzzilliHashStore
-  gen_boilerplate: false
+  operands:
+    input: Int32
+  type_policy: none
+  # This is a store and hence effectful, however no other load can alias with
+  # the store.
+  alias_set:
+    store: FuzzilliHash
+  clone: true
 #endif
 
 - name: AddDisposableResource
@@ -5271,7 +6087,7 @@
     needsClosure: Boolean
   arguments:
     hint: uint8_t
-  possibly_calls: true
+  probably_calls: true
   generate_lir: true
 
 - name: TakeDisposeCapability

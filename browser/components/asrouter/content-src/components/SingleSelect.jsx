@@ -74,11 +74,14 @@ export const SingleSelect = ({
 
   const autoTriggerAllowed = itemAction => {
     // Currently only enabled for sidebar experiment prefs
-    const allowedActions = ["SET_PREF"];
+    const allowedActions = ["SET_PREF", "SET_SIDEBAR_CHAT_PROVIDER"];
     const allowedPrefs = [
       "sidebar.revamp",
       "sidebar.verticalTabs",
       "sidebar.visibility",
+      "browser.ml.chat.provider",
+      "browser.ml.chat.enabled",
+      "browser.ml.chat.openSidebarOnProviderChange",
     ];
     const checkAction = action => {
       if (!allowedActions.includes(action.type)) {
@@ -102,7 +105,11 @@ export const SingleSelect = ({
   // When screen renders for first time or user navigates back, update state to
   // check default option.
   useEffect(() => {
-    if (isSingleSelect && !activeSingleSelectSelections[singleSelectId]) {
+    if (
+      isSingleSelect &&
+      !activeSingleSelectSelections[singleSelectId] &&
+      content.tiles.selected !== ""
+    ) {
       let newActiveSingleSelect =
         content.tiles?.selected || content.tiles?.data[0].id;
 
@@ -140,6 +147,7 @@ export const SingleSelect = ({
     "paddingInlineStart",
     "paddingInlineEnd",
     "width",
+    "fill",
   ];
 
   const hasSelectedNotice =
@@ -166,7 +174,13 @@ export const SingleSelect = ({
           className={`tiles-single-select-section ${category} ${isCarousel ? "carousel" : ""}`}
           ref={scrollerRef}
         >
-          <Localized text={content.tiles?.subtitle || content.subtitle}>
+          <Localized
+            text={
+              content.tiles?.legend ||
+              content.tiles?.subtitle ||
+              content.subtitle
+            }
+          >
             <legend className="sr-only" />
           </Localized>
           {content.tiles.data.map(

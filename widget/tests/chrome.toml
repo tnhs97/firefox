@@ -4,7 +4,7 @@ support-files = [
   "clipboard_helper.js",
 ]
 tags = "os_integration"
-prefs = ["clipboard.readCrossOriginCustomFormats.enabled=true"]
+prefs = ["clipboard.readCrossOriginCustomFormats.enabled=true", "dom.editcontext.enabled=true"]
 
 ["test_alwaysontop_focus.xhtml"]
 
@@ -104,6 +104,20 @@ support-files = "file_test_clipboard_getDataSnapshot.js"
 support-files = ["window_composition_text_querycontent.xhtml"]
 skip-if = [
   "os == 'linux' && display == 'x11' && opt && standalone", # Bug 2026600
+]
+
+# Native IME handler tests
+
+["test_gtk_ime_basic.html"]
+support-files = ["file_gtk_im_context_emulator_base.js"]
+run-if = [
+  "os == 'linux'",
+]
+
+["test_gtk_ime_input.html"]
+support-files = ["file_gtk_im_context_emulator_base.js"]
+run-if = [
+  "os == 'linux'",
 ]
 
 ["test_ime_focus_with_multiple_contenteditable.html"]
@@ -206,9 +220,15 @@ run-if = [
   "os == 'mac'", # Cocoa widget test
 ]
 
-["test_rtl_native_key_bindings_gtk.html"]
+["test_native_menu_closed.xhtml"]
 run-if = [
-  "os == 'linux'", # GTK widget test
+  "os == 'mac'", # Cocoa widget test
+]
+support-files = ["window_native_menu_closed.xhtml"]
+
+["test_native_menu_open_from_popuphidden.xhtml"]
+run-if = [
+  "os == 'mac'", # Cocoa widget test
 ]
 
 ["test_native_menus.xhtml"]
@@ -232,6 +252,11 @@ skip-if = [
 ["test_position_on_resize.xhtml"]
 skip-if = [
   "os == 'linux' && os_version == '24.04' && arch == 'x86_64' && display == 'x11'", # Bug 1616760
+]
+
+["test_rtl_native_key_bindings_gtk.html"]
+run-if = [
+  "os == 'linux'", # GTK widget test
 ]
 
 ["test_secure_input.html"]
@@ -276,6 +301,9 @@ support-files = ["window_wheeltransaction.xhtml"]
 
 ["test_window_size_constraints.xhtml"]
 support-files = ["window_size_constraints.xhtml"]
+
+["test_window_size_to_content.xhtml"]
+support-files = ["window_size_to_content.xhtml"]
 
 # Windows
 # taskbar_previews.xhtml

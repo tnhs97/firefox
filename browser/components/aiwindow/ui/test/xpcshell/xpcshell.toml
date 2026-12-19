@@ -27,6 +27,9 @@ run-if = [
 
 ["test_ChatStore.js"]
 
+["test_ChatStoreAITask.js"]
+prefs = ["network.ai-scheme.enabled=true"]
+
 ["test_ChatStoreStreaming.js"]
 
 ["test_ChatStoreToolResults.js"]
@@ -43,7 +46,13 @@ run-if = [
 
 ["test_MonitorUIUtils.js"]
 
+["test_SmartActionsPageInfo.js"]
+
+["test_SmartWindowAvailability.js"]
+
 ["test_SmartWindowTelemetry.js"]
+
+["test_StarterSlots.js"]
 
 ["test_TabManagementService.js"]
 

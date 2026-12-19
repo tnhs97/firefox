@@ -433,7 +433,7 @@ inline JS::TraceKind Cell::getTraceKind() const {
 }
 
 /* static */ MOZ_ALWAYS_INLINE bool Cell::needPreWriteBarrier(JS::Zone* zone) {
-  return JS::shadow::Zone::from(zone)->needsMarkingBarrier();
+  return JS::shadow::Zone::from(zone)->needsIncrementalBarrier();
 }
 
 MOZ_ALWAYS_INLINE bool TenuredCell::isMarkedAny() const {
@@ -515,7 +515,7 @@ MOZ_ALWAYS_INLINE void ReadBarrierImpl(TenuredCell* thing) {
   MOZ_ASSERT(thing);
 
   JS::shadow::Zone* shadowZone = thing->shadowZoneFromAnyThread();
-  if (shadowZone->needsMarkingBarrier()) {
+  if (shadowZone->needsIncrementalBarrier()) {
     PerformIncrementalReadBarrier(thing);
     return;
   }
@@ -555,7 +555,7 @@ MOZ_ALWAYS_INLINE void PreWriteBarrierImpl(TenuredCell* thing) {
   // AutoDisableBarriers.
 
   JS::shadow::Zone* zone = thing->shadowZoneFromAnyThread();
-  if (zone->needsMarkingBarrier()) {
+  if (zone->needsIncrementalBarrier()) {
     PerformIncrementalPreWriteBarrier(thing);
   }
 }
@@ -593,7 +593,7 @@ MOZ_ALWAYS_INLINE void PreWriteBarrier(JS::Zone* zone, T* data,
   MOZ_ASSERT(!CurrentThreadIsGCMarking());
 
   auto* shadowZone = JS::shadow::Zone::from(zone);
-  if (!shadowZone->needsMarkingBarrier()) {
+  if (!shadowZone->needsIncrementalBarrier()) {
     return;
   }
 
@@ -1030,9 +1030,10 @@ class AtomRefLock : public LightLock {
 // marking. This is only intended for use where lock-free approaches are
 // infeasible.
 //
-// Currently this is used for ICScript only. The lock must be taken when
-// mutating data structures owned by ICScript on the main thread. Reading is
-// safe and doesn't require the lock.
+// Currently this is used for JitScript, which has a single lock covering all
+// data traced by JitScript::trace. The lock must be taken when mutating its
+// data structures on the main thread. Reading is safe and doesn't require the
+// lock.
 //
 // This is a no op outside concurrent marking builds.
 class MOZ_RAII AutoMarkingLock {

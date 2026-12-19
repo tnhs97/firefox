@@ -10,6 +10,7 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   BrowserTestUtils: "resource://testing-common/BrowserTestUtils.sys.mjs",
+  PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   TestUtils: "resource://testing-common/TestUtils.sys.mjs",
   UrlbarResult: "chrome://browser/content/urlbar/UrlbarResult.mjs",
   UrlbarUtils: "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
@@ -41,8 +42,9 @@ const FORWARDED = [
 ];
 
 /**
- * Drives the `<moz-urlbar>` on about:newtab from a browser-chrome test. The
- * element lives in a content process, so every method here forwards to
+ * Drives the `<moz-newtab-searchbar>` on about:newtab and the `<moz-urlbar>` on
+ * about:privatebrowsing from a browser-chrome test. The element lives in a
+ * content process, so every method here forwards to
  * `NewtabSearchbarContentTestUtils` over one `SpecialPowers.spawn` and takes a
  * `browser` where the chrome utils take a window.
  *
@@ -61,6 +63,10 @@ class NewtabTestUtils {
   init(scope, win) {
     this.scope = scope;
     this.window = win;
+    scope.registerCleanupFunction(() => {
+      this.scope = null;
+      this.window = null;
+    });
     win.SpecialPowers.addTaskImport(
       "NewtabSearchbarContentTestUtils",
       CONTENT_UTILS_URL
@@ -130,9 +136,43 @@ class NewtabTestUtils {
         this.window.SpecialPowers.spawn(
           tab.linkedBrowser,
           [],
-          () => !!content.document.querySelector("moz-urlbar")
+          () => !!content.document.querySelector("moz-newtab-searchbar")
         ).catch(() => false),
-      "waiting for <moz-urlbar> on about:newtab"
+      "waiting for <moz-newtab-searchbar> on about:newtab"
+    );
+    await this.scope.SimpleTest.promiseFocus(tab.linkedBrowser);
+    return tab;
+  }
+
+  /**
+   * Opens about:privatebrowsing in a new tab.
+   *
+   * @param {ChromeWindow} win
+   *   A private browser window.
+   * @returns {Promise<MozTabbrowserTab>}
+   *   The new about:privatebrowsing tab.
+   */
+  async openPrivateBrowsingPage(win) {
+    if (!lazy.PrivateBrowsingUtils.isWindowPrivate(win)) {
+      throw new Error("Window must be private");
+    }
+    // about:privatebrowsing is preloaded, so its load event may already have
+    // fired.
+    let tab = await lazy.BrowserTestUtils.openNewForegroundTab(
+      win.gBrowser,
+      "about:privatebrowsing",
+      false
+    );
+    await lazy.TestUtils.waitForCondition(
+      () =>
+        this.window.SpecialPowers.spawn(
+          tab.linkedBrowser,
+          [],
+          () =>
+            content.location.href == "about:privatebrowsing" &&
+            content.document.readyState == "complete"
+        ).catch(() => false),
+      "waiting for about:privatebrowsing to load"
     );
     await this.scope.SimpleTest.promiseFocus(tab.linkedBrowser);
     return tab;

@@ -39,16 +39,31 @@ add_task(async function testMainViewVisible() {
       Services.perms.ALLOW_ACTION
     );
 
+    gPermissionPanel._permissionPopup.addEventListener(
+      "popupshowing",
+      () => {
+        let selector = ".permission-popup-permission-label";
+        let originalLabel = permissionsList.querySelector(selector);
+        gPermissionPanel.updateSharingIndicator();
+        let updatedLabel = permissionsList.querySelector(selector);
+        Assert.notEqual(updatedLabel, originalLabel, "The row was rebuilt");
+        Assert.equal(
+          updatedLabel?.textContent,
+          "Use the camera",
+          "The rebuilt row is localized during popupshowing"
+        );
+      },
+      { once: true }
+    );
     await openPermissionPopup();
 
     testPermListHasEntries(true);
 
-    let labelText = SitePermissions.getPermissionLabel("camera");
     let labels = permissionsList.querySelectorAll(
       ".permission-popup-permission-label"
     );
     is(labels.length, 1, "One permission visible in main view");
-    is(labels[0].innerHTML, labelText, "Correct value");
+    is(labels[0].textContent, "Use the camera", "Correct value at popupshown");
 
     let img = permissionsList.querySelector(
       "image.permission-popup-permission-icon"
@@ -112,8 +127,8 @@ add_task(async function testPersistDataOnShutdownShown() {
 
     let label = item.querySelector(".permission-popup-permission-label");
     is(
-      label.textContent,
-      SitePermissions.getPermissionLabel("persist-data-on-shutdown"),
+      document.l10n.getAttributes(label).id,
+      SitePermissions.getPermissionL10nId("persist-data-on-shutdown"),
       "The permission row has the correct label."
     );
 
@@ -448,7 +463,7 @@ add_task(async function testPolicyPermission() {
     await openPermissionPopup();
 
     // Check if the icon, nameLabel and stateLabel are visible.
-    let img, labelText, labels;
+    let img, labels;
 
     img = permissionsList.querySelector(
       "image.permission-popup-permission-icon"
@@ -456,21 +471,28 @@ add_task(async function testPolicyPermission() {
     ok(img, "There is an image for the popup permission");
     ok(img.classList.contains("popup-icon"), "proper class is in image class");
 
-    labelText = SitePermissions.getPermissionLabel("popup");
     labels = permissionsList.querySelectorAll(
       ".permission-popup-permission-label"
     );
     is(labels.length, 1, "One permission visible in main view");
-    is(labels[0].innerHTML, labelText, "Correct name label value");
-
-    labelText = SitePermissions.getCurrentStateLabel(
-      SitePermissions.ALLOW,
-      SitePermissions.SCOPE_POLICY
+    is(
+      document.l10n.getAttributes(labels[0]).id,
+      SitePermissions.getPermissionL10nId("popup"),
+      "Correct name label value"
     );
+
     labels = permissionsList.querySelectorAll(
       ".permission-popup-permission-state-label"
     );
-    is(labels[0].innerHTML, labelText, "Correct state label value");
+    is(
+      document.l10n.getAttributes(labels[0]).id,
+      SitePermissions.getCurrentStateL10nId(
+        SitePermissions.ALLOW,
+        SitePermissions.SCOPE_POLICY
+      ),
+      "Correct state label value"
+    );
+    is(labels[0].textContent, "Allowed", "The policy state is visible");
 
     // Check if the menulist and the remove button are hidden.
     // The menulist is specific to the "popup" permission.
@@ -488,6 +510,61 @@ add_task(async function testPolicyPermission() {
       removeButton,
       null,
       "The permission remove button is not visible"
+    );
+
+    Services.perms.removeAll();
+    await closePermissionPopup();
+  });
+});
+
+add_task(async function testClipboardReadPolicyPermission() {
+  await BrowserTestUtils.withNewTab(PERMISSIONS_PAGE, async function () {
+    PermissionTestUtils.add(
+      gBrowser.currentURI,
+      "clipboard-read",
+      Services.perms.ALLOW_ACTION,
+      Services.perms.EXPIRE_POLICY
+    );
+
+    await openPermissionPopup();
+
+    let item = document.querySelector(
+      ".permission-popup-permission-item-clipboard-read"
+    );
+    ok(item, "The clipboard-read permission is shown in the panel.");
+    is(
+      document.l10n.getAttributes(
+        item.querySelector(".permission-popup-permission-label")
+      ).id,
+      SitePermissions.getPermissionL10nId("clipboard-read"),
+      "The permission row has the correct label."
+    );
+    ok(
+      item.querySelector("image.clipboard-read-icon"),
+      "The permission row has the clipboard-read icon."
+    );
+    ok(
+      !item.querySelector(".permission-popup-permission-remove-button"),
+      "The policy permission can't be removed."
+    );
+
+    await closePermissionPopup();
+
+    Services.perms.removeAll();
+    PermissionTestUtils.add(
+      gBrowser.currentURI,
+      "clipboard-read",
+      Services.perms.DENY_ACTION,
+      Services.perms.EXPIRE_POLICY
+    );
+
+    await openPermissionPopup();
+
+    ok(
+      document.querySelector(
+        ".permission-popup-permission-item-clipboard-read image.blocked-permission-icon"
+      ),
+      "A blocked clipboard-read permission is shown as blocked in the panel."
     );
 
     Services.perms.removeAll();
@@ -564,7 +641,9 @@ async function helper3rdPartyStoragePermissionTest(permissionID) {
       "Anchor header is visible"
     );
 
-    let labelText = SitePermissions.getPermissionLabel(storagePermissionID);
+    let [, labelText] = storagePermissionID.split(
+      SitePermissions.PERM_KEY_DELIMITER
+    );
     let labels = storagePermissionAnchor.querySelectorAll(
       ".permission-popup-permission-label"
     );
@@ -695,7 +774,9 @@ add_task(async function test3rdPartyBothStoragePermission() {
       "Anchor header is visible"
     );
 
-    let labelText = SitePermissions.getPermissionLabel(storagePermissionID);
+    let [, labelText] = storagePermissionID.split(
+      SitePermissions.PERM_KEY_DELIMITER
+    );
     let labels = storagePermissionAnchor.querySelectorAll(
       ".permission-popup-permission-label"
     );

@@ -51,11 +51,9 @@
  *   2. trainhopConfig suggestion (trainhopSizeKey) — acts as default, not override
  *   3. widget.defaultSize — final fallback
  *
- * Note: widgets.weather.size uses getValue: getWeatherWidgetSize in
- * ActivityStream.sys.mjs rather than value: "" because it has a Nova migration
- * path that infers the correct initial size from the user's previous weather
- * configuration. After migration the stored value is non-empty and the sentinel
- * logic above applies normally.
+ * Note: ActivityStream._migrateWeatherSize() saves widgets.weather.size once
+ * for users who had the separate Weather Forecast widget and never picked a
+ * size, so they keep their medium or large size. Everyone else stays empty.
  *
  * ADDING A NEW WIDGET
  * 1. Add a new entry to WIDGET_REGISTRY below with the next `order` integer.
@@ -225,7 +223,7 @@ export const PREF_WREXHAMAFC_VIEW = "widgets.wrexhamAFC.view";
  * @property {string} [src] - URL of the widget's document; a trainhop namespace `iframeSrcOverride` overrides it.
  * @property {boolean} [framed] - When true, the widget's document URL comes from its entry in the Merino framed widgets manifest, which FramedWidgetsFeed stores in the FramedWidgets state under its id; the widget is hidden while it has no enabled entry (see resolveWidgetFrame). A trainhop namespace `iframeSrcOverride` still overrides it, but only when isAllowedFrameUrl accepts it and the widget isn't marked unavailable in the FramedWidgets state. The frame-src CSP in render-activity-stream-html.js must allow the host too.
  * @property {string[]} [frameVariants] - For a framed widget, the variants its document may send with widget_ready. One of them is recorded as widget_variant; any other is dropped (see resolveFrameVariant).
- * @property {{[key: string]: string[]}} [frameUserEvents] - For a framed widget, the user_actions its document may record with a telemetry user_event, each with the action_values it may send ([] for none). Any other is dropped (see isRecordedFrameUserEvent), so text the user types in the frame can't reach telemetry.
+ * @property {{[key: string]: string[]}} [frameUserEvents] - For a framed widget, the user_actions its document may record with a telemetry user_event, each with the action_values it may send ([] for none). Any other is dropped (see isRecordedFrameUserEvent), so text the user types in the frame can't reach telemetry. The exception is link_open: any link_id it doesn't list is normalized instead of dropped (see normalizeLinkId). Listed ids skip the length and digit rules, so list only ids reviewed as safe.
  * @property {string} [extensionID] - ID of the extension that provides the widget. WidgetManager stores its enabled state and size. Its enabledPref and sizePref must match the extension's pref_branch.
  * @property {string} [icon] - URL of a 16px image drawn before the widget's name in its MozWidgetCard header.
  * @property {"FramedWidgetCard"} [card] - The name of the card component that draws an entry without its own row component: FramedWidgetCard, for a document a hosted page provides. A web page can report its own state only through FramedWidgetCard. Without it, MozWidgetCard draws the entry.
@@ -269,106 +267,30 @@ export const WIDGET_SOURCES = {
 /** @type {WidgetRegistryEntry[]} */
 export const WIDGET_REGISTRY = [
   {
-    id: "pictureOfTheDay",
-    telemetryName: "picture_of_the_day",
-    customizeL10nId: "newtab-custom-widget-picture-toggle",
-    customizeEventSource: "WIDGET_PICTURE_OF_THE_DAY",
+    id: "recentSearches",
+    telemetryName: "recent_searches",
+    customizeL10nId: "newtab-custom-widget-search-toggle",
+    customizeEventSource: "WIDGET_RECENT_SEARCHES",
     order: 0,
-    enabledPref: PREF_WIDGETS_PICTURE_OF_THE_DAY_ENABLED,
-    sizePref: PREF_PICTURE_OF_THE_DAY_SIZE,
+    enabledPref: PREF_WIDGETS_RECENT_SEARCHES_ENABLED,
+    sizePref: PREF_RECENT_SEARCHES_SIZE,
     defaultSize: "medium",
     validSizes: ["medium", "large"],
     hasSidebar: false,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_PICTURE_OF_THE_DAY_ENABLED,
-    trainhopEnabledKey: "pictureOfTheDayEnabled",
-    trainhopSizeKey: "pictureOfTheDaySize",
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_RECENT_SEARCHES_ENABLED,
+    trainhopEnabledKey: "recentSearchesEnabled",
+    trainhopSizeKey: "recentSearchesSize",
     trainhopSidebarKey: null,
-    widgetsSettingsVisibleKey: "pictureOfTheDayVisible",
-    widgetsSettingsEnabledKey: "pictureOfTheDayEnabled",
-    trainhopNamespace: "widgetPictureOfTheDay",
-  },
-  {
-    id: "clocks",
-    telemetryName: "clocks",
-    customizeL10nId: "newtab-custom-widget-clock-toggle",
-    customizeEventSource: "WIDGET_CLOCKS",
-    order: 1,
-    enabledPref: PREF_WIDGETS_CLOCKS_ENABLED,
-    sizePref: PREF_CLOCKS_SIZE,
-    defaultSize: "medium",
-    validSizes: ["small", "medium", "large"],
-    hasSidebar: false,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_CLOCKS_ENABLED,
-    trainhopEnabledKey: "clocksEnabled",
-    trainhopSizeKey: "clocksSize",
-    trainhopSidebarKey: null,
-    widgetsSettingsVisibleKey: "clocksVisible",
-    widgetsSettingsEnabledKey: "clocksEnabled",
-    trainhopNamespace: "widgetClocks",
-  },
-  {
-    id: "lists",
-    telemetryName: "lists",
-    customizeL10nId: "newtab-custom-widget-lists-toggle",
-    customizeEventSource: "WIDGET_LISTS",
-    order: 2,
-    enabledPref: PREF_WIDGETS_LISTS_ENABLED,
-    sizePref: PREF_LISTS_SIZE,
-    defaultSize: "medium",
-    validSizes: ["small", "medium", "large"],
-    hasSidebar: false,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_LISTS_ENABLED,
-    trainhopEnabledKey: "listsEnabled",
-    trainhopSizeKey: "listsSize",
-    trainhopSidebarKey: null,
-    widgetsSettingsVisibleKey: "listsVisible",
-    widgetsSettingsEnabledKey: "listsEnabled",
-    trainhopNamespace: "widgetLists",
-  },
-  {
-    id: "focusTimer",
-    telemetryName: "focus_timer",
-    customizeL10nId: "newtab-custom-widget-timer-toggle",
-    customizeEventSource: "WIDGET_TIMER",
-    order: 3,
-    enabledPref: PREF_WIDGETS_TIMER_ENABLED,
-    sizePref: PREF_FOCUS_TIMER_SIZE,
-    defaultSize: "medium",
-    validSizes: ["small", "medium", "large"],
-    hasSidebar: false,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_TIMER_ENABLED,
-    trainhopEnabledKey: "timerEnabled",
-    trainhopSizeKey: "timerSize",
-    trainhopSidebarKey: null,
-    widgetsSettingsVisibleKey: "focusTimerVisible",
-    widgetsSettingsEnabledKey: "focusTimerEnabled",
-    trainhopNamespace: "widgetFocusTimer",
-  },
-  {
-    id: "weather",
-    telemetryName: "weather",
-    customizeL10nId: "newtab-custom-widget-weather-toggle",
-    customizeEventSource: "WEATHER",
-    order: 4,
-    enabledPref: PREF_WIDGETS_WEATHER_ENABLED,
-    sizePref: PREF_WEATHER_SIZE,
-    defaultSize: "small",
-    validSizes: ["small", "medium", "large"],
-    hasSidebar: true,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_WEATHER_ENABLED,
-    trainhopEnabledKey: "weatherEnabled",
-    trainhopSizeKey: "weatherSize",
-    trainhopSidebarKey: "weatherSidebar",
-    widgetsSettingsVisibleKey: "weatherVisible",
-    widgetsSettingsEnabledKey: "weatherEnabled",
-    trainhopNamespace: "widgetWeather",
+    widgetsSettingsVisibleKey: "recentSearchesVisible",
+    widgetsSettingsEnabledKey: "recentSearchesEnabled",
+    trainhopNamespace: "widgetRecentSearches",
   },
   {
     id: "privacy",
     telemetryName: "privacy",
     customizeL10nId: "newtab-custom-widget-privacy-toggle",
     customizeEventSource: "WIDGET_PRIVACY",
-    order: 5,
+    order: 1,
     enabledPref: PREF_WIDGETS_PRIVACY_ENABLED,
     sizePref: PREF_PRIVACY_SIZE,
     defaultSize: "medium",
@@ -390,7 +312,7 @@ export const WIDGET_REGISTRY = [
     telemetryName: "crossword",
     customizeL10nId: "newtab-custom-widget-crossword-toggle",
     customizeEventSource: "WIDGET_CROSSWORD",
-    order: 6,
+    order: 2,
     enabledPref: PREF_WIDGETS_CROSSWORD_ENABLED,
     sizePref: PREF_CROSSWORD_SIZE,
     defaultSize: "medium",
@@ -406,23 +328,131 @@ export const WIDGET_REGISTRY = [
     framed: true,
   },
   {
-    id: "recentSearches",
-    telemetryName: "recent_searches",
-    customizeL10nId: "newtab-custom-widget-search-toggle",
-    customizeEventSource: "WIDGET_RECENT_SEARCHES",
-    order: 8,
-    enabledPref: PREF_WIDGETS_RECENT_SEARCHES_ENABLED,
-    sizePref: PREF_RECENT_SEARCHES_SIZE,
+    id: "pictureOfTheDay",
+    telemetryName: "picture_of_the_day",
+    customizeL10nId: "newtab-custom-widget-picture-toggle",
+    customizeEventSource: "WIDGET_PICTURE_OF_THE_DAY",
+    order: 3,
+    enabledPref: PREF_WIDGETS_PICTURE_OF_THE_DAY_ENABLED,
+    sizePref: PREF_PICTURE_OF_THE_DAY_SIZE,
     defaultSize: "medium",
     validSizes: ["medium", "large"],
     hasSidebar: false,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_RECENT_SEARCHES_ENABLED,
-    trainhopEnabledKey: "recentSearchesEnabled",
-    trainhopSizeKey: "recentSearchesSize",
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_PICTURE_OF_THE_DAY_ENABLED,
+    trainhopEnabledKey: "pictureOfTheDayEnabled",
+    trainhopSizeKey: "pictureOfTheDaySize",
     trainhopSidebarKey: null,
-    widgetsSettingsVisibleKey: "recentSearchesVisible",
-    widgetsSettingsEnabledKey: "recentSearchesEnabled",
-    trainhopNamespace: "widgetRecentSearches",
+    widgetsSettingsVisibleKey: "pictureOfTheDayVisible",
+    widgetsSettingsEnabledKey: "pictureOfTheDayEnabled",
+    trainhopNamespace: "widgetPictureOfTheDay",
+  },
+  {
+    id: "clocks",
+    telemetryName: "clocks",
+    customizeL10nId: "newtab-custom-widget-clock-toggle",
+    customizeEventSource: "WIDGET_CLOCKS",
+    order: 4,
+    enabledPref: PREF_WIDGETS_CLOCKS_ENABLED,
+    sizePref: PREF_CLOCKS_SIZE,
+    defaultSize: "medium",
+    validSizes: ["small", "medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_CLOCKS_ENABLED,
+    trainhopEnabledKey: "clocksEnabled",
+    trainhopSizeKey: "clocksSize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "clocksVisible",
+    widgetsSettingsEnabledKey: "clocksEnabled",
+    trainhopNamespace: "widgetClocks",
+  },
+  {
+    id: "focusTimer",
+    telemetryName: "focus_timer",
+    customizeL10nId: "newtab-custom-widget-timer-toggle",
+    customizeEventSource: "WIDGET_TIMER",
+    order: 5,
+    enabledPref: PREF_WIDGETS_TIMER_ENABLED,
+    sizePref: PREF_FOCUS_TIMER_SIZE,
+    defaultSize: "medium",
+    validSizes: ["small", "medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_TIMER_ENABLED,
+    trainhopEnabledKey: "timerEnabled",
+    trainhopSizeKey: "timerSize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "focusTimerVisible",
+    widgetsSettingsEnabledKey: "focusTimerEnabled",
+    trainhopNamespace: "widgetFocusTimer",
+  },
+  {
+    id: "lists",
+    telemetryName: "lists",
+    customizeL10nId: "newtab-custom-widget-lists-toggle",
+    customizeEventSource: "WIDGET_LISTS",
+    order: 6,
+    enabledPref: PREF_WIDGETS_LISTS_ENABLED,
+    sizePref: PREF_LISTS_SIZE,
+    defaultSize: "medium",
+    validSizes: ["small", "medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_LISTS_ENABLED,
+    trainhopEnabledKey: "listsEnabled",
+    trainhopSizeKey: "listsSize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "listsVisible",
+    widgetsSettingsEnabledKey: "listsEnabled",
+    trainhopNamespace: "widgetLists",
+  },
+  {
+    id: "weather",
+    telemetryName: "weather",
+    customizeL10nId: "newtab-custom-widget-weather-toggle",
+    customizeEventSource: "WEATHER",
+    order: 7,
+    enabledPref: PREF_WIDGETS_WEATHER_ENABLED,
+    sizePref: PREF_WEATHER_SIZE,
+    defaultSize: "small",
+    validSizes: ["small", "medium", "large"],
+    hasSidebar: true,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_WEATHER_ENABLED,
+    trainhopEnabledKey: "weatherEnabled",
+    trainhopSizeKey: "weatherSize",
+    trainhopSidebarKey: "weatherSidebar",
+    widgetsSettingsVisibleKey: "weatherVisible",
+    widgetsSettingsEnabledKey: "weatherEnabled",
+    trainhopNamespace: "widgetWeather",
+  },
+  {
+    id: "solitaire",
+    telemetryName: "solitaire",
+    customizeL10nId: "newtab-custom-widget-solitaire-toggle",
+    customizeEventSource: "WIDGET_SOLITAIRE",
+    order: 8,
+    enabledPref: PREF_WIDGETS_SOLITAIRE_ENABLED,
+    sizePref: PREF_SOLITAIRE_SIZE,
+    defaultSize: "medium",
+    validSizes: ["medium", "large"],
+    hasSidebar: false,
+    systemEnabledPref: PREF_WIDGETS_SYSTEM_SOLITAIRE_ENABLED,
+    trainhopEnabledKey: "solitaireEnabled",
+    trainhopSizeKey: "solitaireSize",
+    trainhopSidebarKey: null,
+    widgetsSettingsVisibleKey: "solitaireVisible",
+    widgetsSettingsEnabledKey: "solitaireEnabled",
+    trainhopNamespace: "widgetSolitaire",
+    framed: true,
+    frameVariants: ["game_in_progress", "no_game"],
+    frameUserEvents: {
+      game_start: ["new", "resumed"],
+      game_undo: [],
+      game_hint: [],
+      settings_click: [],
+      cardback_change: [],
+      wallpaper_change: [],
+      game_close: [],
+      game_complete: [],
+      link_open: ["yahoo_games", "more_games", "continue_playing"],
+    },
   },
   {
     id: "horoscopes",
@@ -448,7 +478,7 @@ export const WIDGET_REGISTRY = [
     frameUserEvents: {
       sign_select: [],
       range_change: ["day", "week", "month"],
-      read_more_click: [],
+      link_open: ["read_more", "yahoo_life"],
     },
   },
   {
@@ -480,42 +510,11 @@ export const WIDGET_REGISTRY = [
     },
   },
   {
-    id: "solitaire",
-    telemetryName: "solitaire",
-    customizeL10nId: "newtab-custom-widget-solitaire-toggle",
-    customizeEventSource: "WIDGET_SOLITAIRE",
-    order: 11,
-    enabledPref: PREF_WIDGETS_SOLITAIRE_ENABLED,
-    sizePref: PREF_SOLITAIRE_SIZE,
-    defaultSize: "medium",
-    validSizes: ["medium", "large"],
-    hasSidebar: false,
-    systemEnabledPref: PREF_WIDGETS_SYSTEM_SOLITAIRE_ENABLED,
-    trainhopEnabledKey: "solitaireEnabled",
-    trainhopSizeKey: "solitaireSize",
-    trainhopSidebarKey: null,
-    widgetsSettingsVisibleKey: "solitaireVisible",
-    widgetsSettingsEnabledKey: "solitaireEnabled",
-    trainhopNamespace: "widgetSolitaire",
-    framed: true,
-    frameVariants: ["game_in_progress", "no_game"],
-    frameUserEvents: {
-      game_start: ["new", "resumed"],
-      game_undo: [],
-      game_hint: [],
-      settings_click: [],
-      cardback_change: [],
-      wallpaper_change: [],
-      game_close: [],
-      game_complete: [],
-    },
-  },
-  {
     id: "wrexhamAFC",
     telemetryName: "wrexhamafc",
     customizeL10nId: "newtab-custom-widget-wrexhamafc",
     customizeEventSource: "WIDGET_WREXHAMAFC",
-    order: 12,
+    order: 11,
     enabledPref: PREF_WIDGETS_WREXHAMAFC_ENABLED,
     sizePref: PREF_WREXHAMAFC_SIZE,
     defaultSize: "medium",
@@ -583,7 +582,10 @@ export function getWidgetOrder(orderPref) {
 
 /**
  * Returns the effective widget render order. The user's saved order wins;
- * a trainhop suggestion applies only when no user order is saved.
+ * a trainhop suggestion applies only when no user order is saved, with
+ * trainhopConfig.widgetOrder.order taking precedence over
+ * trainhopConfig.widgets.order so experiments can set it independently.
+ * A trainhop value that is not a non-empty string is skipped.
  *
  * @param {object} prefs - current pref values from the Redux store
  * @returns {string[]} ordered array of widget IDs
@@ -593,11 +595,11 @@ export function resolveWidgetOrder(prefs) {
   if (userOrder) {
     return getWidgetOrder(userOrder);
   }
-  const trainhopOrder = prefs.trainhopConfig?.widgets?.order;
-  if (trainhopOrder) {
-    return getWidgetOrder(trainhopOrder);
-  }
-  return getWidgetOrder(null);
+  const trainhopOrder = [
+    prefs.trainhopConfig?.widgetOrder?.order,
+    prefs.trainhopConfig?.widgets?.order,
+  ].find(order => typeof order === "string" && order);
+  return getWidgetOrder(trainhopOrder);
 }
 
 /**
@@ -766,9 +768,63 @@ export function resolveFrameVariant(widget, variant) {
   return widget?.frameVariants?.includes(variant) ? variant : undefined;
 }
 
+export const LINK_ID_MAX_LENGTH = 16;
+
+let warnedLinkId = false;
+
+/**
+ * Returns whether a link_id is already in the form normalizeLinkId keeps: one
+ * of allowedIds, or a token of at most LINK_ID_MAX_LENGTH characters with at
+ * most two digits.
+ *
+ * @param {string} value
+ * @param {string[]} [allowedIds] - the widget's frameUserEvents.link_open
+ * @returns {boolean}
+ */
+function isNormalizedLinkId(value, allowedIds = []) {
+  return (
+    allowedIds.includes(value) ||
+    (/^[a-z0-9][a-z0-9_]*$/.test(value) &&
+      value.length <= LINK_ID_MAX_LENGTH &&
+      (value.match(/\d/g) ?? []).length <= 2)
+  );
+}
+
+/**
+ * Returns the action_value to record for a link_open's link_id. The id is
+ * trimmed, lowercased and has its spaces and dashes turned into underscores.
+ * It is kept when the widget lists it in frameUserEvents.link_open, or when it
+ * is a token of at most LINK_ID_MAX_LENGTH characters with at most two digits.
+ * Anything else (a URL, a UUID, a hash, an account, a date) is recorded as
+ * "other": the open still counts, without its id. Warns once per page.
+ *
+ * @param {string} linkId
+ * @param {string[]} [allowedIds] - the widget's frameUserEvents.link_open
+ * @returns {string}
+ */
+export function normalizeLinkId(linkId, allowedIds = []) {
+  const value = linkId
+    .trim()
+    .toLowerCase()
+    .replace(/[\s-]+/g, "_");
+  if (isNormalizedLinkId(value, allowedIds)) {
+    return value;
+  }
+  if (!warnedLinkId) {
+    warnedLinkId = true;
+    // The id itself isn't logged, since it may be a URL or carry user data.
+    console.warn(
+      `A link_open link_id is not compatible with framed widget telemetry; expected a lowercase token of at most ${LINK_ID_MAX_LENGTH} characters with at most two digits. Recording "other".`
+    );
+  }
+  return "other";
+}
+
 /**
  * Returns whether a framed widget's telemetry user_event may be recorded: its
- * user_action and any action_value must be listed in frameUserEvents.
+ * user_action and any action_value must be listed in frameUserEvents. A
+ * link_open is recorded for every framed widget whose action_value is already
+ * in the form normalizeLinkId returns. It never warns.
  *
  * @param {object} widget - a WIDGET_REGISTRY entry
  * @param {{user_action: string, action_value?: string}} payload
@@ -778,6 +834,14 @@ export function isRecordedFrameUserEvent(
   widget,
   { user_action, action_value }
 ) {
+  if (user_action === "link_open") {
+    return (
+      !!widget?.framed &&
+      typeof action_value === "string" &&
+      (action_value === "other" ||
+        isNormalizedLinkId(action_value, widget.frameUserEvents?.link_open))
+    );
+  }
   const events = widget?.frameUserEvents;
   if (!events || !Object.hasOwn(events, user_action)) {
     return false;

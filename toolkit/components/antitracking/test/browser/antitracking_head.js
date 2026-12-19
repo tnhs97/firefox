@@ -285,7 +285,8 @@ this.AntiTracking = {
       }
 
       // Phase 2: Here we want to test that a third-party context doesn't
-      // get blocked with when the same origin is opened through window.open().
+      // get blocked when the same origin is opened through window.open() and
+      // the opened window is interacted with.
       if (windowOpenTest) {
         this._createWindowOpenTask(
           name,
@@ -1079,6 +1080,7 @@ this.AntiTracking = {
             page: pageURL,
             blockingCallback: blockingCallback.toString(),
             nonBlockingCallback: nonBlockingCallback.toString(),
+            expectStorageAccess: gFeatures != "noopener",
             iframeSandbox,
             iframeAllow,
           },
@@ -1088,7 +1090,10 @@ this.AntiTracking = {
             let ifr = content.document.createElement("iframe");
             ifr.onload = function () {
               info("Sending code to the 3rd party content");
-              ifr.contentWindow.postMessage(obj, "*");
+              ifr.contentWindow.postMessage(
+                { ...obj, topOrigin: content.location.origin },
+                "*"
+              );
             };
             if (typeof obj.iframeSandbox == "string") {
               ifr.setAttribute("sandbox", obj.iframeSandbox);
@@ -1333,13 +1338,8 @@ this.AntiTracking = {
       promiseUIPerm = AntiTracking._waitUserInteractionPerm();
 
       // We have to wait until the storage access permission is added. This has
-      // the same reason as above user-interaction permission. Note that there
-      // will be two storage access permission added due to the way how we
-      // trigger the heuristic. The first permission is added due to 'Opener'
-      // heuristic and the second one is due to 'Opener after user interaction'.
-      // The page we use to trigger the heuristic will trigger both heuristic,
-      // so we have to wait 2 permissions.
-      let promiseStorageAccessPerm = AntiTracking._waitStorageAccessPerm(2);
+      // the same reason as above user-interaction permission.
+      let promiseStorageAccessPerm = AntiTracking._waitStorageAccessPerm(1);
 
       await SpecialPowers.spawn(
         browser,
@@ -1347,7 +1347,6 @@ this.AntiTracking = {
           {
             page: TEST_3RD_PARTY_PAGE_UI,
             popup: TEST_POPUP_PAGE,
-            nonBlockingCallback: nonBlockingCallback.toString(),
             iframeSandbox,
             iframeAllow,
           },
@@ -1361,6 +1360,7 @@ this.AntiTracking = {
           if (typeof obj.iframeAllow == "string") {
             ifr.setAttribute("allow", obj.iframeAllow);
           }
+          ifr.id = "interactedIframe";
           ifr.src = obj.page;
           content.document.body.appendChild(ifr);
           await loading;
@@ -1387,6 +1387,18 @@ this.AntiTracking = {
 
           info("Let's wait for the window to be closed");
           await windowClosed;
+        }
+      );
+
+      // The heuristic grants the storage access asynchronously from the
+      // parent process, so wait for the permission before checking the access.
+      await promiseStorageAccessPerm;
+
+      await SpecialPowers.spawn(
+        browser,
+        [{ nonBlockingCallback: nonBlockingCallback.toString() }],
+        async function (obj) {
+          let ifr = content.document.getElementById("interactedIframe");
 
           info(
             "The 3rd party content should now have access to first party storage."
@@ -1419,10 +1431,9 @@ this.AntiTracking = {
         }
       );
 
-      // Explicitly wait the user-interaction and storage access permission
-      // before we do the cleanup.
+      // Explicitly wait the user-interaction permission before we do the
+      // cleanup.
       await promiseUIPerm;
-      await promiseStorageAccessPerm;
 
       info("Removing the tab");
       BrowserTestUtils.removeTab(tab);
@@ -1433,47 +1444,67 @@ this.AntiTracking = {
     });
   },
 
+  // Classifies thirdPartyDomainURI as a third-party resource of topPage, like
+  // the loads of the test, so that exception lists for topPage apply.
   async _isThirdPartyPageClassifiedAsTracker(topPage, thirdPartyDomainURI) {
-    let channel;
-    await new Promise((resolve, reject) => {
-      channel = NetUtil.newChannel({
-        uri: thirdPartyDomainURI,
-        loadingPrincipal: Services.scriptSecurityManager.createContentPrincipal(
-          thirdPartyDomainURI,
-          {}
-        ),
-        securityFlags:
-          Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL,
-        contentPolicyType: Ci.nsIContentPolicy.TYPE_OTHER,
-      });
+    const CLASSIFIER_BLOCK_ERRORS = [
+      Cr.NS_ERROR_TRACKING_URI,
+      Cr.NS_ERROR_FINGERPRINTING_URI,
+      Cr.NS_ERROR_CRYPTOMINING_URI,
+      Cr.NS_ERROR_SOCIALTRACKING_URI,
+      Cr.NS_ERROR_EMAILTRACKING_URI,
+    ];
+    let topPageURI = Services.io.newURI(topPage);
+    let channel = NetUtil.newChannel({
+      uri: thirdPartyDomainURI,
+      loadingPrincipal: Services.scriptSecurityManager.createContentPrincipal(
+        thirdPartyDomainURI,
+        {}
+      ),
+      securityFlags: Ci.nsILoadInfo.SEC_ALLOW_CROSS_ORIGIN_SEC_CONTEXT_IS_NULL,
+      contentPolicyType: Ci.nsIContentPolicy.TYPE_OTHER,
+    });
 
-      channel
-        .QueryInterface(Ci.nsIHttpChannelInternal)
-        .setTopWindowURIIfUnknown(Services.io.newURI(topPage));
+    // Without a browsing context, the channel is third-party to the top-level
+    // window when it is third-party to the partition key.
+    channel.loadInfo.cookieJarSettings.initWithURI(topPageURI, false);
+    channel
+      .QueryInterface(Ci.nsIHttpChannelInternal)
+      .setTopWindowURIIfUnknown(topPageURI);
 
-      function Listener() {}
-      Listener.prototype = {
+    return new Promise((resolve, reject) => {
+      channel.asyncOpen({
         onStartRequest() {},
         onDataAvailable(request, stream, off, cnt) {
           // Consume the data to prevent hitting the assertion.
           NetUtil.readInputStreamToString(stream, cnt);
         },
-        onStopRequest(request) {
-          let status = request.QueryInterface(Ci.nsIHttpChannel).responseStatus;
-          if (status == 200) {
-            resolve();
-          } else {
-            reject();
+        onStopRequest(request, status) {
+          // A load blocked by tracking protection is classified.
+          if (CLASSIFIER_BLOCK_ERRORS.includes(status)) {
+            resolve(true);
+            return;
           }
+          if (
+            !Components.isSuccessCode(status) ||
+            request.QueryInterface(Ci.nsIHttpChannel).responseStatus != 200
+          ) {
+            reject(
+              new Error(
+                `Failed to load ${thirdPartyDomainURI.spec}: status 0x${status.toString(16)}`
+              )
+            );
+            return;
+          }
+          resolve(
+            !!(
+              request.QueryInterface(Ci.nsIClassifiedChannel)
+                .classificationFlags &
+              Ci.nsIClassifiedChannel.CLASSIFIED_ANY_BASIC_TRACKING
+            )
+          );
         },
-      };
-      let listener = new Listener();
-      channel.asyncOpen(listener);
+      });
     });
-
-    return !!(
-      channel.QueryInterface(Ci.nsIClassifiedChannel).classificationFlags &
-      Ci.nsIClassifiedChannel.CLASSIFIED_ANY_BASIC_TRACKING
-    );
   },
 };

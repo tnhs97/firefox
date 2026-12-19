@@ -675,34 +675,6 @@ where
             Component::Class(ref class) if quirks_mode != QuirksMode::Quirks => {
                 class.precomputed_hash()
             },
-            Component::AttributeInNoNamespace { ref local_name, .. }
-                if Impl::should_collect_attr_hash(local_name) =>
-            {
-                // AttributeInNoNamespace is only used when local_name ==
-                // local_name_lower.
-                local_name.precomputed_hash()
-            },
-            Component::AttributeInNoNamespaceExists {
-                ref local_name,
-                ref local_name_lower,
-                ..
-            } => {
-                // Only insert the local-name into the filter if it's all
-                // lowercase.  Otherwise we would need to test both hashes, and
-                // our data structures aren't really set up for that.
-                if local_name != local_name_lower || !Impl::should_collect_attr_hash(local_name) {
-                    continue;
-                }
-                local_name.precomputed_hash()
-            },
-            Component::AttributeOther(ref selector) => {
-                if selector.local_name != selector.local_name_lower
-                    || !Impl::should_collect_attr_hash(&selector.local_name)
-                {
-                    continue;
-                }
-                selector.local_name.precomputed_hash()
-            },
             Component::Is(ref list) | Component::Where(ref list) => {
                 // :where and :is OR their selectors, so we can't put any hash
                 // in the filter if there's more than one selector, as that'd
@@ -721,7 +693,15 @@ where
                 }
                 continue;
             },
-            _ => continue,
+            _ => match component.attribute_local_names() {
+                // Like for local names, only insert all-lowercase attribute names.
+                Some((name, lower_name))
+                    if name == lower_name && Impl::should_collect_attr_hash(name) =>
+                {
+                    name.precomputed_hash()
+                },
+                _ => continue,
+            },
         };
 
         hashes[*len] = hash & BLOOM_HASH_MASK;
@@ -828,6 +808,34 @@ impl MatchesFeaturelessHost {
     #[inline]
     pub fn may_match(self) -> bool {
         !matches!(self, Self::Never)
+    }
+}
+
+/// Whether a :scope selector can match a featureless host element.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum ScopeMatchesFeaturelessHost {
+    No,
+    Maybe,
+    Yes,
+}
+
+impl From<bool> for ScopeMatchesFeaturelessHost {
+    fn from(value: bool) -> Self {
+        if value { Self::Yes } else { Self::No }
+    }
+}
+
+/// Whether an anchor of the relative selector can match a featureless host element.
+#[derive(Clone, Copy, Hash, Default, PartialEq, Eq)]
+pub enum RelativeSelectorAnchorMatchesFeaturelessHost {
+    #[default]
+    No,
+    Yes,
+}
+
+impl From<bool> for RelativeSelectorAnchorMatchesFeaturelessHost {
+    fn from(value: bool) -> Self {
+        if value { Self::Yes } else { Self::No }
     }
 }
 
@@ -1003,7 +1011,7 @@ impl<Impl: SelectorImpl> Selector<Impl> {
     #[inline]
     pub fn matches_featureless_host(
         &self,
-        scope_matches_featureless_host: bool,
+        scope_matches_featureless_host: ScopeMatchesFeaturelessHost,
     ) -> MatchesFeaturelessHost {
         let flags = self.flags();
         if !flags.intersects(SelectorFlags::HAS_HOST | SelectorFlags::HAS_SCOPE) {
@@ -1027,6 +1035,7 @@ impl<Impl: SelectorImpl> Selector<Impl> {
         let compound_matches = crate::matching::compound_matches_featureless_host(
             &mut iter,
             scope_matches_featureless_host,
+            RelativeSelectorAnchorMatchesFeaturelessHost::No,
         );
         if iter.next_sequence().is_some() {
             return MatchesFeaturelessHost::Never;
@@ -2194,6 +2203,24 @@ impl<Impl: SelectorImpl> Component<Impl> {
     pub fn as_combinator(&self) -> Option<Combinator> {
         match *self {
             Component::Combinator(c) => Some(c),
+            _ => None,
+        }
+    }
+
+    /// Returns the local name of the attribute this selects on and its ASCII-lowercase version, if
+    /// this is an attribute selector.
+    pub fn attribute_local_names(&self) -> Option<(&Impl::LocalName, &Impl::LocalName)> {
+        match *self {
+            Component::AttributeInNoNamespaceExists {
+                ref local_name,
+                ref local_name_lower,
+            } => Some((local_name, local_name_lower)),
+            Component::AttributeInNoNamespace { ref local_name, .. } => {
+                Some((local_name, local_name))
+            },
+            Component::AttributeOther(ref selector) => {
+                Some((&selector.local_name, &selector.local_name_lower))
+            },
             _ => None,
         }
     }

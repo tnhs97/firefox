@@ -141,7 +141,6 @@ class MacroAssemblerRiscv64 : public Assembler {
   MoveResolver moveResolver_;
 
   static bool SupportsFloatingPoint() { return true; }
-  static bool SupportsUnalignedAccesses() { return true; }
   static bool SupportsFastUnalignedFPAccesses() { return true; }
   static bool SupportsFloat64To16() { return HasZfhminExtension(); }
   static bool SupportsFloat32To16() { return HasZfhminExtension(); }
@@ -194,11 +193,18 @@ class MacroAssemblerRiscv64 : public Assembler {
   // immediates
   BufferOffset ma_liPatchable(Register dest, Imm32 imm);
   BufferOffset ma_liPatchable(Register dest, ImmPtr imm) {
-    return li_ptr(dest, uintptr_t(imm.value));
+    int64_t value = int64_t(uintptr_t(imm.value));
+    if (RVFlags::HasSmallAddressSpace() && IsShortLiPtrImmediate(value)) {
+      return li_ptr_short(dest, value);
+    }
+    return li_ptr(dest, value);
   }
   // Use the shorter li_ptr when the value fits, as pointers and placeholders
   // such as -1 do. Any value patched in later must fit too.
   BufferOffset ma_liPatchable(Register dest, ImmWord imm) {
+    if (RVFlags::HasSmallAddressSpace() && IsShortLiPtrImmediate(imm.value)) {
+      return li_ptr_short(dest, imm.value);
+    }
     if (IsLiPtrImmediate(imm.value)) {
       return li_ptr(dest, imm.value);
     }
@@ -1316,7 +1322,7 @@ class MacroAssemblerRiscv64Compat : public MacroAssemblerRiscv64 {
 
   void convertUInt64ToDouble(Register src, FloatRegister dest);
 
-  void breakpoint(uint32_t value = 0);
+  void resumableBreakpoint(uint32_t value = 0);
   void crash();
 
   void checkStackAlignment() {
@@ -1326,7 +1332,7 @@ class MacroAssemblerRiscv64Compat : public MacroAssemblerRiscv64 {
     Register scratch = temps.Acquire();
     andi(scratch, sp, ABIStackAlignment - 1);
     ma_b(scratch, zero, &aligned, Equal, ShortJump);
-    breakpoint();
+    crash();
     bind(&aligned);
 #endif
   };

@@ -200,6 +200,21 @@ def test_build_kwargs_with_binary_or_address(
         expected_driver_args.assert_keys_not_in(built_kwargs)
 
 
+@pytest.mark.parametrize("port", [0, 2829])
+def test_build_kwargs_with_custom_port(expected_driver_args, build_kwargs_using, port):
+    built_kwargs = build_kwargs_using({
+        "binary": "/path/to/firefox",
+        "port": port,
+        "emulator": None,
+    })
+    expected_driver_args.update({
+        "bin": "/path/to/firefox",
+        "host": "127.0.0.1",
+        "port": port,
+    })
+    expected_driver_args.assert_matches(built_kwargs)
+
+
 @pytest.mark.parametrize("address", ["host:123", None])
 @pytest.mark.parametrize("emulator", [True, False, None])
 def test_build_kwargs_with_emulator_or_address(
@@ -325,6 +340,59 @@ def test_run_test_set_resets_test_group_on_error(runner, mock_marionette):
             ])
 
     assert mock_marionette.test_group is None
+
+
+def test_run_test_set_ends_group_on_error(runner, mock_marionette):
+    runner.logger.reset_mock()
+    with patch.multiple(
+        runner, run_test=Mock(side_effect=Exception("boom")), marionette=mock_marionette
+    ):
+        with pytest.raises(Exception, match="boom"):
+            runner.run_test_set([
+                {"filepath": "a", "expected": "pass", "group": "manifest1.toml"}
+            ])
+
+    runner.logger.group_end.assert_called_once_with(name="manifest1.toml")
+
+
+@pytest.mark.parametrize(
+    "method,error",
+    [
+        ("run_test", Exception("boom")),
+        ("run_test", KeyboardInterrupt()),
+        ("_print_summary", Exception("boom")),
+    ],
+)
+def test_run_tests_ends_suite_on_error(mock_runner, method, error):
+    mock_runner.logger.reset_mock()
+    with patch.object(mock_runner, method, side_effect=error):
+        with pytest.raises(type(error)):
+            mock_runner.run_tests(["test_fake_thing.py"])
+
+    actions = [call[0] for call in mock_runner.logger.method_calls]
+    assert actions.count("suite_end") == 1
+    assert (
+        actions.index("suite_start")
+        < actions.index("group_start")
+        < actions.index("group_end")
+        < actions.index("suite_end")
+    )
+
+
+@pytest.mark.parametrize(
+    "interruption,raised",
+    [(None, Exception), (KeyboardInterrupt(), KeyboardInterrupt)],
+)
+def test_run_tests_cleans_up_when_suite_end_fails(mock_runner, interruption, raised):
+    with patch.object(mock_runner, "run_test", side_effect=interruption):
+        with patch.object(
+            mock_runner.logger, "suite_end", side_effect=Exception("boom")
+        ):
+            with pytest.raises(raised):
+                mock_runner.run_tests(["test_fake_thing.py"])
+
+    assert mock_runner.marionette is None
+    assert mock_runner.fixture_servers == {}
 
 
 @pytest.mark.parametrize("has_crashed", [True, False])

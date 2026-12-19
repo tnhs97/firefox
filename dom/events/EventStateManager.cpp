@@ -2795,6 +2795,13 @@ void EventStateManager::MaybeDispatchPointerCancel(
 
 bool EventStateManager::IsEventOutsideDragThreshold(
     const WidgetInputEvent& aEvent) const {
+  const LayoutDeviceIntPoint pt =
+      aEvent.mWidget->WidgetToScreenOffset() + GetEventRefPoint(aEvent);
+  return IsOutsideDragThreshold(pt - mGestureDownPoint);
+}
+
+bool EventStateManager::IsOutsideDragThreshold(
+    const LayoutDeviceIntPoint& aDistance) {
   static int32_t sPixelThresholdX = 0;
   static int32_t sPixelThresholdY = 0;
 
@@ -2811,11 +2818,8 @@ bool EventStateManager::IsEventOutsideDragThreshold(
     }
   }
 
-  LayoutDeviceIntPoint pt =
-      aEvent.mWidget->WidgetToScreenOffset() + GetEventRefPoint(aEvent);
-  LayoutDeviceIntPoint distance = pt - mGestureDownPoint;
-  return Abs(distance.x) > sPixelThresholdX ||
-         Abs(distance.y) > sPixelThresholdY;
+  return Abs(aDistance.x) > sPixelThresholdX ||
+         Abs(aDistance.y) > sPixelThresholdY;
 }
 
 //
@@ -7299,7 +7303,7 @@ nsresult EventStateManager::DoContentCommandEvent(
       cmd = "cmd_pasteTransferable";
       break;
     case eContentCommandLookUpDictionary:
-      cmd = "cmd_lookUpDictionary";
+      cmd = "cmd_lookUpDictionaryAtPoint";
       break;
     default:
       return NS_ERROR_NOT_IMPLEMENTED;

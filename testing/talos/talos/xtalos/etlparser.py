@@ -10,6 +10,7 @@ import re
 import shutil
 import subprocess
 import sys
+from pathlib import Path
 
 from talos.xtalos import xtalos
 
@@ -58,7 +59,7 @@ def uploadFile(filename):
     mud = os.environ.get("MOZ_UPLOAD_DIR", None)
     if mud:
         print(f"uploading raw file {filename} via blobber")
-        mud_filename = os.path.join(mud, filename)
+        mud_filename = Path(mud, filename)
         shutil.copyfile(filename, f"{mud_filename}.log")
 
 
@@ -296,7 +297,7 @@ def updateStage(row, stage):
 def loadAllowlist(filename):
     if not filename:
         return
-    if not os.path.exists(filename):
+    if not Path(filename).exists():
         print(f"Warning: xperf allowlist {filename} was not found")
         return
     lines = open(filename).readlines()
@@ -322,7 +323,7 @@ def checkAllowlist(filename, allowlist):
         return False
     if filename in allowlist[0]:
         return True
-    if os.path.dirname(filename) in allowlist[1]:
+    if os.path.dirname(filename) in allowlist[1]:  # noqa: PTH120
         return True
     head = filename
     while len(head) > 3:  # Length 3 implies root directory, e.g. C:\
@@ -332,7 +333,7 @@ def checkAllowlist(filename, allowlist):
     return False
 
 
-def etlparser(
+def etlparser(  # noqa: PLR0912, PLR0913
     xperf_path,
     etl_filename,
     processID,
@@ -380,8 +381,12 @@ def etlparser(
     for cntr in sorted(io.keys()):
         output += f"{', '.join(cntr)}, {io[cntr]}\n"
     if outputFile:
-        base, ext = os.path.splitext(outputFile)
-        fname = f"{base}_thread_stats{ext}"
+        output_path = Path(outputFile)
+        fname = str(
+            output_path.with_name(
+                f"{output_path.stem}_thread_stats{output_path.suffix}"
+            )
+        )
         with open(fname, "w") as f:
             f.write(output)
 
@@ -440,13 +445,13 @@ def etlparser(
     # filter out acceptable files/ranges
     allowlist_path = None
     wl_temp = {}
-    dirname = os.path.dirname(__file__)
-    if os.path.exists(os.path.join(dirname, "xperf_allowlist.json")):
-        allowlist_path = os.path.join(dirname, "xperf_allowlist.json")
-    elif os.path.exists(os.path.join(dirname, "xtalos")) and os.path.exists(
-        os.path.join(dirname, "xtalos", "xperf_allowlist.json")
-    ):
-        allowlist_path = os.path.join(dirname, "xtalos", "xperf_allowlist.json")
+    dirname = Path(__file__).parent
+    if (dirname / "xperf_allowlist.json").exists():
+        allowlist_path = dirname / "xperf_allowlist.json"
+    elif (dirname / "xtalos").exists() and (
+        dirname / "xtalos" / "xperf_allowlist.json"
+    ).exists():
+        allowlist_path = dirname / "xtalos" / "xperf_allowlist.json"
 
     wl_temp = {}
     if allowlist_path:
@@ -457,7 +462,7 @@ def etlparser(
     # We depend on it for dependentlibs.list to ignore files required for
     # normal startup.
     if approot:
-        if os.path.exists(f"{approot}\\dependentlibs.list"):
+        if Path(f"{approot}\\dependentlibs.list").exists():
             with open(f"{approot}\\dependentlibs.list") as fhandle:
                 libs = fhandle.readlines()
 
@@ -559,7 +564,7 @@ def etlparser(
 
 
 def etlparser_from_config(config_file, **kwargs):
-    """start from a YAML config file"""
+    """start from a JSON config file"""
 
     # option defaults
     args = {
@@ -575,7 +580,7 @@ def etlparser_from_config(config_file, **kwargs):
     }
     args.update(kwargs)
 
-    # override from YAML config file
+    # override from JSON config file
     args = xtalos.options_from_config(args, config_file)
 
     # ensure process ID is given
@@ -583,7 +588,7 @@ def etlparser_from_config(config_file, **kwargs):
         raise xtalos.XTalosError("No process ID option given")
 
     # ensure path to xperf given
-    if not os.path.exists(args["xperf_path"]):
+    if not Path(args["xperf_path"]).exists():
         raise xtalos.XTalosError(
             f"ERROR: xperf_path '{args['xperf_path']}' does not exist"
         )

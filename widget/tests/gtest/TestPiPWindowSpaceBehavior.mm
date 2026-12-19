@@ -60,6 +60,9 @@ TEST(PiPWindowSpaceBehavior, PlayerIsConfiguredToFloatOverFullscreenSpaces)
   NSWindow* native = window->GetCocoaWindow();
   ASSERT_NE(nullptr, native);
 
+  // What the macfloatsoverfullscreen attribute on player.xhtml asks for.
+  window->SetFloatsOverFullscreenApplications();
+
   EXPECT_TRUE([native isKindOfClass:[BaseWindow class]])
       << "the player is an ordinary BaseWindow, not a panel";
   EXPECT_TRUE(native.styleMask & NSWindowStyleMaskNonactivatingPanel)
@@ -97,6 +100,38 @@ TEST(PiPWindowSpaceBehavior, OrdinaryWindowsAreUnchanged)
       << "only the player should be nonactivating";
 
   window->Destroy();
+}
+
+static void CheckMenuPopupNonactivating(bool aParentFloats) {
+  RefPtr<nsCocoaWindow> parent = CreateWindow(PiPType::NoPiP);
+  ASSERT_NE(nullptr, parent);
+  if (aParentFloats) {
+    parent->SetFloatsOverFullscreenApplications();
+  }
+  parent->Show(true);
+
+  RefPtr<nsCocoaWindow> popup = new nsCocoaWindow();
+  InitData initData;
+  initData.mWindowType = WindowType::Popup;
+  initData.mPopupHint = PopupType::Menu;
+  ASSERT_EQ(NS_OK,
+            popup->Create(parent, DesktopIntRect(10, 10, 100, 100), initData));
+  popup->Show(true);
+  EXPECT_EQ(aParentFloats, (popup->GetCocoaWindow().styleMask &
+                            NSWindowStyleMaskNonactivatingPanel) != 0);
+
+  popup->Destroy();
+  parent->Destroy();
+}
+
+TEST(PiPWindowSpaceBehavior, PopupsOfFloatingWindowsAreNonactivating)
+{
+  CheckMenuPopupNonactivating(/* aParentFloats */ true);
+}
+
+TEST(PiPWindowSpaceBehavior, PopupsOfOrdinaryWindowsAreUnchanged)
+{
+  CheckMenuPopupNonactivating(/* aParentFloats */ false);
 }
 
 }  // namespace

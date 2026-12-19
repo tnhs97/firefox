@@ -8,6 +8,7 @@
 #include "Units.h"
 #include "nsISupportsImpl.h"
 
+class nsINode;
 class nsIURI;
 class nsIFrame;
 class nsMenuPopupFrame;
@@ -37,6 +38,14 @@ class NativeMenu {
 
   // Given a <menu> or <menuitem> element, get the relevant icon's URI.
   static NativeMenuIcon GetIcon(dom::Element&);
+
+  // Given the image of an icon, get the <menu> or <menuitem> element whose
+  // icon it is (see GetIcon()), or null if it is not the icon of one.
+  static dom::Element* GetIconOwner(const nsINode&);
+
+  // Updates the items of aPopup which have a command from their command
+  // element. Call it after popupshowing was fired on aPopup and not canceled.
+  static void DidFirePopupShowing(dom::Element& aPopup);
 
   // Show this menu anchored to the specified rect and position.
   // This call assumes that the popupshowing event for the root popup has

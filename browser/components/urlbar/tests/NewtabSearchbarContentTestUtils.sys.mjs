@@ -10,10 +10,11 @@ ChromeUtils.defineESModuleGetters(lazy, {
 });
 
 /**
- * Drives the `<moz-urlbar>` that New Tab's component registry mounts on
- * about:newtab. The element lives in the page's realm in a privilegedabout
- * content process, so this runs in a `SpecialPowers.spawn` task there, where
- * the element is reachable without crossing a process boundary.
+ * Drives the `<moz-newtab-searchbar>` that New Tab's component registry mounts
+ * on about:newtab, or the `<moz-urlbar>` on about:privatebrowsing. The element
+ * lives in the page's realm in a privilegedabout content process, so this runs
+ * in a `SpecialPowers.spawn` task there, where the element is reachable without
+ * crossing a process boundary.
  * `NewtabSearchbarTestUtils` is the parent-side facade tests call; this is what it
  * forwards to.
  *
@@ -24,7 +25,11 @@ class NewtabContentTestUtils extends UrlbarInputBaseTestUtils {
   constructor() {
     // An Xray hides the element's plain JS properties, and the waiver
     // propagates through every property read off it.
-    super(win => Cu.waiveXrays(win.document.querySelector("moz-urlbar")));
+    super(win =>
+      Cu.waiveXrays(
+        win.document.querySelector("moz-newtab-searchbar, moz-urlbar")
+      )
+    );
   }
 
   /**

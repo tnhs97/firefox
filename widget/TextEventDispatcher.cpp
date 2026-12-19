@@ -906,10 +906,11 @@ nsresult TextEventDispatcher::NotifyIME(
         MOZ_ASSERT(!IsHandlingComposition());
       }
       break;
-    case NOTIFY_IME_OF_SELECTION_CHANGE:
-      if (mHasFocus && aIMENotification.mSelectionChangeData.HasRange()) {
+    case NOTIFY_IME_OF_CONTENT_CHANGE:
+      if (mHasFocus && aIMENotification.mSelectionChangeData.isSome() &&
+          aIMENotification.mSelectionChangeData->HasRange()) {
         mWritingMode =
-            Some(aIMENotification.mSelectionChangeData.GetWritingMode());
+            Some(aIMENotification.mSelectionChangeData->GetWritingMode());
       }
       break;
     default:
@@ -1101,6 +1102,8 @@ bool TextEventDispatcher::DispatchKeyboardEventInternal(
     keyEvent.SetCharCode(static_cast<uint32_t>(ch));
     if (aMessage == eKeyPress) {
       // keyCode of eKeyPress events of printable keys should be always 0.
+      // Keep it only for the first eKeyPress event of the key press.
+      keyEvent.mPseudoKeyCode = aIndexOfKeypress ? 0 : keyEvent.mKeyCode;
       keyEvent.mKeyCode = 0;
       // eKeyPress events are dispatched for every character.
       // So, each key value of eKeyPress events should be a character.

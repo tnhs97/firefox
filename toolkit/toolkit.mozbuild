@@ -5,6 +5,7 @@
 include("/js/app.mozbuild")
 
 PYTHON_UNITTEST_MANIFESTS += [
+    "/browser/components/asrouter/content-src/schemas/test/python.toml",
     "/browser/components/newtab/test/python/python.toml",
     "/js/src/tests/test/python.toml",
     "/layout/tools/reftest/selftest/python.toml",
@@ -24,6 +25,8 @@ if CONFIG["COMPILE_ENVIRONMENT"]:
     DIRS += [
         "/config/external",
         "/security",
+        "/security/lockstore",
+        "/security/mls",
     ]
 
 if not CONFIG["MOZ_OVERRIDE_GKRUST"]:
@@ -110,10 +113,8 @@ DIRS += [
     "/layout",
     "/docshell",
     "/xpfe/appshell",
+    "/extensions/universalchardet",
 ]
-
-if CONFIG["MOZ_UNIVERSALCHARDET"]:
-    DIRS += ["/extensions/universalchardet"]
 
 if CONFIG["ACCESSIBILITY"]:
     DIRS += ["/accessible"]

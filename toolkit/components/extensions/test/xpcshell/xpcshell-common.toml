@@ -139,7 +139,6 @@ run-if = [
 skip-if = [
   "os == 'android'", # CP service is disabled on Android
 ]
-run-sequentially = ["true"] # node server exceptions dont replay well
 
 ["test_ext_captivePortal_url.js"]
 # As with test_captive_portal_service.js, we use the same limits here.
@@ -149,7 +148,6 @@ run-if = [
 skip-if = [
   "os == 'android'", # CP service is disabled on Android,
 ]
-run-sequentially = ["true"] # node server exceptions dont replay well
 
 ["test_ext_content_security_policy.js"]
 
@@ -414,6 +412,8 @@ skip-if = [
 
 ["test_ext_extensionSettingsStore.js"]
 
+["test_ext_extensionSettingsStore_shutdown.js"]
+
 ["test_ext_extension_content_telemetry.js"]
 
 ["test_ext_extension_page_navigated.js"]
@@ -485,10 +485,6 @@ run-if = [
 ]
 
 ["test_ext_permissions_api.js"]
-run-sequentially = [
-  "os == 'mac'", # frequent parallel fail on Mac
-  "os == 'linux'", # frequent parallel fail on Linux
-]
 run-if = [
   "appname != 'thunderbird'",
 ]
@@ -560,7 +556,6 @@ skip-if = [
 ]
 
 ["test_ext_proxy_socks.js"]
-run-sequentially = ["true"] # TCPServerSocket fails otherwise
 
 ["test_ext_proxy_speculative.js"]
 
@@ -873,6 +868,8 @@ run-if = [
 skip-if = [
   "os == 'android'", # bug 1683159
 ]
+
+["test_ext_webRequest_streaming_upload.js"]
 
 ["test_ext_webRequest_style_cache.js"]
 

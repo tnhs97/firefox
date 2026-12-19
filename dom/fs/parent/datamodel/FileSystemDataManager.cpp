@@ -24,6 +24,7 @@
 #include "mozilla/StaticPtr.h"
 #include "mozilla/dom/FileSystemLog.h"
 #include "mozilla/dom/FileSystemManagerParent.h"
+#include "mozilla/dom/FileSystemSnapshotGroup.h"
 #include "mozilla/dom/QMResult.h"
 #include "mozilla/dom/quota/ClientDirectoryLock.h"
 #include "mozilla/dom/quota/ClientImpl.h"
@@ -397,6 +398,24 @@ RefPtr<BoolPromise> FileSystemDataManager::OnClose() {
   return mClosePromiseHolder.Ensure(__func__);
 }
 
+Result<quota::WriteLease, nsresult> FileSystemDataManager::AcquireWriteLease() {
+  MOZ_DIAGNOSTIC_ASSERT(mIOTaskQueue->IsOnCurrentThread());
+  MOZ_ASSERT(mDirectoryLockId >= 0);
+  MOZ_ASSERT(mDatabaseManager);
+
+  auto* quotaManager = quota::QuotaManager::Get();
+  QM_TRY(OkIf(quotaManager), Err(NS_ERROR_ILLEGAL_DURING_SHUTDOWN));
+
+  // Blocks this queue task until quota IO has recorded the dirty flag, so
+  // later requests on the queue cannot overtake this one. This queue runs on
+  // the stream transport pool, which no quota IO work waits on, and
+  // AcquireWriteLeaseSync asserts we are not on a thread quota IO waits on.
+  // BeginClose drains this queue before releasing the directory lock and
+  // removing the data manager, and QuotaManager::Shutdown joins its IO thread
+  // only after all clients have finished.
+  return quotaManager->AcquireWriteLeaseSync(mOriginMetadata);
+}
+
 // Note: Input can be temporary or main file id
 Result<bool, QMResult> FileSystemDataManager::IsLocked(
     const FileId& aFileId) const {
@@ -465,6 +484,11 @@ void FileSystemDataManager::UnlockExclusive(const EntryId& aEntryId) {
   QM_TRY_INSPECT(const FileId& fileId, mDatabaseManager->GetFileId(aEntryId),
                  QM_VOID);
 
+  if (auto entry = mSnapshots.Lookup(fileId.Value());
+      entry && entry.Data()->IsEmpty()) {
+    entry.Remove();
+  }
+
   // On error, usage tracking remains on to prevent writes until usage is
   // updated successfully.
   QM_TRY(MOZ_TO_RESULT(mDatabaseManager->UpdateUsage(fileId)), QM_VOID);
@@ -510,7 +534,7 @@ Result<FileId, QMResult> FileSystemDataManager::LockShared(
 }
 
 // TODO: Improve reporting of failures, see bug 1840811.
-void FileSystemDataManager::UnlockShared(const EntryId& aEntryId,
+bool FileSystemDataManager::UnlockShared(const EntryId& aEntryId,
                                          const FileId& aFileId, bool aAbort) {
   const bool wasDeprecated = [&]() {
     // Someone recreated the file and put an exclusive lock on it
@@ -546,7 +570,7 @@ void FileSystemDataManager::UnlockShared(const EntryId& aEntryId,
 
     auto entry = mSharedLocks.Lookup(aEntryId);
     if (!entry) {
-      return;
+      return false;
     }
 
     MOZ_ASSERT(entry.Data() > 0);
@@ -571,11 +595,50 @@ void FileSystemDataManager::UnlockShared(const EntryId& aEntryId,
 
   // On error, usage tracking remains on to prevent writes until usage is
   // updated successfully.
-  QM_TRY(MOZ_TO_RESULT(mDatabaseManager->UpdateUsage(aFileId)), QM_VOID);
-  QM_TRY(MOZ_TO_RESULT(mDatabaseManager->EndUsageTracking(aFileId)), QM_VOID);
+  QM_TRY(MOZ_TO_RESULT(mDatabaseManager->UpdateUsage(aFileId)), false);
+  QM_TRY(MOZ_TO_RESULT(mDatabaseManager->EndUsageTracking(aFileId)), false);
+
+  // A commit replaces the main file the snapshots read.
+  if (!aAbort) {
+    if (auto oldFileId = mDatabaseManager->GetFileId(aEntryId);
+        oldFileId.isOk()) {
+      InvalidateSnapshots(oldFileId.inspect(),
+                          NS_ERROR_DOM_FILE_NOT_READABLE_ERR);
+    }
+  }
+
   QM_TRY(
       MOZ_TO_RESULT(mDatabaseManager->MergeFileId(aEntryId, aFileId, aAbort)),
-      QM_VOID);
+      false);
+  return aAbort;
+}
+
+RefPtr<SnapshotGroup> FileSystemDataManager::GetOrCreateSnapshotGroup(
+    const FileId& aFileId) {
+  MOZ_ASSERT(!aFileId.IsEmpty());
+
+  return mSnapshots.LookupOrInsertWith(
+      aFileId.Value(), []() { return MakeRefPtr<SnapshotGroup>(); });
+}
+
+void FileSystemDataManager::RegisterSnapshot(const FileId& aFileId,
+                                             RefPtr<SnapshotState> aState) {
+  MOZ_ASSERT(aState);
+
+  GetOrCreateSnapshotGroup(aFileId)->Add(std::move(aState));
+}
+
+void FileSystemDataManager::InvalidateSnapshots(const FileId& aFileId,
+                                                nsresult aStatus) {
+  auto entry = mSnapshots.Lookup(aFileId.Value());
+  if (!entry) {
+    return;
+  }
+
+  LOG_VERBOSE(("Invalidating snapshots"));
+  entry.Data()->Invalidate(aStatus);
+
+  entry.Remove();
 }
 
 void FileSystemDataManager::DeprecateSharedLocks(const EntryId& aEntryId,
@@ -638,28 +701,53 @@ RefPtr<BoolPromise> FileSystemDataManager::BeginOpen() {
   mQuotaManager
       ->OpenClientDirectory(
           {mOriginMetadata, mozilla::dom::quota::Client::FILESYSTEM})
-      ->Then(GetCurrentSerialEventTarget(), __func__,
-             [self = RefPtr<FileSystemDataManager>(this)](
-                 quota::QuotaManager::ClientDirectoryLockHandlePromise::
-                     ResolveOrRejectValue&& value) {
-               if (value.IsReject()) {
-                 return BoolPromise::CreateAndReject(value.RejectValue(),
-                                                     __func__);
-               }
+      ->Then(
+          GetCurrentSerialEventTarget(), __func__,
+          [self = RefPtr<FileSystemDataManager>(this)](
+              quota::QuotaManager::ClientDirectoryLockHandlePromise::
+                  ResolveOrRejectValue&& value) -> RefPtr<BoolPromise> {
+            if (value.IsReject()) {
+              return BoolPromise::CreateAndReject(value.RejectValue(),
+                                                  __func__);
+            }
 
-               self->mDirectoryLockHandle = std::move(value.ResolveValue());
+            self->mDirectoryLockHandle = std::move(value.ResolveValue());
 
-               MOZ_ASSERT(self->mDirectoryLockHandle->Id() >= 0);
-               self->mDirectoryLockId = self->mDirectoryLockHandle->Id();
+            MOZ_ASSERT(self->mDirectoryLockHandle->Id() >= 0);
+            self->mDirectoryLockId = self->mDirectoryLockHandle->Id();
 
-               if (self->mDirectoryLockHandle->Invalidated()) {
-                 return BoolPromise::CreateAndReject(NS_ERROR_ABORT, __func__);
-               }
+            if (self->mDirectoryLockHandle->Invalidated()) {
+              return BoolPromise::CreateAndReject(NS_ERROR_ABORT, __func__);
+            }
 
-               NotifyDatabaseWorkStarted();
+            NotifyDatabaseWorkStarted();
 
-               return BoolPromise::CreateAndResolve(true, __func__);
-             })
+            // Initializing the database below may write to it, so the
+            // origin must be marked dirty on disk first.
+            if (Maybe<quota::WriteLease> lease =
+                    self->mQuotaManager->TryAcquireWriteLease(
+                        self->mOriginMetadata)) {
+              self->mBackgroundThreadAccessible.Access()->mOpenWriteLease =
+                  std::move(*lease);
+              return BoolPromise::CreateAndResolve(true, __func__);
+            }
+
+            return self->mQuotaManager->AcquireWriteLease(self->mOriginMetadata)
+                ->Then(GetCurrentSerialEventTarget(), __func__,
+                       [self](quota::QuotaManager::WriteLeasePromise::
+                                  ResolveOrRejectValue&& aValue) {
+                         if (aValue.IsReject()) {
+                           return BoolPromise::CreateAndReject(
+                               aValue.RejectValue(), __func__);
+                         }
+
+                         self->mBackgroundThreadAccessible.Access()
+                             ->mOpenWriteLease =
+                             std::move(aValue.ResolveValue());
+
+                         return BoolPromise::CreateAndResolve(true, __func__);
+                       });
+          })
       ->Then(
           mQuotaManager->IOThread(), __func__,
           [self = RefPtr<FileSystemDataManager>(this)](
@@ -764,6 +852,9 @@ RefPtr<BoolPromise> FileSystemDataManager::BeginOpen() {
       ->Then(GetCurrentSerialEventTarget(), __func__,
              [self = RefPtr<FileSystemDataManager>(this)](
                  const BoolPromise::ResolveOrRejectValue& value) {
+               self->mBackgroundThreadAccessible.Access()->mOpenWriteLease =
+                   quota::WriteLease();
+
                if (value.IsReject()) {
                  self->mState = State::Initial;
 

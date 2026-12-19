@@ -125,6 +125,7 @@
 #else
 namespace mozilla {
 namespace dom {
+class AnonymousContentOptions;
 class BooleanOrImportNodeOptions;
 class ElementCreationOptionsOrString;
 }  // namespace dom
@@ -275,6 +276,7 @@ class NodeFilter;
 class NodeInfo;
 class NodeIterator;
 enum class OrientationType : uint8_t;
+struct ParseHTMLUnsafeOptions;
 enum class PopoverAttributeState : uint8_t;
 enum class SkipTransitionReason : uint8_t;
 enum class PrefersColorSchemeOverride : uint8_t;
@@ -367,7 +369,7 @@ class ResizeObserver;
 class ResizeObserverController;
 class PostMessageEvent;
 
-#define DEPRECATED_OPERATION(_op) e##_op,
+#define DEPRECATED_OPERATION(_op, ...) e##_op,
 enum class DeprecatedOperations : uint16_t {
 #include "nsDeprecatedOperationList.inc"
   eDeprecatedOperationCount
@@ -1460,7 +1462,8 @@ class Document : public nsINode,
    */
   nsresult GetSrcdocData(nsAString& aSrcdocData);
 
-  already_AddRefed<AnonymousContent> InsertAnonymousContent(ErrorResult&);
+  already_AddRefed<AnonymousContent> InsertAnonymousContent(
+      const AnonymousContentOptions& aOptions, ErrorResult&);
   void RemoveAnonymousContent(AnonymousContent&);
   nsTArray<RefPtr<AnonymousContent>>& GetAnonymousContents() {
     return mAnonymousContents;
@@ -2361,7 +2364,7 @@ class Document : public nsINode,
   // to document observers
   void RuleChanged(StyleSheet&, css::Rule*, const StyleRuleChange&);
   void RuleAdded(StyleSheet&, css::Rule&);
-  void RuleRemoved(StyleSheet&, css::Rule&);
+  void RuleWillBeRemoved(StyleSheet&, css::Rule&);
   void SheetCloned(StyleSheet&) {}
   void ImportRuleLoaded(StyleSheet&);
 
@@ -2949,6 +2952,9 @@ class Document : public nsINode,
       nsIURI* aURI, nsIReferrerInfo* aReferrerInfo, nsINode* aRequestingNode,
       ExternalResourceLoad** aPendingLoad);
 
+  // Returns whether we can load a particular external resource.
+  bool CanLoadExternalResource(nsIURI* aURI) const;
+
   /**
    * Enumerate the external resource documents associated with this document.
    * The enumerator callback should return CallState::Continue to continue
@@ -3035,10 +3041,9 @@ class Document : public nsINode,
    * Returns whether this document should perform image loads.
    */
   bool ShouldLoadImages() const {
-    // We check IsBeingUsedAsImage() so that SVG documents loaded as
+    // We check IsResourceDoc() so that SVG documents loaded as resources or
     // images can themselves have data: URL image references.
-    return IsCurrentActiveDocument() || IsBeingUsedAsImage() ||
-           IsStaticDocument();
+    return IsCurrentActiveDocument() || IsResourceDoc() || IsStaticDocument();
   }
 
   void SetHasPrintCallbacks() {
@@ -3467,6 +3472,7 @@ class Document : public nsINode,
   // Makes the images on this document capable of having their animation
   // active or suspended. An Image will animate as long as at least one of its
   // owning Documents needs it to animate; otherwise it can suspend.
+  bool ImageAnimationState() const { return mAnimatingImages; }
   void SetImageAnimationState(bool);
   void PropagateMediaFeatureChangeToTrackedImages(const MediaFeatureChange&);
 
@@ -3702,6 +3708,9 @@ class Document : public nsINode,
   already_AddRefed<Element> CreateXULElement(
       const nsAString& aTagName, const ElementCreationOptionsOrString& aOptions,
       ErrorResult& aRv);
+  nsINode* CreateElementAndAppendChildAt(
+      nsINode& aParentNode, const nsAString& aTagName,
+      const ElementCreationOptionsOrString& aOptions, ErrorResult& aRv);
   already_AddRefed<DocumentFragment> CreateDocumentFragment() const;
   already_AddRefed<nsTextNode> CreateTextNode(const nsAString& aData) const;
   already_AddRefed<nsTextNode> CreateEmptyTextNode() const;
@@ -3842,6 +3851,8 @@ class Document : public nsINode,
   void MozSetImageElement(const nsAString& aImageElementId, Element* aElement);
   nsIURI* GetDocumentURIObject() const;
   // Not const because all the fullscreen goop is not const
+  // Returns the Fluent message identifier, in FluentResourceFile::DOM, of the
+  // reason why fullscreen is not allowed, or nullptr.
   const char* GetFullscreenError(CallerType);
   bool FullscreenEnabled(CallerType aCallerType) {
     return !GetFullscreenError(aCallerType);
@@ -4203,6 +4214,10 @@ class Document : public nsINode,
   void ClearClipboardCopyTriggered() { mClipboardCopyTriggered = false; }
   void SetClipboardCopyTriggered() { mClipboardCopyTriggered = true; }
 
+  bool IsRunningExecCommandByContent() const {
+    return mIsRunningExecCommandByContent;
+  }
+
   // This should be called when this document receives events which are likely
   // to be user interaction with the document, rather than the byproduct of
   // interaction with the browser (i.e. a keypress to scroll the view port,
@@ -4312,10 +4327,6 @@ class Document : public nsINode,
   // determine whether some code is being called from a tracking script.
   void NoteScriptTrackingStatus(const nsACString& aURL,
                                 net::ClassificationFlags& aFlags);
-  // The JSContext passed to this method represents the context that we want to
-  // determine if it belongs to a tracker.
-  bool IsScriptTracking(JSContext* aCx) const;
-
   // Acquires the script tracking flags for the currently executing script. If
   // the currently executing script is not a tracker, it will return the
   // classification flags of the document.
@@ -6233,7 +6244,7 @@ class Document : public nsINode,
 
   MOZ_CAN_RUN_SCRIPT static already_AddRefed<Document> ParseHTMLUnsafe(
       GlobalObject& aGlobal, const TrustedHTMLOrString& aHTML,
-      const SetHTMLUnsafeOptions& aOptions, nsIPrincipal* aSubjectPrincipal,
+      const ParseHTMLUnsafeOptions& aOptions, nsIPrincipal* aSubjectPrincipal,
       ErrorResult& aError);
 
   static already_AddRefed<Document> ParseHTML(GlobalObject& aGlobal,

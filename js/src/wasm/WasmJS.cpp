@@ -76,6 +76,7 @@
 #include "gc/GCContext-inl.h"
 #include "gc/StableCellHasher-inl.h"
 #include "vm/ArrayBufferObject-inl.h"
+#include "vm/EnvironmentObject-inl.h"
 #include "vm/JSObject-inl.h"
 #include "vm/NativeObject-inl.h"
 #include "wasm/WasmInstance-inl.h"
@@ -1067,28 +1068,33 @@ bool js::WasmModuleExecute(JSContext* cx, Handle<ModuleObject*> record) {
         cx, &resolution.toObject().as<ResolvedBindingObject>());
     Rooted<ModuleObject*> resolvedModule(cx, resolvedBinding->module());
 
-    // TODO: The spec doesn't handle a namespace binding here,
-    // see https://github.com/WebAssembly/esm-integration/issues/127.
+    // Step 9.6. Let resolvedName be resolution.[[BindingName]].
+    // Step 9.7. If resolvedName is ~namespace~,
     if (resolvedBinding->isNamespace()) {
-      UniqueChars moduleNameQuoted = imp.module.toQuotedString(cx);
-      UniqueChars nameQuoted = imp.field.toQuotedString(cx);
-      if (!moduleNameQuoted || !nameQuoted) {
-        ReportOutOfMemory(cx);
+      // Step 9.7.1. Let v be GetModuleNamespace(resolvedModule).
+      Rooted<JSObject*> ns(
+          cx, GetOrCreateModuleNamespace(cx, resolvedModule,
+                                         resolvedBinding->namespacePhase()));
+      if (!ns) {
         return false;
       }
 
-      JS_ReportErrorNumberUTF8(cx, GetErrorMessage, nullptr,
-                               JSMSG_WASM_ESM_NAMESPACE_IMPORT,
-                               moduleNameQuoted.get(), nameQuoted.get());
-      return false;
+      // Step 9.7.2. Read an import value v of type importtype into imports.
+      RootedValue v(cx, ObjectValue(*ns));
+      if (!AppendImportValue(cx, imp, importTypeIndex, importCodeMeta, v,
+                             imports.address())) {
+        return false;
+      }
+
+      // Step 9.7.3. Continue.
+      continue;
     }
 
-    // Step 9.6. Let resolvedName be resolution.[[BindingName]].
     RootedId resolvedName(cx, AtomToId(resolvedBinding->bindingName()));
 
-    // Step 9.7. If resolvedModule is a WebAssembly Module Record,
+    // Step 9.8. If resolvedModule is a WebAssembly Module Record,
     if (resolvedModule->isWasmModule()) {
-      // Step 9.7.1. If resolvedModule.[[Instance]] is ~empty~, throw a
+      // Step 9.8.1. If resolvedModule.[[Instance]] is ~empty~, throw a
       //             LinkError exception.
       Rooted<JSObject*> resolvedInstance(cx, resolvedModule->wasmInstance());
       if (!resolvedInstance) {
@@ -1097,23 +1103,23 @@ bool js::WasmModuleExecute(JSContext* cx, Handle<ModuleObject*> record) {
         return false;
       }
 
-      // Step 9.7.2. Assert: resolvedModule.[[Instance]] is a WebAssembly
+      // Step 9.8.2. Assert: resolvedModule.[[Instance]] is a WebAssembly
       //             Instance object.
       MOZ_ASSERT(resolvedInstance->is<WasmInstanceObject>());
 
-      // Step 9.7.3. Assert: resolvedModule.[[ModuleSource]] is a WebAssembly
+      // Step 9.8.3. Assert: resolvedModule.[[ModuleSource]] is a WebAssembly
       //             Module object.
       MOZ_ASSERT(resolvedModule->moduleSource()->is<WasmModuleObject>());
 
-      // Step 9.7.4. Let importedInstance be resolvedModule.[[Instance]].
-      // (This was read into resolvedInstance in step 9.7.1)
+      // Step 9.8.4. Let importedInstance be resolvedModule.[[Instance]].
+      // (This was read into resolvedInstance in step 9.8.1)
 
-      // Step 9.7.5. Let importedCoreModule be
+      // Step 9.8.5. Let importedCoreModule be
       //             resolvedModule.[[ModuleSource]].[[Module]].
       Rooted<WasmModuleObject*> module(
           cx, &resolvedModule->moduleSource()->as<WasmModuleObject>());
 
-      // Step 9.7.6. Let externval be
+      // Step 9.8.6. Let externval be
       //             instance_export(importedInstance.[[Instance]],
       //             resolvedName).
       Rooted<JSObject*> instanceExports(
@@ -1125,10 +1131,10 @@ bool js::WasmModuleExecute(JSContext* cx, Handle<ModuleObject*> record) {
         return false;
       }
 
-      // Step 9.7.7. Assert: externval is not error.
+      // Step 9.8.7. Assert: externval is not error.
       MOZ_ASSERT(!externVal.isUndefined());
 
-      // Step 9.7.8. Assert: module_exports(importedCoreModule) contains an
+      // Step 9.8.8. Assert: module_exports(importedCoreModule) contains an
       //             element (resolvedName, type).
       const ModuleMetadata* resolvedModuleMeta = &module->module().moduleMeta();
       auto resolvedModuleType =
@@ -1154,10 +1160,10 @@ bool js::WasmModuleExecute(JSContext* cx, Handle<ModuleObject*> record) {
               resolvedNameUTF8);
       MOZ_ASSERT(externType);
 
-      // Step 9.7.9. Let externtype be the value of type for the element
+      // Step 9.8.9. Let externtype be the value of type for the element
       //             (resolvedName, type) in module_exports(importedCoreModule).
 
-      // Step 9.7.10. If importtype is not an extern subtype of externtype,
+      // Step 9.8.10. If importtype is not an extern subtype of externtype,
       //              throw a LinkError exception.
       if (!CoreExternType::matches(*externType, importType.type)) {
         UniqueChars moduleNameQuoted = imp.module.toQuotedString(cx);
@@ -1173,20 +1179,22 @@ bool js::WasmModuleExecute(JSContext* cx, Handle<ModuleObject*> record) {
         return false;
       }
 
-      // Step 9.7.11. Append externval to imports.
+      // Step 9.8.11. Append externval to imports.
       if (!AppendImportValue(cx, imp, importTypeIndex, importCodeMeta,
                              externVal, imports.address())) {
         return false;
       }
     } else {
-      // Step 9.8. Otherwise,
-      // Step 9.8.1. Let env be resolvedModule.[[Environment]].
+      // Step 9.9. Otherwise,
+      // Step 9.9.1. Let env be resolvedModule.[[Environment]].
       Rooted<ModuleEnvironmentObject*> env(cx, resolvedModule->environment());
       MOZ_ASSERT(env);
 
-      // Step 9.8.2. Let v be ? env.GetBindingValue(resolvedName, true).
+      // Step 9.9.2. Let v be ? env.GetBindingValue(resolvedName, true).
+      mozilla::Maybe<PropertyInfo> prop = env->lookup(cx, resolvedName);
+      MOZ_ASSERT(prop.isSome());
       RootedValue v(cx);
-      if (!GetProperty(cx, env, env, resolvedName, &v)) {
+      if (!env->getBindingValue(cx, prop->slot(), &v)) {
         return false;
       }
       if (v.isMagic(JS_UNINITIALIZED_LEXICAL)) {
@@ -1194,7 +1202,7 @@ bool js::WasmModuleExecute(JSContext* cx, Handle<ModuleObject*> record) {
         return false;
       }
 
-      // Step 9.8.3. Read an import value v of type importtype into imports.
+      // Step 9.9.3. Read an import value v of type importtype into imports.
       if (!AppendImportValue(cx, imp, importTypeIndex, importCodeMeta, v,
                              imports.address())) {
         return false;
@@ -1309,6 +1317,53 @@ bool js::WasmModuleExecute(JSContext* cx, Handle<ModuleObject*> record) {
 
   return true;
 }
+
+// https://webassembly.github.io/esm-integration/js-api/index.html#dom-webassembly-namespaceinstance
+static bool WebAssembly_namespaceInstance(JSContext* cx, unsigned argc,
+                                          Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+
+  // Step 1. If namespace is not a Module Namespace exotic object with a
+  //         [[Module]] internal slot, throw a TypeError exception.
+  JSObject* unwrapped = args.get(0).isObject()
+                            ? CheckedUnwrapStatic(&args[0].toObject())
+                            : nullptr;
+  if (!unwrapped || !unwrapped->is<ModuleNamespaceObject>()) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_WASM_ESM_BAD_NAMESPACE);
+    return false;
+  }
+
+  // Step 2. If namespace.[[Module]] is not a WebAssembly Module Record, throw
+  //         a TypeError exception.
+  // Step 3. Let module be namespace.[[Module]].
+  ModuleObject& module = unwrapped->as<ModuleNamespaceObject>().module();
+  if (!module.isWasmModule()) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_WASM_ESM_BAD_NAMESPACE);
+    return false;
+  }
+
+  // Step 4. Return module.[[Instance]].
+  // The spec doesn't handle module.[[Instance]] being ~empty~, which happens
+  // if the module has not executed yet. We throw a TypeError as proposed in
+  // https://github.com/WebAssembly/esm-integration/pull/132.
+  JSObject* instance = module.wasmInstance();
+  if (!instance) {
+    JS_ReportErrorNumberASCII(cx, GetErrorMessage, nullptr,
+                              JSMSG_WASM_ESM_NAMESPACE_NOT_INSTANTIATED);
+    return false;
+  }
+
+  args.rval().setObject(*instance);
+  return cx->compartment()->wrap(cx, args.rval());
+}
+
+static const JSFunctionSpec WebAssembly_esm_integration_methods[] = {
+    JS_FN("namespaceInstance", WebAssembly_namespaceInstance, 1,
+          JSPROP_ENUMERATE),
+    JS_FS_END,
+};
 #endif
 
 // ============================================================================
@@ -3176,10 +3231,34 @@ const ClassSpec WasmComponentInstanceObject::classSpec_ = {
 };
 
 const JSPropertySpec WasmComponentInstanceObject::properties[] = {
+    JS_PSG("exports", WasmComponentInstanceObject::exportsGetter,
+           JSPROP_ENUMERATE),
     JS_STRING_SYM_PS(toStringTag, "WebAssembly.ComponentInstance",
                      JSPROP_READONLY),
     JS_PS_END,
 };
+
+static bool IsComponentInstance(HandleValue v) {
+  return v.isObject() && v.toObject().is<WasmComponentInstanceObject>();
+}
+
+/* static */
+bool WasmComponentInstanceObject::exportsGetterImpl(JSContext* cx,
+                                                    const CallArgs& args) {
+  args.rval().setObject(args.thisv()
+                            .toObject()
+                            .as<WasmComponentInstanceObject>()
+                            .getReservedSlotTyped(EXPORTS_SLOT)
+                            .toObject());
+  return true;
+}
+
+/* static */
+bool WasmComponentInstanceObject::exportsGetter(JSContext* cx, unsigned argc,
+                                                Value* vp) {
+  CallArgs args = CallArgsFromVp(argc, vp);
+  return CallNonGenericMethod<IsComponentInstance, exportsGetterImpl>(cx, args);
+}
 
 const JSFunctionSpec WasmComponentInstanceObject::methods[] = {
     JS_FS_END,
@@ -3216,7 +3295,8 @@ void WasmComponentInstanceObject::trace(JSTracer* trc, JSObject* obj) {
 
 /* static */
 WasmComponentInstanceObject* WasmComponentInstanceObject::create(
-    JSContext* cx, HandleObject proto, const SharedComponent component) {
+    JSContext* cx, HandleObject proto, const SharedComponent component,
+    HandleObject importObj) {
   ComponentInstance* instance = nullptr;
   Rooted<WasmComponentInstanceObject*> obj(cx);
 
@@ -3246,9 +3326,11 @@ WasmComponentInstanceObject* WasmComponentInstanceObject::create(
     MOZ_ASSERT(!obj->isNewborn());
   }
 
-  if (!instance->init(cx)) {
+  RootedObject exportsObj(cx);
+  if (!instance->init(cx, importObj, &exportsObj)) {
     return nullptr;
   }
+  obj->initReservedSlotTyped(EXPORTS_SLOT, ObjectValue(*exportsObj));
 
   return obj;
 }
@@ -3282,7 +3364,10 @@ bool WasmComponentInstanceObject::construct(JSContext* cx, unsigned argc,
     return false;
   }
 
-  // TODO(wasm-cm): Introduce imports
+  RootedObject importObj(cx);
+  if (!GetImportArg(cx, args.get(1), &importObj)) {
+    return false;
+  }
 
   RootedObject proto(
       cx, GetWasmConstructorPrototype(cx, args, JSProto_WasmComponentInstance));
@@ -3292,7 +3377,8 @@ bool WasmComponentInstanceObject::construct(JSContext* cx, unsigned argc,
   }
 
   Rooted<WasmComponentInstanceObject*> instanceObj(cx);
-  if (!componentObj->component().instantiate(cx, proto, &instanceObj)) {
+  if (!componentObj->component().instantiate(cx, proto, importObj,
+                                             &instanceObj)) {
     return false;
   }
 
@@ -4666,8 +4752,12 @@ void WasmGlobalObject::setVal(wasm::HandleVal value) {
   mutableVal() = value;
 }
 
+const LitVal::Cell& WasmGlobalObject::cell() const {
+  return val().get().cell();
+}
+
 void* WasmGlobalObject::addressOfCell() const {
-  return (void*)&val().get().cell();
+  return const_cast<LitVal::Cell*>(&cell());
 }
 
 #ifdef ENABLE_WASM_TYPE_REFLECTIONS
@@ -5735,12 +5825,122 @@ static bool ResolveCompile(JSContext* cx, const Module& module,
   return true;
 }
 
+#ifdef ENABLE_WASM_COMPONENTS
+static bool IsComponentBytecode(JSContext* cx, const BytecodeSource& bytecode) {
+  if (!ComponentsAvailable(cx)) {
+    return false;
+  }
+  Decoder d(bytecode.envSpan(), bytecode.envRange().start);
+  return IsComponent(d);
+}
+
+class AsyncInstantiateComponentTask : public OffThreadPromiseTask {
+  SharedComponent component_;
+  PersistentRootedObject importObj_;
+  Ret ret_;
+
+ public:
+  AsyncInstantiateComponentTask(JSContext* cx, const Component& component,
+                                HandleObject importObj, Ret ret,
+                                Handle<PromiseObject*> promise)
+      : OffThreadPromiseTask(cx, promise),
+        component_(&component),
+        importObj_(cx, importObj),
+        ret_(ret) {}
+
+  bool resolve(JSContext* cx, Handle<PromiseObject*> promise) override {
+    RootedObject instanceProto(cx, GlobalObject::getOrCreatePrototype(
+                                       cx, JSProto_WasmComponentInstance));
+    if (!instanceProto) {
+      return RejectWithPendingException(cx, promise);
+    }
+
+    Rooted<WasmComponentInstanceObject*> instanceObj(cx);
+    if (!component_->instantiate(cx, instanceProto, importObj_, &instanceObj)) {
+      return RejectWithPendingException(cx, promise);
+    }
+
+    RootedValue resolutionValue(cx, ObjectValue(*instanceObj));
+    if (ret_ == Ret::Pair) {
+      RootedObject resultObj(cx, JS_NewPlainObject(cx));
+      RootedObject componentProto(
+          cx, GlobalObject::getOrCreatePrototype(cx, JSProto_WasmComponent));
+      if (!resultObj || !componentProto) {
+        return RejectWithPendingException(cx, promise);
+      }
+      RootedObject componentObj(
+          cx, WasmComponentObject::create(cx, *component_, componentProto));
+      if (!componentObj) {
+        return RejectWithPendingException(cx, promise);
+      }
+
+      RootedValue val(cx, ObjectValue(*componentObj));
+      if (!JS_DefineProperty(cx, resultObj, "component", val,
+                             JSPROP_ENUMERATE)) {
+        return RejectWithPendingException(cx, promise);
+      }
+      if (!JS_DefineProperty(cx, resultObj, "instance", resolutionValue,
+                             JSPROP_ENUMERATE)) {
+        return RejectWithPendingException(cx, promise);
+      }
+      resolutionValue = ObjectValue(*resultObj);
+    }
+
+    if (!PromiseObject::resolve(cx, promise, resolutionValue)) {
+      return RejectWithPendingException(cx, promise);
+    }
+
+    Log(cx, "async instantiate succeeded");
+    return true;
+  }
+};
+
+static bool AsyncInstantiateComponent(JSContext* cx, const Component& component,
+                                      HandleObject importObj, Ret ret,
+                                      Handle<PromiseObject*> promise) {
+  auto task = js::MakeUnique<AsyncInstantiateComponentTask>(
+      cx, component, importObj, ret, promise);
+  if (!task || !task->init(cx)) {
+    return RejectWithOutOfMemory(cx, promise);
+  }
+
+  OffThreadPromiseTask::DispatchResolveAndDestroy(std::move(task));
+  return true;
+}
+
+static bool ResolveCompileComponent(JSContext* cx, const Component& component,
+                                    Handle<PromiseObject*> promise) {
+  RootedObject proto(
+      cx, GlobalObject::getOrCreatePrototype(cx, JSProto_WasmComponent));
+  if (!proto) {
+    return RejectWithPendingException(cx, promise);
+  }
+  RootedObject componentObj(cx,
+                            WasmComponentObject::create(cx, component, proto));
+  if (!componentObj) {
+    return RejectWithPendingException(cx, promise);
+  }
+
+  RootedValue resolutionValue(cx, ObjectValue(*componentObj));
+  if (!PromiseObject::resolve(cx, promise, resolutionValue)) {
+    return RejectWithPendingException(cx, promise);
+  }
+
+  Log(cx, "async compile succeeded");
+  return true;
+}
+#endif
+
 struct CompileBufferTask : PromiseHelperTask {
   BytecodeBuffer bytecode;
   SharedCompileArgs compileArgs;
   UniqueChars error;
   UniqueCharsVector warnings;
   SharedModule module;
+#ifdef ENABLE_WASM_COMPONENTS
+  bool isComponent = false;
+  SharedComponent component;
+#endif
   bool instantiate;
   PersistentRootedObject importObj;
 
@@ -5753,8 +5953,12 @@ struct CompileBufferTask : PromiseHelperTask {
   CompileBufferTask(JSContext* cx, Handle<PromiseObject*> promise)
       : PromiseHelperTask(cx, promise), instantiate(false) {}
 
-  bool init(JSContext* cx, const FeatureOptions& options,
-            const char* introducer) {
+  // This must be called after `bytecode` is initialized, as the compile
+  // arguments depend on whether it is a module or a component.
+  bool init(JSContext* cx, FeatureOptions options, const char* introducer) {
+#ifdef ENABLE_WASM_COMPONENTS
+    isComponent = IsComponentBytecode(cx, bytecode.source());
+#endif
     compileArgs = InitCompileArgs(cx, options, introducer);
     if (!compileArgs) {
       return false;
@@ -5763,6 +5967,14 @@ struct CompileBufferTask : PromiseHelperTask {
   }
 
   void execute() override {
+#ifdef ENABLE_WASM_COMPONENTS
+    if (isComponent) {
+      component = CompileComponent(*compileArgs,
+                                   BytecodeBufferOrSource(std::move(bytecode)),
+                                   &error, &warnings, nullptr);
+      return;
+    }
+#endif
     module =
         CompileModule(*compileArgs, BytecodeBufferOrSource(std::move(bytecode)),
                       &error, &warnings, nullptr);
@@ -5772,6 +5984,18 @@ struct CompileBufferTask : PromiseHelperTask {
     if (!ReportCompileWarnings(cx, warnings)) {
       return false;
     }
+#ifdef ENABLE_WASM_COMPONENTS
+    if (isComponent) {
+      if (!component) {
+        return Reject(cx, *compileArgs, promise, error);
+      }
+      if (instantiate) {
+        return AsyncInstantiateComponent(cx, *component, importObj, Ret::Pair,
+                                         promise);
+      }
+      return ResolveCompileComponent(cx, *component, promise);
+    }
+#endif
     if (!module) {
       return Reject(cx, *compileArgs, promise, error);
     }
@@ -5917,11 +6141,22 @@ static bool WebAssembly_instantiate(JSContext* cx, unsigned argc, Value* vp) {
 
   Rooted<WasmModuleObject*> moduleObj(
       cx, firstArg->maybeUnwrapIf<WasmModuleObject>());
+#ifdef ENABLE_WASM_COMPONENTS
+  Rooted<WasmComponentObject*> componentObj(
+      cx, firstArg->maybeUnwrapIf<WasmComponentObject>());
+#endif
   if (moduleObj) {
     if (!AsyncInstantiate(cx, moduleObj->module(), importObj, Ret::Instance,
                           promise)) {
       return false;
     }
+#ifdef ENABLE_WASM_COMPONENTS
+  } else if (componentObj) {
+    if (!AsyncInstantiateComponent(cx, componentObj->component(), importObj,
+                                   Ret::Instance, promise)) {
+      return false;
+    }
+#endif
   } else {
     JS::RootedVector<JSString*> parameterStrings(cx);
     JS::RootedVector<Value> parameterArgs(cx);
@@ -5941,17 +6176,21 @@ static bool WebAssembly_instantiate(JSContext* cx, unsigned argc, Value* vp) {
 
     FeatureOptions options;
     if (!options.init(cx, featureOptions)) {
-      return false;
+      return RejectWithPendingException(cx, promise, callArgs);
     }
 
     auto task = cx->make_unique<CompileBufferTask>(cx, promise, importObj);
-    if (!task || !task->init(cx, options, "WebAssembly.instantiate")) {
+    if (!task) {
       return false;
     }
 
     if (!GetBytecodeBuffer(cx, firstArg, JSMSG_WASM_BAD_BUF_MOD_ARG,
                            &task->bytecode)) {
       return RejectWithPendingException(cx, promise, callArgs);
+    }
+
+    if (!task->init(cx, options, "WebAssembly.instantiate")) {
+      return false;
     }
 
     if (!StartOffThreadPromiseHelperTask(cx, std::move(task))) {
@@ -6917,6 +7156,13 @@ static bool WebAssemblyClassFinish(JSContext* cx, HandleObject object,
                                       &ctorValue, &id)) {
       return false;
     }
+
+    constexpr NameAndProtoKey componentErrorEntry = {
+        "ComponentError", GetExceptionProtoKey(JSEXN_WASMCOMPONENTERROR)};
+    if (!WebAssemblyDefineConstructor(cx, wasm, componentErrorEntry, &ctorValue,
+                                      &id)) {
+      return false;
+    }
   }
 #endif
 
@@ -6949,6 +7195,13 @@ static bool WebAssemblyClassFinish(JSContext* cx, HandleObject object,
 #ifdef ENABLE_WASM_MOZ_INTGEMM
   if (MozIntGemmAvailable(cx) &&
       !JS_DefineFunctions(cx, wasm, WebAssembly_mozIntGemm_methods)) {
+    return false;
+  }
+#endif
+
+#ifdef NIGHTLY_BUILD
+  if (JS::Prefs::experimental_wasm_esm_integration() &&
+      !JS_DefineFunctions(cx, wasm, WebAssembly_esm_integration_methods)) {
     return false;
   }
 #endif

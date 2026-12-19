@@ -23,6 +23,7 @@
 .item-box {
   padding: 5px 8px;
   align-items: center;
+  /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens -- no matching token */
   width: 50px;
 }
 
@@ -31,6 +32,7 @@
  */
 #SiteDataRemoveSelectedDialog {
   padding: 16px;
+  /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens -- no matching token */
   min-width: 50px;
 }
 
@@ -48,11 +50,6 @@
 
 #SiteDataRemoveSelectedDialog > dialog {
   padding: 0; /* override dialog.css */
-}
-
-#contentContainer {
-  font-size: 1.2em;
-  margin-block-end: 10px;
 }
 
 .question-icon {

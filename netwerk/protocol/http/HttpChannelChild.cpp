@@ -485,10 +485,9 @@ void HttpChannelChild::OnStartRequest(
 
   if (aArgs.overrideReferrerInfo()) {
     // The arguments passed to SetReferrerInfoInternal here should mirror the
-    // arguments passed in
-    // nsHttpChannel::ReEvaluateReferrerAfterTrackingStatusIsKnown(), except for
-    // aRespectBeforeConnect which we pass false here since we're intentionally
-    // overriding the referrer after BeginConnect().
+    // arguments passed in nsHttpChannel::PinOverriddenReferrerPolicy(), except
+    // for aRespectBeforeConnect which we pass false here since we're
+    // intentionally overriding the referrer after BeginConnect().
     (void)SetReferrerInfoInternal(aArgs.overrideReferrerInfo(), false, true,
                                   false);
   }
@@ -802,7 +801,10 @@ bool HttpChannelChild::NeedToReportBytesRead() {
   int64_t contentLength = -1;
   if (gHttpHandler->SendWindowSize() == 0 || mIsFromCache ||
       NS_FAILED(GetContentLength(&contentLength)) ||
-      contentLength < gHttpHandler->SendWindowSize()) {
+      (contentLength < 0
+           ? !StaticPrefs::
+                 network_http_flow_control_unknown_content_length_AtStartup()
+           : contentLength < gHttpHandler->SendWindowSize())) {
     mNeedToReportBytesRead = false;
   }
 

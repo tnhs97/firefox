@@ -109,11 +109,9 @@
     <!-- Label for migrating Collections to Tab Groups -->
     <string name="preferences_debug_settings_migrate_collections_to_tab_groups" translatable="false">Migrate Collections to Tab Groups</string>
     <!-- Label for enabling the picture-in-picture window -->
-    <string name="preferences_debug_settings_picture_in_picture_window" translatable="false">Enable Picture-in-Picture Window</string>
+    <string name="preferences_debug_settings_picture_in_picture_window" translatable="false">Enable Picture-in-Picture Window (requires restart)</string>
     <!-- Label for enabling Homepage Weather Widget -->
     <string name="preferences_debug_settings_homepage_weather_widget" translatable="false">Enable Homepage Weather Widget</string>
-    <!-- Label for enabling Homepage Wrexham Widget -->
-    <string name="preferences_debug_settings_homepage_wrexham_widget" translatable="false">Enable Homepage Wrexham Widget</string>
     <!-- Label for enabling Mozilla Ads Client for Sponsored Stories -->
     <string name="preferences_debug_settings_ads_client_for_stories" translatable="false">Enable Ads Client for Stories</string>
     <!-- Label for enabling the custom tab extension -->
@@ -128,8 +126,6 @@
     <string name="preferences_debug_settings_show_toolbar_in_focus_mode" translatable="false">Enable focus mode</string>
     <!-- Label for the option to enable browser menu customization screen -->
     <string name="preferences_debug_settings_enable_menu_customization_screen" translatable="false">Enable menu customization screen</string>
-    <!-- Label for the option to enable customizing the browser menu Tools items -->
-    <string name="preferences_debug_settings_enable_tools_menu_customization" translatable="false">Enable tools menu customization</string>
     <!-- Label for toggling Remote Crash Pull -->
     <string name="preferences_crash_pull_never_show_again" translatable="false">Never show Crash Pull</string>
     <!-- Label for enabling the Debug Drawer -->
@@ -148,14 +144,14 @@
     <string name="preferences_debug_settings_remote_search_configuration" translatable="false">Enable Remote Search Configuration (requires restart)</string>
     <!-- Label for selecting the search-config-v3 Remote Settings collection -->
     <string name="preferences_debug_settings_search_config_v3" translatable="false">Use search-config-v3 (requires restart)</string>
+    <!-- Label for enabling Shortcut Suggestions -->
+    <string name="preferences_debug_settings_shortcuts_suggestions" translatable="false">Enable Shortcut Suggestions</string>
     <!-- Label for enabling Address Sync -->
     <string name="preferences_debug_settings_address_sync" translatable="false">Enable Address Sync for supported regions</string>
     <!-- Label for enabling the DNS over HTTPS settings -->
     <string name="preferences_debug_settings_enable_doh_settings" translatable="false">Enable DNS over HTTPS settings</string>
     <!-- Label for enabling the persistent onboarding -->
     <string name="preferences_debug_settings_enable_persistent_onboarding" translatable="false">Show onboarding on each app cold open</string>
-    <!-- Label for enabling Homepage Customization -->
-    <string name="preferences_debug_settings_homepage_customization" translatable="false">Enable Homepage Customization</string>
 
     <!-- Search Optimization Secret Settings -->
     <string name="preferences_debug_settings_search_optimization" translatable="false">Search Optimization Feature</string>
@@ -166,7 +162,7 @@
     <string name="preferences_debug_settings_search_optimization_card_summary" translatable="false">This needs the Search Optimization Feature enabled</string>
 
     <!-- Search suggestions title for Firefox Suggest Online -->
-    <string name="firefox_suggest_online_header" translatable="false" tools:ignore="BrandUsage">Firefox Suggest Online</string>
+    <string name="firefox_suggest_online_header" translatable="false">Firefox Suggest Online</string>
 
     <!-- Label for toggling the native android share sheet feature -->
     <string name="preferences_debug_settings_native_android_share_sheet" translatable="false">Enable Native Android Share Sheet</string>
@@ -210,8 +206,7 @@
     <string name="preferences_debug_settings_app_zygote" translatable="false">Enable Isolated Processes with Zygote Preloading (requires restart)</string>
 
     <!-- Labels for the Power Saving Mode options in secret settings. -->
-    <string name="preferences_debug_settings_power_saving_mode_auto" translatable="false">Enable Power Saving Mode automatically (follows OS battery saver)</string>
-    <string name="preferences_debug_settings_power_saving_mode_manual" translatable="false">Enable Power Saving Mode manually</string>
+    <string name="preferences_debug_settings_power_saving_mode_allowed" translatable="false">Allow Power Saving Mode</string>
 
     <!-- Label for enabling uninstall survey in secret settings. -->
     <string name="preferences_debug_settings_uninstall_survey">Enable Uninstall Survey</string>
@@ -220,8 +215,15 @@
 
     <string name="preferences_debug_settings_enable_sync_decoupling" translatable="false">Enable accounts - sync decoupling (requires restart)</string>
 
-    <!-- Label for using the open links in YouTube app preference in secret settings. -->
-    <string name="preferences_debug_settings_open_links_in_youtube" translatable="false">Open links in YouTube app preference</string>
+    <string name="preferences_debug_settings_enable_sync_per_device" translatable="false">Enable per-device sync semantics (requires restart, cannot be undone)</string>
+
+    <string name="preferences_debug_settings_enable_per_device_sync_notice" translatable="false">Show per-device Sync notice (requires per-device sync)</string>
+
+    <!-- Label for using the open links in video sharing sites preference in secret settings. -->
+    <string name="preferences_debug_settings_open_links_in_video_sharing" translatable="false">Open links in video sharing sites preference</string>
+
+    <!-- Temporary preference label for opening links to videos in the corresponding app instead of the website. -->
+    <string name="preferences_open_links_in_video_sharing" translatable="false">Open video sharing sites links in apps</string>
 
     <string name="preferences_debug_settings_enable_qwac_ui" translatable="false">Enable QWAC UI</string>
 
@@ -281,16 +283,6 @@
 
     <!-- Debug drawer IP protection location tools -->
     <string name="debug_drawer_ip_protection_location_tools_title" translatable="false">IP Protection Location Tools</string>
-    <string name="debug_drawer_ip_protection_location_tools_description" translatable="false">Edit the proxy country list. Every change is applied immediately, as if the engine had pushed it.</string>
-    <string name="debug_drawer_ip_protection_selected_location" translatable="false">Selected location</string>
-    <string name="debug_drawer_ip_protection_recommended" translatable="false">Recommended</string>
-    <string name="debug_drawer_ip_protection_country_list" translatable="false">Country list</string>
-    <string name="debug_drawer_ip_protection_hide_country" translatable="false">Hide</string>
-    <string name="debug_drawer_ip_protection_show_country" translatable="false">Show</string>
-    <string name="debug_drawer_ip_protection_empty_country_list" translatable="false">No countries yet. The list is fetched once IP protection is ready.</string>
-    <string name="debug_drawer_ip_protection_uninitialized" translatable="false">IP protection has not initialized yet. Open a tab and wait for the service to warm up.</string>
-    <string name="debug_drawer_ip_protection_unavailable" translatable="false">IP protection is not available here. Check the Nimbus configuration and the region.</string>
-    <string name="debug_drawer_ip_protection_signed_out" translatable="false">Sign in to your Mozilla account to use IP protection.</string>
 
   <!-- Debug drawer Listen to Page tools -->
   <string name="debug_drawer_listen_to_page_tools_title">Listen to Page Tools</string>
@@ -430,9 +422,9 @@
     <!-- Button label that opens the JSON report view in the debug info bottom sheet. -->
     <string name="debug_info_view_json_report" translatable="false">View JSON report</string>
     <!-- Status badge label shown when a debug info item is enabled. -->
-    <string name="debug_info_enabled" translatable="false">Enabled</string>
+    <string name="debug_info_enabled" translatable="false">ENABLED</string>
     <!-- Status badge label shown when a debug info item is disabled. -->
-    <string name="debug_info_disabled" translatable="false">Disabled</string>
+    <string name="debug_info_disabled" translatable="false">DISABLED</string>
 
     <!-- Label for the secret settings preference to enable Import Passwords -->
     <string name="preferences_debug_settings_import_passwords">Enable Import Passwords</string>
@@ -442,14 +434,7 @@
 
     <!-- Label for the Customize Home preference to show the weather widget on the homepage. -->
     <string name="customize_toggle_weather" translatable="false">Weather</string>
-    <!-- Label for the Customize Home preference to show the Wrexham widget on the homepage. -->
-    <string name="customize_toggle_wrexham_widget" translatable="false">Wrexham Widget</string>
 
     <!--  Firefox brand name  -->
-    <string name="app_name_firefox" tools:ignore="BrandUsage">Firefox</string>
-
-    <!--  Proper name for the Wrexham wallpaper section title. As it is a brand name we do not want it translated.-->
-    <string name="wallpaper_wrexham_title" translatable="false">Wrexham A.F.C.</string>
-    <!-- Proper name of the team shown in the Wrexham widget header. As it is a brand name we do not want it translated. -->
-    <string name="wrex_widget_team_name" translatable="false">Wrexham AFC</string>
+    <string name="app_name_firefox">Firefox</string>
 </resources>

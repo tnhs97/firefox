@@ -28,6 +28,7 @@ UNIFIED_SOURCES += [
     "TestIDUtils.cpp",
     "TestINIParser.cpp",
     "TestInputStreamLengthHelper.cpp",
+    "TestInputStreamLengthWrapper.cpp",
     "TestJSHolderMap.cpp",
     "TestLogCommandLineHandler.cpp",
     "TestLogging.cpp",
@@ -77,6 +78,7 @@ UNIFIED_SOURCES += [
     "TestTimeStamp.cpp",
     "TestTokenizer.cpp",
     "TestUTF.cpp",
+    "TestUtf8Iter.cpp",
     "TestVariant.cpp",
     "TestXPCOMThreadWrapper.cpp",
 ]

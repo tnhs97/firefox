@@ -28,7 +28,6 @@ module.exports = {
   extends: ["stylelint-config-recommended"],
   plugins: [
     "./tools/lint/stylelint/stylelint-plugin-mozilla/index.mjs",
-    "@stylistic/stylelint-plugin",
     "stylelint-use-logical",
   ],
   ignoreFiles,
@@ -57,6 +56,7 @@ module.exports = {
           "light-dark" /* Used for color-scheme dependent colors */,
           "add" /* Used in mathml.css */,
           "-moz-symbolic-icon" /* Used for GTK icons */,
+          "contrast-color" /* Bug 2102489 can be removed when we bump packages */,
         ],
       },
     ],
@@ -283,6 +283,7 @@ module.exports = {
     "stylelint-plugin-mozilla/media-query-no-invalid": true,
     "stylelint-plugin-mozilla/no-base-design-tokens": true,
     "stylelint-plugin-mozilla/no-has-selector": true,
+    "stylelint-plugin-mozilla/no-unguarded-high-contrast-token-overrides": true,
     "stylelint-plugin-mozilla/use-boolean-forced-colors-query": true,
     "stylelint-plugin-mozilla/use-design-tokens": true,
     "stylelint-plugin-mozilla/use-paired-color-tokens": true,
@@ -310,18 +311,6 @@ module.exports = {
       customSyntax: "postcss-scss",
       extends: "stylelint-config-standard-scss",
       rules: {
-        "@stylistic/color-hex-case": "upper",
-        "@stylistic/indentation": 2,
-        "@stylistic/no-eol-whitespace": true,
-        "@stylistic/no-missing-end-of-source-newline": true,
-        "@stylistic/number-leading-zero": "always",
-        "@stylistic/number-no-trailing-zeros": true,
-        "@stylistic/string-quotes": [
-          "single",
-          {
-            avoidEscape: true,
-          },
-        ],
         "at-rule-disallowed-list": [
           ["debug", "warn", "error"],
           {
@@ -411,6 +400,58 @@ module.exports = {
       },
     },
     {
+      // Bug 2088614 - The space design tokens use rem-based values, which can
+      // cause undesired spacing in the chrome, where OS-level font sizes may
+      // differ.
+      name: "chrome-pixel-spacing",
+      files: [
+        "browser/themes/linux/browser.css",
+        "browser/themes/linux/customizableui/panelUI.css",
+        "browser/themes/osx/browser.css",
+        "browser/themes/osx/customizableui/panelUI.css",
+        "browser/themes/windows/browser.css",
+        "browser/themes/windows/places/organizer.css",
+        "browser/themes/shared/browser-shared.css",
+        "browser/themes/shared/controlcenter/panel.css",
+        "browser/themes/shared/contextmenu.css",
+        "browser/themes/shared/customizableui/customizeMode.css",
+        "browser/themes/shared/customizableui/panelUI-shared.css",
+        "browser/themes/shared/downloads/downloads.inc.css",
+        "browser/themes/shared/downloads/indicator.css",
+        "browser/themes/shared/downloads/progressmeter.css",
+        "browser/themes/shared/formautofill-notification.css",
+        "browser/themes/shared/identity-block/identity-block.css",
+        "browser/themes/shared/pageInfo.css",
+        "browser/themes/shared/preferences/applications.css",
+        "browser/themes/shared/preferences/dialog.css",
+        "browser/themes/shared/preferences/siteDataSettings.css",
+        "browser/themes/shared/sanitizeDialog_v2.css",
+        "browser/themes/shared/setDesktopBackground.css",
+        "browser/themes/shared/sidebar.css",
+        "browser/themes/shared/tab-list-tree.css",
+        "browser/themes/shared/toolbarbutton-icons.css",
+        "browser/themes/shared/toolbarbuttons.css",
+        "browser/themes/shared/translations/panel.css",
+        "browser/themes/shared/UITour.css",
+        "browser/themes/shared/webRTC-indicator.css",
+        "toolkit/content/widgets/infobar.css",
+        "toolkit/themes/shared/alert.css",
+        "toolkit/themes/shared/appPicker.css",
+        "toolkit/themes/shared/close-icon.css",
+        "toolkit/themes/shared/commonDialog.css",
+        "toolkit/themes/shared/downloads/unknownContentType.css",
+        "toolkit/themes/shared/menu.css",
+        "toolkit/themes/shared/toolbar.css",
+        "toolkit/themes/shared/toolbarbutton.css",
+      ],
+      rules: {
+        "stylelint-plugin-mozilla/use-design-tokens": [
+          true,
+          { allowPixelSpacing: true },
+        ],
+      },
+    },
+    {
       name: "design-token-rules-off",
       files: [
         // CSS files under browser/branding do not use design tokens
@@ -427,6 +468,9 @@ module.exports = {
         // Android does not use design tokens
         "mobile/android/**",
         "toolkit/themes/mobile/global/aboutLicense.css",
+        "toolkit/themes/mobile/global/aboutMemory.css",
+        "toolkit/themes/mobile/global/aboutNetworking.css",
+        "toolkit/themes/mobile/global/aboutSupport.css",
         // Docs do not use design tokens
         "docs/**",
         // DOM does not use design tokens
@@ -459,7 +503,39 @@ module.exports = {
         "browser/components/search/content/contentSearchHandoffUI.css",
       ],
       rules: {
+        "stylelint-plugin-mozilla/no-unguarded-high-contrast-token-overrides":
+          null,
         "stylelint-plugin-mozilla/use-design-tokens": null,
+      },
+    },
+    {
+      // Chrome on macOS and Linux never reaches forced colors.
+      name: "high-contrast-token-overrides-prefers-contrast-only",
+      files: [
+        "browser/themes/linux/**",
+        "browser/themes/osx/**",
+        "toolkit/themes/linux/**",
+        "toolkit/themes/osx/**",
+      ],
+      rules: {
+        "stylelint-plugin-mozilla/no-unguarded-high-contrast-token-overrides": [
+          true,
+          { ignoreForcedColors: true },
+        ],
+      },
+    },
+    {
+      // Content documents such as about:addons and preferences subdialogs load
+      // these, and forced colors apply there.
+      name: "high-contrast-token-overrides-in-content",
+      files: [
+        "toolkit/themes/linux/global/global.css",
+        "toolkit/themes/linux/global/in-content/**",
+        "toolkit/themes/osx/global/global.css",
+        "toolkit/themes/osx/global/in-content/**",
+      ],
+      rules: {
+        "stylelint-plugin-mozilla/no-unguarded-high-contrast-token-overrides": true,
       },
     },
     {
@@ -469,6 +545,7 @@ module.exports = {
         "devtools/client/aboutdebugging/src/**",
       ],
       rules: {
+        "stylelint-plugin-mozilla/no-unguarded-high-contrast-token-overrides": true,
         "stylelint-plugin-mozilla/use-design-tokens": true,
       },
     },
@@ -476,6 +553,12 @@ module.exports = {
       files: ["toolkit/**/*.css", "toolkit/**/*.scss"],
       rules: {
         "stylelint-plugin-mozilla/no-browser-refs-in-toolkit": true,
+      },
+    },
+    {
+      files: ["browser/**", "toolkit/**"],
+      rules: {
+        "stylelint-plugin-mozilla/no-uncommented-important": true,
       },
     },
     {
@@ -489,6 +572,21 @@ module.exports = {
       ],
       rules: {
         "stylelint-plugin-mozilla/no-has-selector": null,
+      },
+    },
+    {
+      // Test stylesheets use !important as test data, and the other three
+      // directories ban it outright with declaration-no-important.
+      name: "uncommented-important-rule-off",
+      files: [
+        "**/test/**",
+        "**/tests/**",
+        "browser/components/aboutwelcome/**",
+        "browser/components/asrouter/**",
+        "browser/extensions/newtab/**",
+      ],
+      rules: {
+        "stylelint-plugin-mozilla/no-uncommented-important": null,
       },
     },
     {

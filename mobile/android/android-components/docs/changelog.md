@@ -4,7 +4,60 @@ title: Changelog
 permalink: /changelog/
 ---
 
-# 163.0 (In Development)
+# 164.0 (In Development)
+* **support-ktx**
+  * ⚠️ **Breaking change**: Removed `Activity.reportFullyDrawnSafe`. Since AndroidX Activity 1.13.1, `ComponentActivity.reportFullyDrawn()` catches the `SecurityException` it worked around; call `reportFullyDrawn()` on a `ComponentActivity` instead. [Bug 2107569](https://bugzilla.mozilla.org/show_bug.cgi?id=2107569)
+* **ui-icons**
+  * ⚠️ **Breaking change**: Removed the error page illustrations `mozac_error_asleep`, `mozac_error_confused`, `mozac_error_eye_roll`, `mozac_error_hourglass`, `mozac_error_inspect`, `mozac_error_lock`, `mozac_error_no_internet`, `mozac_error_no_internet_connection`, `mozac_error_question_file`, `mozac_error_shred_file`, `mozac_error_surprised` and `mozac_error_unplugged`, both their string resources and their SVG assets. A custom `ErrorStringsProvider` using them should switch to the new illustrations. [Bug 2067810](https://bugzilla.mozilla.org/show_bug.cgi?id=2067810)
+  * 🆕 Added the Kit error page illustrations `mozac_error_kit_head_tilt`, `mozac_error_kit_peek` and `mozac_error_kit_plug`, as string resources naming their SVG assets. [Bug 2067810](https://bugzilla.mozilla.org/show_bug.cgi?id=2067810)
+* **browser-errorpages**
+  * `DefaultErrorStringsProvider` now uses the Kit illustrations: `mozac_error_kit_plug` for connectivity errors (including `ERROR_LOCAL_NETWORK_ACCESS_DENIED`, but not the two proxy errors), `mozac_error_kit_peek` for security errors and `mozac_error_kit_head_tilt` for the other errors that have an illustration. `UNKNOWN`, the `ERROR_SAFEBROWSING_*` types and `ERROR_HARMFULADDON_URI` still have no `imageName`. [Bug 2067810](https://bugzilla.mozilla.org/show_bug.cgi?id=2067810)
+  * `error_style.css` no longer offsets `#errorPageContainer` with `translateY(var(--moz-background-height))` or the extra `padding-top` on tall tablets. The container now fills the viewport (`min-height: 100%` with `box-sizing: border-box`) and centers its content vertically, and the illustration shrinks to at most 96px tall when the viewport is 480px tall or less. [Bug 2067810](https://bugzilla.mozilla.org/show_bug.cgi?id=2067810)
+  * ⚠️ **Breaking change**: `error_page_js.html` now shows the illustration in an `<img id="errorImage">` instead of an `<iframe>`. Apps that ship their own `error_style.css` for this page should check their `#errorImage` rules, which now apply to an `<img>`. [Bug 2067810](https://bugzilla.mozilla.org/show_bug.cgi?id=2067810)
+* **compose-settings**
+  * 🆕 Added an optional `itemToScrollTo` parameter to `AccessibilitySettings` that scrolls the given `AccessibilitySettingsItem` into view when the screen is first shown. [Bug 2102968](https://bugzilla.mozilla.org/show_bug.cgi?id=2102968)
+  * ⚠️ **Behavior change**: Switching off automatic font sizing in `AccessibilitySettings` no longer calls `AccessibilitySettingChanged.onFontSizeFactorChanged`. The factor is unchanged, so consumers that reload the page on both callbacks now reload once. [Bug 2102968](https://bugzilla.mozilla.org/show_bug.cgi?id=2102968)
+* **compose-base**
+  * 🆕 Added `TopAppBar`, a top app bar with an up navigation button, a single line heading title, trailing actions, window insets that default to none and a multi-select mode that shows a selection title in the primary colors, and `TopAppBarIconButton` for its actions. [Bug 2104766](https://bugzilla.mozilla.org/show_bug.cgi?id=2104766)
+  * 🆕 Added an `AcornTheme` overload that takes a `Theme` and applies its colors, color scheme and gradients. [Bug 2101359](https://bugzilla.mozilla.org/show_bug.cgi?id=2101359)
+  * ⚠️ **Behavior change**: `StatusBadge(status: String, ...)` no longer uppercases `status`. Pass a string that is already cased for display. [Bug 2092187](https://bugzilla.mozilla.org/show_bug.cgi?id=2092187)
+* **feature-enterprise**
+  * 🆕 New component: a prototype enterprise SSO sign-in flow of the Felt launcher. [Bug 2105241](https://bugzilla.mozilla.org/show_bug.cgi?id=2105241)
+* **feature-prompts**
+  * ⚠️ **Breaking change**: `CreditCardAutofillDialogFacts.CardStatus`, `DismissMethod` and `EditedField` are now enums. The string sent in the fact metadata is their `value` property. [Bug 2105637](https://bugzilla.mozilla.org/show_bug.cgi?id=2105637)
+  * Added `LoginDelegate.onSelectLogin`, invoked when a login is selected from the select login prompt before it is filled, e.g. to ask the user to authenticate first. [Bug 2081840](https://bugzilla.mozilla.org/show_bug.cgi?id=2081840)
+* **service-nimbus**
+  * ⚠️ **Breaking change**: Removed the `microsurvey` metrics and `NimbusMessagingControllerInterface.onMicrosurveyCompleted`, `onMicrosurveyShown`, `onMicrosurveyPrivacyNoticeTapped`, `onMicrosurveyDismissed`, `onMicrosurveySentConfirmationShown` and `onMicrosurveyStarted`. Apps define and record the microsurvey telemetry themselves, and use `onMessageClicked` and `onMessageDismissed` to record that a microsurvey was completed or dismissed. [Bug 2099417](https://bugzilla.mozilla.org/show_bug.cgi?id=2099417)
+  * ⚠️ **Breaking change**: Replaced `getIntentForMessage` with `getIntentForMessageAction` and related changes.  [Bug 2100814](https://bugzilla.mozilla.org/show_bug.cgi?id=2100814)
+  * ⚠️ **Breaking change**: Removed the unused RecyclerView UI for Nimbus experiments and branches: `NimbusExperimentAdapter`, `NimbusExperimentItemViewHolder`, `NimbusExperimentsAdapterDelegate`, `NimbusBranchAdapter`, `NimbusBranchItemViewHolder`, `NimbusBranchesAdapterDelegate` and their layouts. [Bug 2101801](https://bugzilla.mozilla.org/show_bug.cgi?id=2101801)
+* **ui-widgets**
+  * ⚠️ **Breaking change**: Removed `WidgetSiteItemView` with its `mozac_widget_site_item` layout, `mozac_widget_site_item_*` dimens and `Mozac.Widgets.SiteItem.Label` and `Mozac.Widgets.SiteItem.Caption` styles, the `Mozac.Widgets.TestTheme` theme and the `mozac_caption_text_color` attribute. Use the Compose `ListItem` components instead. ui-widgets no longer depends on ui-colors, ui-icons or `androidx.constraintlayout`, so apps that relied on getting them through ui-widgets need to depend on them directly. [Bug 2102558](https://bugzilla.mozilla.org/show_bug.cgi?id=2102558)
+  * ⚠️ **Breaking change**: Removed the unused `Mozac.Widgets.DestructiveButton` and `Mozac.Widgets.PositiveButton` styles, the `mozac_destructive_button_text_color` color, the `mozac_accent` and `mozac_contrast_text` attributes and the `mozac_material_ripple_minimum_interaction_size` drawable. [Bug 2102642](https://bugzilla.mozilla.org/show_bug.cgi?id=2102642)
+* **browser-icons**
+  * ⚠️ **Breaking change**: Renamed `ICOIconDecoder` to `IcoIconDecoder`, following the Kotlin naming convention for acronyms. [Bug 2099034](https://bugzilla.mozilla.org/show_bug.cgi?id=2099034)
+* **compose-browser-toolbar**
+  * ⚠️ **Breaking change**: Renamed `BrowserToolbarCFR` to `BrowserToolbarCfr`, and `BrowserDisplayToolbarAction.ToolbarCFRShown` and `ToolbarCFRDismissed` to `ToolbarCfrShown` and `ToolbarCfrDismissed`, following the Kotlin naming convention for acronyms. [Bug 2099034](https://bugzilla.mozilla.org/show_bug.cgi?id=2099034)
+* **compose-cfr**
+  * ⚠️ **Breaking change**: Renamed `CFRPopup`, `CFRPopupProperties`, `CFRPopupBackground` and `CFRPopupShape` to `CfrPopup`, `CfrPopupProperties`, `CfrPopupBackground` and `CfrPopupShape`, following the Kotlin naming convention for acronyms. [Bug 2099034](https://bugzilla.mozilla.org/show_bug.cgi?id=2099034)
+* **feature-addons**
+  * ⚠️ **Breaking change**: Renamed `AMOAddonsProvider` to `AmoAddonsProvider`, following the Kotlin naming convention for acronyms. [Bug 2099034](https://bugzilla.mozilla.org/show_bug.cgi?id=2099034)
+* **lib-fetch-httpurlconnection**
+  * ⚠️ **Breaking change**: Renamed `HttpURLConnectionClient` to `HttpUrlConnectionClient`, following the Kotlin naming convention for acronyms. [Bug 2099034](https://bugzilla.mozilla.org/show_bug.cgi?id=2099034)
+* **support-utils**
+  * ⚠️ **Breaking change**: Renamed `URLStringUtils`, `WebURLFinder` and `CreditCardIIN` to `UrlStringUtils`, `WebUrlFinder` and `CreditCardIin`, following the Kotlin naming convention for acronyms. [Bug 2099034](https://bugzilla.mozilla.org/show_bug.cgi?id=2099034)
+* **service-firefox-accounts**
+  * ⚠️ **Breaking change**: Moved `FxaService` and `FxaScope` to `concept-firefox-accounts`. Add the `org.mozilla.components:concept-firefox-accounts` dependency and import both types from `mozilla.components.concept.fxa`. [Bug 2085000](https://bugzilla.mozilla.org/show_bug.cgi?id=2085000)
+* **concept-sync**
+  * ⚠️ **Breaking change**: `AuthType` is now a sealed interface with a `services: Set<FxaService>` property. `AuthType.Signin`, `AuthType.Signup`, and `AuthType.Pairing` are now data classes. These types and `AuthType.OtherExternal` accept a set of services that defaults to empty. [Bug 2085000](https://bugzilla.mozilla.org/show_bug.cgi?id=2085000)
+  * ⚠️ **Breaking change**: `AuthFlowError` is now a sealed interface. Both error types accept a `services: Set<FxaService>` that defaults to empty. [Bug 2085000](https://bugzilla.mozilla.org/show_bug.cgi?id=2085000)
+* **service-firefox-accounts**
+  * 🆕 Added `FxaAccountManager.connectSync` and `FxaAccountManager.disconnectSync` to connect and disconnect sync on this device. [Bug 2094119](https://bugzilla.mozilla.org/show_bug.cgi?id=2094119)
+* **compose-draggable**
+  * 🆕 Added `detectDragAfterLongPress`, which consumes every event of the dragged pointer after a long press so scrollable containers cannot take over the gesture when the finger is held still on Compose 1.13. [Bug 2101144](https://bugzilla.mozilla.org/show_bug.cgi?id=2101144)
+  * Draggable lists now keep their drag when the finger is held still on Compose 1.13. [Bug 2101144](https://bugzilla.mozilla.org/show_bug.cgi?id=2101144)
+  * 🆕 Added `detectDrag`, and updated draggable grids to keep their drag when the finger is held still on Compose 1.13. [Bug 2101144](https://bugzilla.mozilla.org/show_bug.cgi?id=2101144)
+
+# 163.0
 * **compose-base**
   * 🆕 Added `CFRTooltip`, `CFR` and their supporting types in `mozilla.components.compose.base.cfr`. [Bug 2096210](https://bugzilla.mozilla.org/show_bug.cgi?id=2096210)
 * **compose-cfr**
@@ -13,11 +66,13 @@ permalink: /changelog/
 * **browser-engine-gecko**
   * ⚠️ **Behavior change for embedders**: Implement `DownloadDelegate.getContentFileName` so that downloaded and shared PDFs from `content://` tabs keep their local filename. [Bug 2071966](https://bugzilla.mozilla.org/show_bug.cgi?id=2071966)
 * **compose-base**
+  * ⚠️ **Breaking change**: Removed the `scrollBehavior` parameter from `TopSearchBar`, which no longer uses the Material3 `AppBarWithSearch` so that its input field can show the soft keyboard. [Bug 2099093](https://bugzilla.mozilla.org/show_bug.cgi?id=2099093)
   * ⚠️ **Breaking change**: `Slider` takes a `SliderState` in place of its `value`, `start` and `end` parameters, like the Material3 `Slider`. [Bug 2094916](https://bugzilla.mozilla.org/show_bug.cgi?id=2094916)
   * ⚠️ **Breaking change**: Removed the `SearchBar` composable, whose content slot has no equivalent in the Material3 1.5 search bar APIs. Use `TopSearchBar` instead. [Bug 2094916](https://bugzilla.mozilla.org/show_bug.cgi?id=2094916)
   * 🆕 Added `rememberSyncedTextFieldState`, which remembers a `TextFieldState` kept in sync with a caller-owned string, for moving value-based text fields onto the state-based APIs. [Bug 2094916](https://bugzilla.mozilla.org/show_bug.cgi?id=2094916)
   * ⚠️ **Breaking change**: Removed the `visualTransformation` parameter from `TextField`. Use `SecureTextField` for password input. [Bug 2094916](https://bugzilla.mozilla.org/show_bug.cgi?id=2094916)
   * 🆕 Added `SecureTextField`, an outlined text field for password input that masks its text through a `TextObfuscationMode`. [Bug 2094916](https://bugzilla.mozilla.org/show_bug.cgi?id=2094916)
+  * 🆕 Added `Modifier.onImpression`, which calls `onShown` each time an item stays visible for an `ImpressionThreshold` (default: 50% visible for 500 ms) while its window is focused. Unlike `Modifier.onShown`, it requires the item to stay visible for the whole duration and can report repeatedly, so callers de-duplicate. Added `ImpressionThreshold` to configure it. [Bug 2096717](https://bugzilla.mozilla.org/show_bug.cgi?id=2096717)
 * **feature-addons**
   * ⚠️ **Breaking change**: Removed the "Not yet supported" section of the add-ons manager, which is no longer shown since no add-on is marked as unsupported. Removed `UnsupportedAddonsAdapter`, `UnsupportedAddonsAdapterDelegate`, `CustomViewHolder.UnsupportedSectionViewHolder` and `AddonsManagerAdapterDelegate.onNotYetSupportedSectionClicked`. Installed add-ons are now listed in the enabled or disabled section whether or not they are supported. [Bug 2095972](https://bugzilla.mozilla.org/show_bug.cgi?id=2095972)
   * ⚠️ **Breaking change**: Removed `SupportedAddonsChecker` and `DefaultSupportedAddonsChecker`, which registered add-ons disabled as unsupported for updates. Nothing disables add-ons as unsupported any more. Apps that scheduled the checker should cancel the unique work named `mozilla.components.feature.addons.migration.DefaultSupportedAddonsChecker.periodicWork`. [Bug 2095973](https://bugzilla.mozilla.org/show_bug.cgi?id=2095973)
@@ -30,6 +85,7 @@ permalink: /changelog/
   * 🆕 Added `Uri.getFileNameOrNullForContentUris`, which finds the filename a content provider has for a `content://` Uri. [Bug 2071966](https://bugzilla.mozilla.org/show_bug.cgi?id=2071966)
 * **support-utils**
   * 🆕 Added `DownloadUtils.fileNameFromContentDisposition`, which pulls the filename from a Content-Disposition. [Bug 2071966](https://bugzilla.mozilla.org/show_bug.cgi?id=2071966)
+  * 🆕 Added `String.isAmexCardNumber()`, `requiredSecurityCodeLength(cardNumber)`, `AMEX_SECURITY_CODE_LENGTH` and `DEFAULT_SECURITY_CODE_LENGTH`, for checking the length of a credit card security code. They moved here from Fenix so the save credit card prompt can use them too. [Bug 2097429](https://bugzilla.mozilla.org/show_bug.cgi?id=2097429)
 * **lib-state**
   * A store declared as a `Fragment` property with `fragmentStore` is now built again, from its last state, for each new view of the fragment, instead of staying the one built for the first view. [Bug 2090975](https://bugzilla.mozilla.org/show_bug.cgi?id=2090975)
 * **compose-menu**
@@ -41,6 +97,11 @@ permalink: /changelog/
   * 🆕 Added `CustomizableMenuItemsAction.AttemptedMoveAsSubItem`, which `EditMenuItemsContent` dispatches when the user lets go of an item inside another one it cannot be inside of, and `CustomizableMenuItemsAction.AttemptedEmptySection`, which it dispatches when the user drags the last item shown in the section to the hidden ones. [Bug 2090979](https://bugzilla.mozilla.org/show_bug.cgi?id=2090979)
   * ⚠️ **Breaking change**: `BannerMenuItem` takes `actionButtonText`, the text of the call to action button it now shows. `MenuBanner` is no longer public and the `mozac_menu_banner_bottom_padding` dimension was removed. [Bug 2098085](https://bugzilla.mozilla.org/show_bug.cgi?id=2098085)
   * 🆕 Added `CustomizableMenuItemsAction.BackPressed`, which a screen hosting `EditMenuItemsContent` dispatches when the user goes back. [Bug 2094049](https://bugzilla.mozilla.org/show_bug.cgi?id=2094049)
+  * 🆕 Added `MenuImpressionEvent`, a `MenuEvent` with an `impressionId` (defaults to the event's class name). `MenuStore` records these in `MenuState.recordedImpressions` and drops repeats, so each impression is dispatched at most once per menu open. [Bug 2096717](https://bugzilla.mozilla.org/show_bug.cgi?id=2096717)
+  * ⚠️ **Breaking change**: `MenuItem.onShownEvent` is now a `MenuImpressionEvent?` instead of a `MenuEvent?`, and is dispatched after the item has been visible for `ImpressionThreshold.Default` rather than as soon as it is shown. [Bug 2096717](https://bugzilla.mozilla.org/show_bug.cgi?id=2096717)
+
+* **concept-sync** and **service-firefox-accounts**
+  * 🆕 Added `SyncConfig.perDeviceSyncing`, for engine choices specific to each device rather than shared by the account. Also added `FxaAccountManager.isPerDeviceSyncing`, `SyncEnginesStorage.isEnabled` and `SyncEnginesStorage.enabledEngines`.
 
 # 162.0
 * **concept-engine**

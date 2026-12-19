@@ -38,7 +38,6 @@ namespace layers {
 using mozilla::dom::BrowserChild;
 
 class IAPZCTreeManager;
-class APZCTreeManagerChild;
 class CanvasChild;
 class CompositorBridgeParent;
 class CompositorManagerChild;
@@ -82,7 +81,7 @@ class CompositorBridgeChild final : public PCompositorBridgeChild,
 
   mozilla::ipc::IPCResult RecvDidComposite(
       const LayersId& aId, const nsTArray<TransactionId>& aTransactionIds,
-      const TimeStamp& aCompositeStart, const TimeStamp& aCompositeEnd);
+      const CompositeTimings& aTimings);
 
   mozilla::ipc::IPCResult RecvNotifyFrameStats(
       nsTArray<FrameStats>&& aFrameStats);
@@ -158,8 +157,6 @@ class CompositorBridgeChild final : public PCompositorBridgeChild,
    */
   void NotifyNotUsed(uint64_t aTextureId, uint64_t aFwdTransactionId);
 
-  void CancelWaitForNotifyNotUsed(uint64_t aTextureId) override;
-
   FixedSizeSmallShmemSectionAllocator* GetTileLockAllocator() override;
 
   nsISerialEventTarget* GetThread() const override { return mThread; }
@@ -168,8 +165,6 @@ class CompositorBridgeChild final : public PCompositorBridgeChild,
   bool AllocShmem(size_t aSize, mozilla::ipc::Shmem* aShmem) override;
   bool DeallocShmem(mozilla::ipc::Shmem& aShmem) override;
 
-  already_AddRefed<PAPZCTreeManagerChild> AllocPAPZCTreeManagerChild(
-      const LayersId& aLayersId);
   already_AddRefed<PAPZChild> AllocPAPZChild(const LayersId& aLayersId);
 
   wr::MaybeExternalImageId GetNextExternalImageId() override;

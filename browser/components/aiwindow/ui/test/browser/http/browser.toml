@@ -1,14 +1,9 @@
 # Tests of the real engine and HTTP layer, which talk to MockOpenAIServer.
 [DEFAULT]
-prefs = [
-  # head.js sets this only during each test; model requests from the Smart
-  # Window new tab page outside one, as in verify reruns, must stay local too.
-  "browser.smartwindow.endpoint=http://localhost:0/v1",
-]
 support-files = [
   "head.js",
-  "!/browser/components/aiwindow/ui/test/browser/head.js",
-  "!/browser/components/aiwindow/ui/test/browser/head_smartwindow_request_response_telemetry.js",
+  "../head-common.js",
+  "!/browser/components/aiwindow/ui/test/browser/telemetry/turn/head_request_response_telemetry.js",
 ]
 
 ["browser_chat_http.js"]
@@ -16,5 +11,7 @@ support-files = [
 ["browser_conversation_idle_shutdown.js"]
 
 ["browser_smartwindow_first_character_telemetry.js"]
+
+["browser_smartwindow_incomplete_response.js"]
 
 ["browser_smartwindow_request_response_flow_telemetry.js"]

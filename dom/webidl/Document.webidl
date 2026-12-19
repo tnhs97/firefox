@@ -129,7 +129,7 @@ interface Document : Node {
 // https://html.spec.whatwg.org/multipage/dom.html#the-document-object
 partial interface Document {
   [UseCounter, Throws, NeedsSubjectPrincipal=NonSystem]
-  static Document parseHTMLUnsafe((TrustedHTML or DOMString) html, optional SetHTMLUnsafeOptions options = {});
+  static Document parseHTMLUnsafe((TrustedHTML or DOMString) html, optional ParseHTMLUnsafeOptions options = {});
 
   [PutForwards=href, LegacyUnforgeable] readonly attribute Location? location;
   [SetterThrows]                           attribute DOMString domain;
@@ -405,6 +405,12 @@ partial interface Document {
   // Creates a new XUL element regardless of the document's default type.
   [ChromeOnly, CEReactions, NewObject, Throws]
   Element createXULElement(DOMString localName, optional (ElementCreationOptions or DOMString) options = {});
+  // Creates an element, appends it as the last child of parentNode, and returns
+  // it. The reflector is created only after the append, so it is created in the
+  // scope of parentNode (for example, the scope of native anonymous content).
+  // TODO: Bug 2104092 - Share this method with ShadowRoot.
+  [ChromeOnly, CEReactions, Throws]
+  Node createElementAndAppendChildAt(Node parentNode, DOMString localName, optional (ElementCreationOptions or DOMString) options = {});
   // Wether the document was loaded using a nsXULPrototypeDocument.
   [ChromeOnly]
   readonly attribute boolean loadedFromPrototype;
@@ -469,6 +475,12 @@ partial interface Document {
 
   [ChromeOnly]
   attribute boolean pausedByDevTools;
+
+  // Whether images in this document may animate. Unlike
+  // nsIDOMWindowUtils.imageAnimationMode, this only affects this document, so
+  // prefer it to pause animations in a hidden document.
+  [ChromeOnly]
+  attribute boolean imageAnimationState;
 
   [ChromeOnly, BinaryName="contentLanguageForBindings"] readonly attribute DOMString contentLanguage;
 
@@ -546,6 +558,9 @@ partial interface Document {
   [ChromeOnly] readonly attribute DOMString? sandboxFlagsAsString;
 };
 
+dictionary AnonymousContentOptions {
+  boolean printable = false;
+};
 
 /**
  * Chrome document anonymous content management.
@@ -554,7 +569,7 @@ partial interface Document {
  */
 partial interface Document {
   [ChromeOnly, NewObject, Throws]
-  AnonymousContent insertAnonymousContent();
+  AnonymousContent insertAnonymousContent(optional AnonymousContentOptions options = {});
 
   /**
    * Removes the element inserted into the CanvasFrame given an AnonymousContent

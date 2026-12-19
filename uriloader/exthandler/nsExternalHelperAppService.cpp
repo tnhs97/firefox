@@ -57,6 +57,7 @@
 #include "nsUnicodeProperties.h"
 #include "mozilla/Utf16.h"
 #include "mozilla/Utf8.h"
+#include "mozilla/Utf8Iter.h"
 
 // used to access our datastore of user-configured helper applications
 #include "nsIHandlerService.h"
@@ -487,6 +488,7 @@ static const nsDefaultMimeTypeEntry defaultMimeEntries[] = {
     {IMAGE_SVG_XML, "svg"},
     {TEXT_HTML, "html"},
     {TEXT_HTML, "htm"},
+    {TEXT_HTML, "shtml"},
     {IMAGE_GIF, "gif"},
     {IMAGE_WEBP, "webp"},
     {APPLICATION_XPINSTALL, "xpi"},
@@ -514,9 +516,6 @@ static const nsDefaultMimeTypeEntry defaultMimeEntries[] = {
     {VIDEO_MP4, "mp4"},
     {AUDIO_MP4, "m4a"},
     {AUDIO_MP3, "mp3"},
-#endif
-#ifdef MOZ_RAW
-    {VIDEO_RAW, "yuv"}
 #endif
 };
 
@@ -3871,12 +3870,17 @@ void nsExternalHelperAppService::SanitizeFileName(nsAString& aFileName,
       aFileName.Append(char(unit.toUint8()));
       continue;
     }
-    Maybe<char32_t> ch = DecodeOneUtf8CodePoint(unit, &cp, endUtf8);
+    char16_t lowSurrogate;
+    Maybe<char16_t> ch =
+        DecodeOneUtf8ScalarToUtf16(unit, &cp, endUtf8, &lowSurrogate);
     if (ch.isNothing()) {
       // Discard a possible broken final character.
       break;
     }
-    AppendUCS4ToUTF16(ch.value(), aFileName);
+    aFileName.Append(ch.value());
+    if (lowSurrogate) {
+      aFileName.Append(lowSurrogate);
+    }
   }
 
   // Trim any trailing space/vowel-separator/dots at the truncation point.

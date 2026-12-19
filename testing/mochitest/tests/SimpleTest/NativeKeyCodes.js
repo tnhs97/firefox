@@ -720,3 +720,15 @@ const MAC_VK_DownArrow = 0x7d;
 _defineConstant("MAC_VK_DownArrow", MAC_VK_DownArrow);
 const MAC_VK_UpArrow = 0x7e;
 _defineConstant("MAC_VK_UpArrow", MAC_VK_UpArrow);
+
+// GTK
+const GDK_KEY_amacron = 0x3e0;
+_defineConstant("GDK_KEY_amacron", GDK_KEY_amacron);
+const GDK_KEY_ISO_Level3_Latch = 0xfe04;
+_defineConstant("GDK_KEY_ISO_Level3_Latch", GDK_KEY_ISO_Level3_Latch);
+const GDK_KEY_BackSpace = 0xff08;
+_defineConstant("GDK_KEY_BackSpace", GDK_KEY_BackSpace);
+const GDK_KEY_dead_macron = 0xfe54;
+_defineConstant("GDK_KEY_dead_macron", GDK_KEY_dead_macron);
+const GDK_KEY_Return = 0xff0d;
+_defineConstant("GDK_KEY_Return", GDK_KEY_Return);

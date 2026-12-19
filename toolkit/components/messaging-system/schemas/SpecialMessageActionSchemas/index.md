@@ -821,3 +821,40 @@ Marking of a nested item is cancelled if the user opens a different subview.
   }
 }
 ```
+
+### `SUPPRESS_CHAT_SIDEBAR`
+
+On impression, sets the `browser.ml.chat.openSidebarOnProviderChange` pref to false, preventing the chat sidebar from opening.
+
+### `SET_SIDEBAR_CHAT_PROVIDER`
+
+Opens the sidebar launcher and sets the provider to use for AI chat. Unsets the pref when passed an empty string.
+
+* args:
+```ts
+{
+  data: {
+    // URL of the chat provider to set
+    value: string,
+  }
+}
+```
+
+### `SET_AI_CONTROL_DEFAULT`
+
+* args: `state` (an enum: "available", "blocked")
+
+Sets the global AI Controls default (browser.ai.control.default). Blocks or restores all AI features, like the Block AI toggle in about:preferences.
+
+**Note:** `"available"` makes every AI feature available, including features the user blocked individually in about:preferences. This is fine for about:welcome, where users are unlikely to have changed per-feature settings yet, but be aware when using the action elsewhere.
+
+Throws an error if `browser.ai.control.default` pref is locked.
+
+Example:
+
+```json
+"action": {
+  "type": "SET_AI_CONTROL_DEFAULT",
+  "data": { "state": "blocked" }
+}
+```

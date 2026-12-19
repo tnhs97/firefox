@@ -312,8 +312,7 @@ def set_target(config, tasks):
 
 @transforms.add
 def setup_browsertime(config, tasks):
-    """Configure browsertime dependencies for Raptor pageload tests that have
-    `--browsertime` extra option."""
+    """Configure browsertime dependencies for Raptor tests."""
 
     for task in tasks:
         # We need to make non-trivial changes to various fetches, and our
@@ -1108,7 +1107,7 @@ def set_profile(config, tasks):
 
 @transforms.add
 def add_gecko_profile_symbolication_deps(config, tasks):
-    """Add symbolication dependencies when profiling raptor, talos, or mochitest tests"""
+    """Add symbolication dependencies when profiling raptor or talos tests"""
 
     try_task_config = config.params.get("try_task_config", {})
     gecko_profile_from_try = try_task_config.get("gecko-profile", False)
@@ -1149,7 +1148,7 @@ def add_gecko_profile_symbolication_deps(config, tasks):
             if samply_toolchain not in fetch_toolchains:
                 fetch_toolchains.append(samply_toolchain)
 
-            # Add node as a dependency for talos and mochitest tasks if needed.
+            # Add node as a dependency for talos tasks if needed.
             # node is used to run profiler-edit, our profile symbolication tool
             if task["suite"] == "talos" or "mochitest" in task["suite"]:
                 if "macosx" in test_platform and "aarch64" in test_platform:

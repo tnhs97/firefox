@@ -4,6 +4,7 @@
 
 package org.mozilla.fenix.ui.efficiency.pageObjects
 
+import android.annotation.SuppressLint
 import android.os.SystemClock
 import android.util.Log
 import android.view.WindowManager
@@ -18,6 +19,7 @@ import androidx.compose.ui.test.onLast
 import androidx.compose.ui.test.performTouchInput
 import androidx.test.uiautomator.By
 import androidx.test.uiautomator.Until
+import kotlin.test.assertNotNull
 import mozilla.components.browser.state.selector.selectedTab
 import mozilla.components.compose.browser.toolbar.concept.BrowserToolbarTestTags.ADDRESSBAR_URL
 import mozilla.components.compose.browser.toolbar.concept.BrowserToolbarTestTags.ADDRESSBAR_URL_BOX
@@ -27,6 +29,7 @@ import org.junit.Assert.assertTrue
 import org.junit.Assert.fail
 import org.mozilla.fenix.Config
 import org.mozilla.fenix.ext.components
+import org.mozilla.fenix.helpers.AppAndSystemHelper.isExternalAppBrowserActivityInCurrentTask
 import org.mozilla.fenix.helpers.DataGenerationHelper.getStringResource
 import org.mozilla.fenix.helpers.HomeActivityIntentTestRule
 import org.mozilla.fenix.helpers.TestAssetHelper.waitingTime
@@ -88,14 +91,22 @@ class BrowserPage(composeRule: AndroidComposeTestRule<HomeActivityIntentTestRule
                 ),
         )
 
-        // Use UIAutomator selector to avoid Compose sync hanging when GeckoView is active.
+        // Opening a new tab lands on the homepage with the search bar in edit mode (keyboard up). A single blind
+        // PressBack races that transition: fired before edit mode is up it reaches the activity's back handler and
+        // finishes HomeActivity (exits the app), after which the HomePage readiness check can never resolve and times
+        // out with "No compose hierarchies found". Wait for edit mode to actually appear, then press back only while
+        // the edit-mode box is present and stop the instant it is gone — without the wait, PressBackUntilGone probes
+        // before the transition settles, sees edit mode absent, presses zero times and reaches Home with edit mode
+        // about to pop up. Mirrors legacy BrowserRobot.goToHomescreen, which waited for the homepage before pressing
+        // back. Use UIAutomator selector to avoid Compose sync hanging when GeckoView is active.
         builder.register(
             from = pageName,
             to = "HomePage",
             steps =
                 listOf(
                     NavigationStep.Click(ToolbarSelectors.NEW_TAB_BUTTON),
-                    NavigationStep.PressBack,
+                    NavigationStep.WaitUntilPresent(SearchBarSelectors.TOOLBAR_IN_EDIT_MODE),
+                    NavigationStep.PressBackUntilGone(SearchBarSelectors.TOOLBAR_IN_EDIT_MODE),
                 ),
         )
 
@@ -158,6 +169,21 @@ class BrowserPage(composeRule: AndroidComposeTestRule<HomeActivityIntentTestRule
             waitingTime,
         )
         assertTrue(mDevice.wait(Until.findObject(By.textContains(text)), waitingTimeLong) != null)
+        return this
+    }
+
+    /**
+     * Verify [text] is rendered inside the web content (under the engineView), not device-wide like [verifyPageContent]
+     * — the URL bar and the HTTPS-Only interstitial both show the hostname, so only a scoped match proves the page body
+     * loaded.
+     */
+    fun verifyWebContent(text: String): BrowserPage {
+        val engineView = mDevice.wait(Until.findObject(By.res("$packageName:id/engineView")), waitingTime)
+        assertNotNull(engineView, "engineView not found")
+        assertNotNull(
+            engineView.wait(Until.findObject(By.textContains(text)), waitingTimeLong),
+            "Web content did not render text containing '$text'",
+        )
         return this
     }
 
@@ -436,12 +462,24 @@ class BrowserPage(composeRule: AndroidComposeTestRule<HomeActivityIntentTestRule
         return this
     }
 
+    /**
+     * Dismiss the HTTPS-Only interstitial by tapping "Continue to HTTP Site". The button going away only means the
+     * interstitial is gone, not that the right page loaded, so callers must assert the result with [verifyWebContent].
+     */
     fun continueToHttpSite(): BrowserPage {
-        // The HTTPS-Only error page renders its buttons only once the HTTP->HTTPS upgrade has failed,
-        // which lands after navigateToPage() has already returned on engineView. mozClick does a single
-        // non-polling lookup, so wait for the button to render first, otherwise the click races it.
+        // Tap via the UiObject2 backend (see PAGE_CONTENT_TAP_TARGET); UiObject.click() can spuriously report failure.
         verifyPageContent(HTTPS_ERROR_CONTINUE)
-        return clickPageContent(HTTPS_ERROR_CONTINUE)
+        mozClick(BrowserPageSelectors.PAGE_CONTENT_TAP_TARGET(HTTPS_ERROR_CONTINUE), WaitPolicy.Poll(waitingTime))
+        mozWaitUntilAbsent(BrowserPageSelectors.PAGE_CONTENT(HTTPS_ERROR_CONTINUE), timeout = waitingTime)
+        return this
+    }
+
+    /** Assert the HTTPS-Only interstitial does not reappear, i.e. the session's HTTP exception still applies. */
+    fun verifyHttpsOnlyInterstitialAbsent(): BrowserPage {
+        // Full waitingTime: a regressed exception repaints the interstitial only after the HTTPS upgrade fails, which
+        // can land well after navigateToPage returns and slip past a short window.
+        mozVerifyElementStaysAbsent(BrowserPageSelectors.PAGE_CONTENT(HTTPS_ERROR_CONTINUE), timeout = waitingTime)
+        return this
     }
 
     fun verifyOpenLinkInAppPrompt(appName: String): BrowserPage {
@@ -684,6 +722,20 @@ class BrowserPage(composeRule: AndroidComposeTestRule<HomeActivityIntentTestRule
         return this
     }
 
+    /**
+     * Assert the PWA opened in its own task as a standalone app: the current task's top activity is
+     * ExternalAppBrowserActivity (mirrors legacy PwaRobot.verifyPwaActivityInCurrentTask). The app-like window chrome
+     * (title, icon, custom color) cannot be read via UIAutomator, so the standalone-task check is the verifiable part
+     * of "opened as an installed app".
+     */
+    fun verifyPwaOpenedInStandaloneTask(): BrowserPage {
+        assertTrue(
+            "The PWA did not open in its own task as a standalone app",
+            isExternalAppBrowserActivityInCurrentTask(),
+        )
+        return this
+    }
+
     // --- Dynamic navigation toolbar ---
 
     /**
@@ -728,6 +780,8 @@ class BrowserPage(composeRule: AndroidComposeTestRule<HomeActivityIntentTestRule
     }
 
     /** Focus the web address form's street-address field, which triggers the autofill prompt. */
+    // No public API to change this device setting from a test.
+    @SuppressLint("DiscouragedApi")
     fun clickAddressFormStreetField(): BrowserPage {
         // Android stylus handwriting pops a "Try out your stylus" dialog when a web text field is
         // focused, covering the page and suppressing the autofill prompt. Disable it for the run so
@@ -783,6 +837,8 @@ class BrowserPage(composeRule: AndroidComposeTestRule<HomeActivityIntentTestRule
     // --- Credit card autofill on a web form ---
 
     /** Focus the web credit card form's card-number field, which triggers the autofill prompt. */
+    // No public API to change this device setting from a test.
+    @SuppressLint("DiscouragedApi")
     fun clickCreditCardNumberField(): BrowserPage {
         // Same stylus-handwriting overlay as the address form: focusing a web text field pops a
         // "Try out your stylus" dialog that covers the page and suppresses the autofill prompt.

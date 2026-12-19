@@ -53,9 +53,12 @@
 #define TOUCH_INJECT_MAX_POINTS 256
 
 // forward declarations
+struct JSContext;
 class nsIBidiKeyboard;
 class nsIRollupListener;
 class nsIContent;
+class nsIGtkIMContextEmulator;
+class nsIGtkIMETester;
 class nsMenuPopupFrame;
 class nsIRunnable;
 class nsIWidget;
@@ -1131,6 +1134,14 @@ class nsIWidget : public nsSupportsWeakReference {
    */
   virtual void SetPreventAppSwitching(bool aShouldPreventAppSwitching) {}
 
+  /**
+   * Let this window be shown on top of another application's native
+   * fullscreen Space. This is a one-off and cannot be undone.
+   *
+   * Ignored on child widgets and on non-Mac platforms.
+   */
+  virtual void SetFloatsOverFullscreenApplications() {}
+
   enum WindowAnimationType {
     eGenericWindowAnimation,
     eDocumentWindowAnimation
@@ -1556,6 +1567,13 @@ class nsIWidget : public nsSupportsWeakReference {
   virtual bool AsyncPanZoomEnabled() const;
 
   /**
+   * Whether a touch that starts at aPoint should start a drag right away,
+   * because the element there or one of its ancestors has the
+   * touchdownstartsdrag attribute.
+   */
+  bool TouchDownStartsDragAt(const LayoutDeviceIntPoint& aPoint);
+
+  /**
    */
   virtual void SwipeFinished();
 
@@ -1846,6 +1864,18 @@ class nsIWidget : public nsSupportsWeakReference {
       LayoutDeviceIntPoint aPoint, uint32_t aModifierFlags) {
     MOZ_CRASH(
         "SynthesizeNativeTouchpadDoubleTap not implemented on this platform");
+    return NS_ERROR_UNEXPECTED;
+  }
+
+  /*
+   * See nsIDOMWindowUtils.sendNativeTouchpadPressureStage().
+   */
+  virtual nsresult SynthesizeNativeTouchpadPressureStage(
+      LayoutDeviceIntPoint aPoint, int32_t aStage,
+      nsISynthesizedEventCallback* aCallback) {
+    MOZ_CRASH(
+        "SynthesizeNativeTouchpadPressureStage not implemented on this "
+        "platform");
     return NS_ERROR_UNEXPECTED;
   }
 
@@ -2166,6 +2196,15 @@ class nsIWidget : public nsSupportsWeakReference {
    * instance too.
    */
   const IMENotificationRequests& IMENotificationRequestsRef();
+
+  virtual already_AddRefed<nsIGtkIMETester> AttachGtkIMEEmulator(
+      nsIGtkIMContextEmulator* aEmulator, JSContext* aCx) {
+    MOZ_ASSERT_UNREACHABLE("Only supported on GTK nsWindow.");
+    return nullptr;
+  }
+  virtual void DetachGtkIMEEmulator(nsIGtkIMContextEmulator* aEmulator) {
+    MOZ_ASSERT_UNREACHABLE("Only supported on GTK nsWindow.");
+  }
 
   bool ComputeShouldAccelerate();
   virtual bool WidgetTypeSupportsAcceleration() { return true; }

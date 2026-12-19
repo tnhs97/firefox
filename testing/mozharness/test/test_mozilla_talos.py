@@ -6,6 +6,7 @@ import copy
 import json
 import os
 import sys
+from pathlib import Path
 from unittest.mock import Mock, patch
 
 import mozunit
@@ -111,16 +112,16 @@ def test_query_talos_json_config_reads_file(make_talos, tmp_path):
     t.talos_path = str(write_suites(tmp_path).parent)
     config = t.query_talos_json_config()
     assert config == SUITES
-    assert t.talos_json == os.path.join(t.talos_path, "talos.json")
+    assert t.talos_json == str(Path(t.talos_path, "talos.json"))
     assert t.query_talos_json_config() is config
 
 
 def test_split_and_merge_paths(make_talos):
     t = make_talos()
-    assert t.split_path(os.path.join("a", "b", "c")) == ["a", "b", "c"]
-    absolute = t.split_path(os.path.abspath(os.path.join("x", "y")))
+    assert t.split_path(str(Path("a", "b", "c"))) == ["a", "b", "c"]
+    absolute = t.split_path(str(Path("x", "y").absolute()))
     assert absolute[-2:] == ["x", "y"]
-    assert os.path.isabs(absolute[0])
+    assert Path(absolute[0]).is_absolute()
     assert t.merge_paths(["a", "b", "c"], ["..", "..", "d"]) == ["a", "d"]
     assert t.make_talos_domain("www.example.com") == "www.example.com-talos"
 
@@ -305,13 +306,13 @@ def test_talos_options_disable_fission_flag(make_talos):
 
 def make_zip_fetcher(t, files):
     def fetch(manifest, output_dir, cache):
-        assert os.path.isabs(manifest)
+        assert Path(manifest).is_absolute()
 
     def unzip(archive, dest):
-        root = os.path.join(dest, os.path.basename(archive)[: -len(".zip")])
+        root = Path(dest, Path(archive).stem)
         for name, content in files.items():
-            path = os.path.join(root, name)
-            os.makedirs(os.path.dirname(path), exist_ok=True)
+            path = root / name
+            path.parent.mkdir(parents=True, exist_ok=True)
             with open(path, "w") as f:
                 f.write(content)
 
@@ -327,8 +328,8 @@ def test_populate_webroot_production_pagesets(make_talos, tmp_path):
     make_zip_fetcher(
         t,
         {
-            os.path.join(
-                "example.com", "www.example.com", "index.html"
+            str(
+                Path("example.com", "www.example.com", "index.html")
             ): '<iframe src="../../a.com/www.a.com/f.html"></iframe>'
         },
     )
@@ -344,12 +345,10 @@ def test_populate_webroot_production_pagesets(make_talos, tmp_path):
         ((manifest,), {"output_dir": tests_dest, "cache": "/cache"}),
         ((manifest,), {"output_dir": fis_dest, "cache": "/cache"}),
     ]
-    tests_page = os.path.join(
+    tests_page = Path(
         tests_dest, "tp5n", "example.com", "www.example.com", "index.html"
     )
-    fis_page = os.path.join(
-        fis_dest, "tp5n", "example.com", "www.example.com", "index.html"
-    )
+    fis_page = Path(fis_dest, "tp5n", "example.com", "www.example.com", "index.html")
     with open(tests_page) as f:
         assert "../../a.com" in f.read()
     with open(fis_page) as f:
@@ -500,8 +499,8 @@ def test_query_python_constraints_returns_mozbase_file(make_talos, tmp_path):
 @pytest.mark.parametrize(
     "platform,site_packages",
     [
-        ("win64", os.path.join("Lib", "site-packages")),
-        ("linux64", os.path.join("lib", "python", "site-packages")),
+        ("win64", str(Path("Lib", "site-packages"))),
+        ("linux64", str(Path("lib", "python", "site-packages"))),
     ],
 )
 def test_create_virtualenv_reuses_local_venv(
@@ -518,7 +517,7 @@ def test_create_virtualenv_reuses_local_venv(
     monkeypatch.setattr(sys, "path", list(sys.path))
     with patch.object(talos.multiprocessing, "set_executable") as set_exe:
         t.create_virtualenv()
-    assert sys.path[-1] == os.path.join(str(venv), site_packages)
+    assert sys.path[-1] == str(venv / site_packages)
     assert set_exe.called == platform.startswith("win")
     t.register_virtualenv_module.assert_not_called()
 
@@ -547,7 +546,7 @@ def test_create_virtualenv_registers_requirements_by_run_mode(
         requirements=[str(config_dir / mozbase)], editable=True
     )
     t.install_module.assert_called_once_with(
-        requirements=[os.path.join(t.talos_path, talos_req)]
+        requirements=[str(Path(t.talos_path, talos_req))]
     )
 
 
@@ -647,7 +646,7 @@ def test_run_tests_production_success(runner, tmp_path):
     ]
     assert command[-2:] == [
         "--log-tbpl-level=info",
-        "--log-errorsummary=" + os.path.join(upload, "other_errorsummary.log"),
+        "--log-errorsummary=" + str(Path(upload, "other_errorsummary.log")),
     ]
     env = kwargs["env"]
     assert kwargs["output_timeout"] == 3600
@@ -658,8 +657,8 @@ def test_run_tests_production_success(runner, tmp_path):
     assert env["PYTHONPATH"] == t.talos_path
     assert env["MOZ_DEVELOPER_REPO_DIR"] == "/repo"
     assert "MOZ_DEVELOPER_OBJ_DIR" not in env
-    assert os.path.isdir(upload)
-    with open(os.path.join(upload, "perfherder-data.json")) as f:
+    assert Path(upload).is_dir()
+    with open(Path(upload, "perfherder-data.json")) as f:
         assert json.load(f) == {"framework": {}}
     t.record_status.assert_called_once_with(TBPL_SUCCESS, level=INFO)
 
@@ -684,9 +683,9 @@ def test_run_tests_local_omits_upload_env_and_uses_obj_dir(
     assert env["MOZ_DEVELOPER_OBJ_DIR"] == "/obj"
     assert env["PYTHONPATH"] == t.talos_path + os.pathsep + "existing"
     assert "MINIDUMP_STACKWALK" not in env
-    assert not os.path.exists(
+    assert not (
         tmp_path / "build" / "blobber_upload_dir" / "perfherder-data.json"
-    )
+    ).exists()
     t.record_status.assert_called_once_with(TBPL_SUCCESS, level=INFO)
 
 

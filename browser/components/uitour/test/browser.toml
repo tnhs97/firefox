@@ -65,7 +65,11 @@ skip-if = [
 
 ["browser_UITour_showNewTab.js"]
 
+["browser_UITour_showPanel.js"]
+
 ["browser_UITour_showProtectionReport.js"]
+
+["browser_UITour_showReferrals.js"]
 
 ["browser_UITour_sync.js"]
 

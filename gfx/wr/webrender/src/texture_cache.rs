@@ -690,7 +690,6 @@ impl TextureCache {
 
         // Free the picture and shared textures
         self.shared_textures.clear(&mut self.pending_updates);
-        self.pending_updates.note_clear();
     }
 
     /// Called at the beginning of each frame.
@@ -758,13 +757,14 @@ impl TextureCache {
     pub fn run_compaction(&mut self) {
         // Use the same order as BudgetType::VALUES so that we can index self.bytes_allocated
         // with the same index.
+        // The alpha16 textures are not compacted because the copies are done with a draw call
+        // and R16 textures are not always renderable (for example with SWGL).
         let allocator_lists = [
             &mut self.shared_textures.color8_linear,
             &mut self.shared_textures.color8_nearest,
             &mut self.shared_textures.color8_glyphs,
             &mut self.shared_textures.alpha8_linear,
             &mut self.shared_textures.alpha8_glyphs,
-            &mut self.shared_textures.alpha16_linear,
         ];
 
         // Pick a texture type on which to try to run the compaction logic this frame.
@@ -991,13 +991,6 @@ impl TextureCache {
         self.get_entry_opt(handle).is_some()
     }
 
-    // Return the allocated size of the texture handle's associated data,
-    // or otherwise indicate the handle is invalid.
-    pub fn get_allocated_size(&self, handle: &TextureCacheHandle) -> Option<usize> {
-        self.get_entry_opt(handle).map(|entry| {
-            (entry.input_format.bytes_per_pixel() * entry.size.area()) as usize
-        })
-    }
 
     // Retrieve the details of an item in the cache. This is used
     // during batch creation to provide the resource rect address

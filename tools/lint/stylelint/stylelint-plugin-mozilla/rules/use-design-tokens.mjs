@@ -13,7 +13,7 @@ import {
   getLocalCustomProperties,
   isSystemColor,
 } from "../helpers.mjs";
-import { propertyConfig } from "../config.mjs";
+import { customPropertyConfig } from "../config.mjs";
 import { PropertyValidator } from "../property-validator.mjs";
 
 const {
@@ -52,27 +52,37 @@ const messages = ruleMessages(ruleName, {
 });
 
 const meta = {
-  url: "https://firefox-source-docs.mozilla.org/code-quality/lint/linters/stylelint-plugin-mozilla/rules/use-design-tokens.html",
+  url: "https://source.firefox.dev/docs/code-quality/lint/linters/stylelint-plugin-mozilla/rules/use-design-tokens.html",
   fixable: true,
 };
 
-const ruleFunction = primaryOption => {
+const ruleFunction = (primaryOption, secondaryOptions) => {
   return (root, result) => {
-    const validOptions = validateOptions(result, ruleName, {
-      actual: primaryOption,
-      possible: [true, null],
-    });
+    const validOptions = validateOptions(
+      result,
+      ruleName,
+      {
+        actual: primaryOption,
+        possible: [true, null],
+      },
+      {
+        actual: secondaryOptions,
+        possible: { allowPixelSpacing: [true, false] },
+        optional: true,
+      }
+    );
 
     if (!validOptions || primaryOption === null) {
       return;
     }
 
     const cssCustomProperties = getLocalCustomProperties(root);
+    const fileConfig = customPropertyConfig(secondaryOptions);
 
     root.walkDecls(decl => {
       const { prop, value } = decl;
 
-      const config = propertyConfig[prop];
+      const config = fileConfig[prop];
       if (!config) {
         return;
       }

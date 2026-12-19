@@ -21,12 +21,7 @@ const LEGACY_AD_REPORT_REASONS = [
 ];
 
 /**
- * @backward-compat { version 161 }
- * The main process maps these values to MozAdsReportReason, which only has
- * SCAM, MISLEADING and OFFENSIVE from Firefox 161. On older versions reports
- * sent through the ads client are dropped, so only use this list when both
- * PREF_REPORT_ADS_NEW_REASONS_ENABLED and adsNewReportReasonsSupported (set by
- * PrefsFeed from the Firefox version) are true.
+ * The main process maps these values to MozAdsReportReason.
  */
 const AD_REPORT_REASONS = [
   { l10nId: "newtab-report-ads-reason-scam", value: "scam" },
@@ -38,18 +33,13 @@ export const ReportContent = spocs => {
   const dispatch = useDispatch();
   const modal = useRef(null);
   const radioGroupRef = useRef(null);
-  const submitButtonRef = useRef(null);
   const report = useSelector(state => state.DiscoveryStream.report);
   const newReportReasonsEnabled = useSelector(
     state => state.Prefs.values[PREF_REPORT_ADS_NEW_REASONS_ENABLED]
   );
-  const newReportReasonsSupported = useSelector(
-    state => state.Prefs.values.adsNewReportReasonsSupported
-  );
-  const adReportReasons =
-    newReportReasonsEnabled && newReportReasonsSupported
-      ? AD_REPORT_REASONS
-      : LEGACY_AD_REPORT_REASONS;
+  const adReportReasons = newReportReasonsEnabled
+    ? AD_REPORT_REASONS
+    : LEGACY_AD_REPORT_REASONS;
   const [valueSelected, setValueSelected] = useState(false);
   const [selectedReason, setSelectedReason] = useState(null);
   const spocData = spocs.spocs.data;
@@ -171,46 +161,20 @@ export const ReportContent = spocs => {
     }
   }, [report.visible]);
 
-  // Updates the submit button's state based on if a value is selected
-  useEffect(() => {
-    const radioGroup = radioGroupRef.current;
-    const submitButton = submitButtonRef.current;
+  const handleRadioChange = useCallback(e => {
+    const reasonValue = e?.target?.value;
 
-    const handleRadioChange = e => {
-      const reasonValue = e?.target?.value;
-
-      if (reasonValue) {
-        setValueSelected(true);
-        setSelectedReason(reasonValue);
-      }
-    };
-
-    if (radioGroup) {
-      radioGroup.addEventListener("change", handleRadioChange);
+    if (reasonValue) {
+      setValueSelected(true);
+      setSelectedReason(reasonValue);
     }
-
-    // Handle submit button state on valueSelected change
-    const updateSubmitState = () => {
-      if (valueSelected) {
-        submitButton.removeAttribute("disabled");
-      } else {
-        submitButton.setAttribute("disabled", "");
-      }
-    };
-
-    updateSubmitState();
-
-    return () => {
-      if (radioGroup) {
-        radioGroup.removeEventListener("change", handleRadioChange);
-      }
-    };
-  }, [valueSelected, selectedReason]);
+  }, []);
 
   return (
     <dialog
       className="report-content-form"
       id="dialog-report"
+      data-l10n-id="newtab-report-dialog-label"
       ref={modal}
       onClose={() => dispatch({ type: at.REPORT_CLOSE })}
     >
@@ -222,6 +186,7 @@ export const ReportContent = spocs => {
             <moz-radio-group
               name="report"
               ref={radioGroupRef}
+              onChange={handleRadioChange}
               id="report-group"
               data-l10n-id="newtab-report-content-why-reporting-this"
               className="report-ads-options"
@@ -241,6 +206,7 @@ export const ReportContent = spocs => {
             <moz-radio-group
               name="report"
               ref={radioGroupRef}
+              onChange={handleRadioChange}
               id="report-group"
               data-l10n-id="newtab-report-content-why-reporting-this"
               className="report-content-options"
@@ -289,7 +255,7 @@ export const ReportContent = spocs => {
           <moz-button
             type="primary"
             data-l10n-id="newtab-report-submit"
-            ref={submitButtonRef}
+            disabled={!valueSelected}
             onClick={handleSubmit}
             className="submit-report-btn"
           ></moz-button>

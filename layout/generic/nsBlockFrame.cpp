@@ -174,8 +174,7 @@ static bool LineHasVisibleInlineText(nsLineBox* aLine) {
  * and return an empty rect.
  * The resulting nsRect is offset relative to the parent of aFrame.
  */
-static nsRect GetFrameTextArea(nsIFrame* aFrame,
-                               nsDisplayListBuilder* aBuilder) {
+static nsRect GetFrameTextArea(nsIFrame* aFrame) {
   nsRect textArea;
   if (const nsTextFrame* textFrame = do_QueryFrame(aFrame)) {
     if (!textFrame->IsEntirelyWhitespace()) {
@@ -183,7 +182,7 @@ static nsRect GetFrameTextArea(nsIFrame* aFrame,
     }
   } else if (aFrame->IsLineParticipant()) {
     for (nsIFrame* kid : aFrame->PrincipalChildList()) {
-      nsRect kidTextArea = GetFrameTextArea(kid, aBuilder);
+      nsRect kidTextArea = GetFrameTextArea(kid);
       textArea.OrWith(kidTextArea);
     }
   }
@@ -199,11 +198,10 @@ static nsRect GetFrameTextArea(nsIFrame* aFrame,
  * The nsRect returned from GetLineTextArea is offset
  * relative to the given line.
  */
-static nsRect GetLineTextArea(nsLineBox* aLine,
-                              nsDisplayListBuilder* aBuilder) {
+static nsRect GetLineTextArea(nsLineBox* aLine) {
   nsRect textArea;
   for (nsIFrame* kid : aLine->ChildFrames()) {
-    nsRect kidTextArea = GetFrameTextArea(kid, aBuilder);
+    nsRect kidTextArea = GetFrameTextArea(kid);
     textArea.OrWith(kidTextArea);
   }
 
@@ -1875,7 +1873,7 @@ void nsBlockFrame::Reflow(nsPresContext* aPresContext, ReflowOutput& aMetrics,
                           nsReflowStatus& aStatus) {
   if (IsHiddenByContentVisibilityOfInFlowParentForLayout() &&
       !GetNextContinuation()) {
-    FinishAndStoreOverflow(&aMetrics, aReflowInput.mStyleDisplay);
+    FinishAndStoreOverflow(&aMetrics);
     return;
   }
 
@@ -1920,8 +1918,8 @@ void nsBlockFrame::Reflow(nsPresContext* aPresContext, ReflowOutput& aMetrics,
   // make sure our kids fit too.
   if (aReflowInput.AvailableBSize() != NS_UNCONSTRAINEDSIZE &&
       aReflowInput.ComputedBSize() != NS_UNCONSTRAINEDSIZE &&
-      ShouldApplyOverflowClipping(aReflowInput.mStyleDisplay)
-          .contains(wm.PhysicalAxis(LogicalAxis::Block))) {
+      ShouldApplyOverflowClipping().contains(
+          wm.PhysicalAxis(LogicalAxis::Block))) {
     LogicalMargin blockDirExtras =
         aReflowInput.ComputedLogicalBorderPadding(wm);
     if (GetLogicalSkipSides().BStart()) {
@@ -2037,8 +2035,13 @@ void nsBlockFrame::Reflow(nsPresContext* aPresContext, ReflowOutput& aMetrics,
       }
       if (line->HasLineClampEllipsis()) {
         // The balance target should be the first line past the clamp point.
+        // Save the current line in case the next line is not an inline.
+        nsLineBox* prevLine = line;
         iter.Next();
         line = iter.GetCurrentLine();
+        if (!line) {
+          line = prevLine;
+        }
 
         nsIFrame* firstChild = line->mFirstChild;
         if (firstChild && firstChild->IsTextFrame()) {
@@ -2250,7 +2253,7 @@ void nsBlockFrame::Reflow(nsPresContext* aPresContext, ReflowOutput& aMetrics,
   }
 
   aMetrics.SetOverflowAreasToDesiredBounds();
-  ComputeOverflowAreas(aMetrics.mOverflowAreas, aReflowInput.mStyleDisplay);
+  ComputeOverflowAreas(aMetrics.mOverflowAreas);
   // Factor overflow container child bounds into the overflow area
   aMetrics.mOverflowAreas.UnionWith(trialState.mOcBounds);
   // Factor pushed float child bounds into the overflow area
@@ -2267,8 +2270,7 @@ void nsBlockFrame::Reflow(nsPresContext* aPresContext, ReflowOutput& aMetrics,
   // the bit will be cleared when no abspos descendant is found (we do not
   // proactively traverse this block's subtree to clear the bit when an abspos
   // frame is removed).
-  if (StaticPrefs::layout_abspos_fragment_aware_inline_cb_enabled() &&
-      HasAnyStateBits(NS_BLOCK_HAS_INLINE_ABSPOS_DESCENDANT) &&
+  if (HasAnyStateBits(NS_BLOCK_HAS_INLINE_ABSPOS_DESCENDANT) &&
       !aReflowInput.WillReflowAgainForClearance() &&
       !aPresContext->HasPendingInterrupt()) {
     ReflowAbsoluteDescendantsInInlineFrame(aPresContext, aReflowInput, aMetrics,
@@ -2331,14 +2333,7 @@ void nsBlockFrame::Reflow(nsPresContext* aPresContext, ReflowOutput& aMetrics,
       // XXX "width" and "height" in this block will become ISize and BSize
       // when AbsoluteContainingBlock is logicalized
       bool cbWidthChanged = aMetrics.Width() != oldSize.width;
-      bool isRoot = !GetContent()->GetParent();
-      // If isRoot and we have auto height, then we are the initial
-      // containing block and the containing block height is the
-      // viewport height, which can't change during incremental
-      // reflow.
-      bool cbHeightChanged =
-          !(isRoot && NS_UNCONSTRAINEDSIZE == aReflowInput.ComputedHeight()) &&
-          aMetrics.Height() != oldSize.height;
+      bool cbHeightChanged = aMetrics.Height() != oldSize.height;
 
       AbsPosReflowFlags flags{AbsPosReflowFlag::AllowFragmentation};
       if (cbWidthChanged) {
@@ -2364,7 +2359,7 @@ void nsBlockFrame::Reflow(nsPresContext* aPresContext, ReflowOutput& aMetrics,
     }
   }
 
-  FinishAndStoreOverflow(&aMetrics, aReflowInput.mStyleDisplay);
+  FinishAndStoreOverflow(&aMetrics);
 
   aStatus = reflowStatus;
 
@@ -2488,7 +2483,7 @@ nsReflowStatus nsBlockFrame::TrialReflow(nsPresContext* aPresContext,
 
   // Now that we're done cleaning up our overflow container lists, we can
   // give |state| its nsOverflowContinuationTracker.
-  nsOverflowContinuationTracker tracker(this, false);
+  nsOverflowContinuationTracker tracker(this);
   state.mOverflowTracker = &tracker;
 
   // Drain & handle pushed floats
@@ -2547,6 +2542,28 @@ nsReflowStatus nsBlockFrame::TrialReflow(nsPresContext* aPresContext,
   }
 
   state.mReflowStatus.MergeCompletionStatusFrom(ocStatus);
+
+#ifdef DEBUG
+  // If we're going to be reflowed again for clearance, our status is ignored.
+  if (state.mReflowStatus.IsFullyComplete() &&
+      !state.mReflowStatus.IsInlineBreakBefore() &&
+      !aReflowInput.WillReflowAgainForClearance()) {
+    auto AssertNoOverflowContinuation = [](const nsFrameList* aList) {
+      if (!aList) {
+        return;
+      }
+      for (nsIFrame* child : *aList) {
+        nsIFrame* nif = child->GetNextInFlow();
+        MOZ_ASSERT(
+            !nif || !nif->HasAnyStateBits(NS_FRAME_IS_OVERFLOW_CONTAINER),
+            "Reporting complete status while a child has an overflow "
+            "container continuation");
+      }
+    };
+    AssertNoOverflowContinuation(&mFrames);
+    AssertNoOverflowContinuation(GetOverflowContainers());
+  }
+#endif
 
   // If we end in a BR with clear and affected floats continue,
   // we need to continue, too.
@@ -2793,7 +2810,7 @@ Maybe<nsBlockFrame::LineClampTarget> nsBlockFrame::FindLineClampNumberedTarget(
 }
 
 void nsBlockFrame::ApplyLineClamp(
-    nsBlockFrame::LineClampTarget aLineClampTarget,
+    BlockReflowState& aState, nsBlockFrame::LineClampTarget aLineClampTarget,
     nsBlockFrame* aLineClampRoot) {
   auto [targetFrame, targetLine, clampedContentSize] = aLineClampTarget;
 
@@ -2807,6 +2824,7 @@ void nsBlockFrame::ApplyLineClamp(
   }
 
   // need to traverse to mark necessary descendant flags
+  nsPoint offset;
   for (nsIFrame* f = targetFrame; f; f = f->GetParent()) {
     MOZ_ASSERT(f->IsBlockFrameOrSubclass(),
                "GetAsLineClampDescendant guarantees this");
@@ -2820,6 +2838,25 @@ void nsBlockFrame::ApplyLineClamp(
       // The clamped line is not in our subtree.
       return;
     }
+    offset += f->GetPosition();
+  }
+
+  if (this == aLineClampRoot) {
+    // The ellipsis must not overlap floats even if the line's content fits, so
+    // store the float edges for TextOverflow. Only needs to happen once.
+    const WritingMode wm = GetWritingMode();
+    const nsSize& containerSize = aState.ContainerSize();
+    const LogicalRect lineRect(wm, targetLine->GetPhysicalBounds() + offset,
+                               containerSize);
+    nsFlowAreaRect r = aState.GetFloatAvailableSpaceForBSize(
+        wm, lineRect.BStart(wm), lineRect.BSize(wm), nullptr);
+    if (r.HasFloats()) {
+      const nscoord frameIStart =
+          LogicalRect(wm, nsRect(offset, targetFrame->GetSize()), containerSize)
+              .IStart(wm);
+      targetLine->SetFloatEdges(r.mRect.IStart(wm) - frameIStart,
+                                r.mRect.IEnd(wm) - frameIStart);
+    }
   }
 
   // Mark the line as having an ellipsis so that TextOverflow will render it.
@@ -2832,6 +2869,7 @@ void nsBlockFrame::ApplyLineClamp(
 // Applies the smallest line-clamp value between auto and line-based and returns
 // the nscoord of the one applied.
 Maybe<nscoord> nsBlockFrame::ApplySmallestLineClamp(
+    BlockReflowState& aState,
     Maybe<nsBlockFrame::LineClampTarget> aLineClampAutoTarget,
     Maybe<nsBlockFrame::LineClampTarget> aLineClampNumberedTarget,
     nsBlockFrame* aLineClampRoot) {
@@ -2854,7 +2892,7 @@ Maybe<nscoord> nsBlockFrame::ApplySmallestLineClamp(
     return aLineClampNumberedTarget.ref();
   }();
 
-  ApplyLineClamp(picked, aLineClampRoot);
+  ApplyLineClamp(aState, picked, aLineClampRoot);
   return Some(picked.clampedBSize);
 }
 
@@ -2977,8 +3015,8 @@ nscoord nsBlockFrame::ComputeFinalSize(const ReflowInput& aReflowInput,
       const auto autoLineClampTarget =
           FindLineClampAutoTarget(aReflowInput, lineClampRoot);
 
-      ApplySmallestLineClamp(autoLineClampTarget, numberedLineClampTarget,
-                             lineClampRoot);
+      ApplySmallestLineClamp(aState, autoLineClampTarget,
+                             numberedLineClampTarget, lineClampRoot);
     }
 
     finalSize.BSize(wm) = ComputeFinalBSize(aState, contentBSizeWithBStartBP);
@@ -3040,7 +3078,7 @@ nscoord nsBlockFrame::ComputeFinalSize(const ReflowInput& aReflowInput,
           FindLineClampAutoTarget(aReflowInput, lineClampRoot);
 
       Maybe<nscoord> clampedSize = ApplySmallestLineClamp(
-          autoLineClampTarget, numberedLineClampTarget, lineClampRoot);
+          aState, autoLineClampTarget, numberedLineClampTarget, lineClampRoot);
       if (clampedSize) {
         autoBSize = aReflowInput.ApplyMinMaxBSize(clampedSize.ref() - bpBStart,
                                                   aState.mConsumedBSize);
@@ -3162,7 +3200,7 @@ void nsBlockFrame::AlignContent(BlockReflowState& aState,
                           alignment == StyleAlignFlags::SPACE_AROUND ||
                           alignment == StyleAlignFlags::SPACE_EVENLY;
   const bool isEndAlign = alignment == StyleAlignFlags::END ||
-                          alignment == StyleAlignFlags::FLEX_END ||
+                          alignment == StyleAlignFlags::FLOW_END ||
                           alignment == StyleAlignFlags::LAST_BASELINE;
   if (!isEndAlign && !isCentered && !aState.mAlignContentShift) {
     // desired shift = 0, no cached shift to undo
@@ -3218,11 +3256,10 @@ void nsBlockFrame::AlignContent(BlockReflowState& aState,
   }
 }
 
-void nsBlockFrame::ComputeOverflowAreas(OverflowAreas& aOverflowAreas,
-                                        const nsStyleDisplay* aDisplay) const {
+void nsBlockFrame::ComputeOverflowAreas(OverflowAreas& aOverflowAreas) const {
   // XXX_perf: This can be done incrementally.  It is currently one of
   // the things that makes incremental reflow O(N^2).
-  auto overflowClipAxes = ShouldApplyOverflowClipping(aDisplay);
+  auto overflowClipAxes = ShouldApplyOverflowClipping();
   auto overflowClipMargin =
       OverflowClipMargin(overflowClipAxes, /* aAllowNegative = */ false);
   if (overflowClipAxes == kPhysicalAxesBoth && overflowClipMargin.IsAllZero()) {
@@ -3250,10 +3287,11 @@ void nsBlockFrame::ComputeOverflowAreas(OverflowAreas& aOverflowAreas,
   // and their union does not get inflated by the scroll container's padding.
   auto inFlowScrollableOverflow = frameContentBounds;
 
+  const bool isContainLayout = StyleDisplay()->IsContainLayout();
   for (const auto& line : Lines()) {
     aOverflowAreas.InkOverflow() =
         aOverflowAreas.InkOverflow().Union(line.InkOverflowRect());
-    if (aDisplay->IsContainLayout()) {
+    if (isContainLayout) {
       // If we have layout containment, we should only consider our child's
       // ink overflow, leaving the scrollable regions of the parent
       // unaffected.
@@ -5033,9 +5071,12 @@ void nsBlockFrame::ReflowBlockFrame(BlockReflowState& aState,
 
   // See if we should apply the block-start margin. If the block frame being
   // reflowed is a continuation, then we don't apply its block-start margin
-  // because it's not significant. Otherwise, dig deeper.
+  // because it's not significant. Otherwise, dig deeper. Column sets after a
+  // spanner are continuations of the previous column set, but they don't follow
+  // a fragmentation break.
   bool applyBStartMargin =
-      !frame->GetPrevContinuation() && ShouldApplyBStartMargin(aState, aLine);
+      (!frame->GetPrevContinuation() || frame->IsColumnSetFrame()) &&
+      ShouldApplyBStartMargin(aState, aLine);
   if (applyBStartMargin) {
     // The HasClearance setting is only valid if ShouldApplyBStartMargin
     // returned false (in which case the block-start margin-root set our
@@ -5574,8 +5615,6 @@ void nsBlockFrame::ReflowBlockFrame(BlockReflowState& aState,
             // block
             if (!madeContinuation &&
                 nextFrame->HasAnyStateBits(NS_FRAME_IS_OVERFLOW_CONTAINER)) {
-              nsOverflowContinuationTracker::AutoFinish fini(
-                  aState.mOverflowTracker, frame);
               nsContainerFrame* parent = nextFrame->GetParent();
               parent->StealFrame(nextFrame);
               if (parent != this) {
@@ -7668,10 +7707,7 @@ void nsBlockFrame::RemoveFloat(nsIFrame* aFloat) {
 }
 
 void nsBlockFrame::DoRemoveFloats(DestroyContext& aContext, nsIFrame* aFrame) {
-  // Note: nsFloatingFirstLetterFrame might lose its floating style after
-  // nsBlockFrame::UpdateFirstLetterStyle().
-  MOZ_ASSERT(aFrame->IsFloating() || static_cast<nsFloatingFirstLetterFrame*>(
-                                         do_QueryFrame(aFrame)),
+  MOZ_ASSERT(aFrame->IsFloating(),
              "DoRemoveFloats() can only remove float elements!");
 
   // The containing block is always the parent of aFrame.
@@ -7790,7 +7826,7 @@ static bool EstablishesBFC(const nsBlockFrame* aFrame) {
     }
   }
 
-  if (aFrame->IsColumnSpan()) {
+  if (aFrame->StyleColumn()->IsColumnSpanStyle()) {
     return true;
   }
 
@@ -8466,10 +8502,13 @@ void nsBlockFrame::RemoveFrameFromLine(nsIFrame* aChild,
                                        nsLineList::iterator aLine,
                                        nsFrameList& aFrameList,
                                        nsLineList& aLineList) {
-  aFrameList.RemoveFrame(aChild);
+  // Fix up mFirstChild before calling RemoveFrame, which would null out the
+  // next sibling.
   if (aChild == aLine->mFirstChild) {
-    aLine->mFirstChild = aChild->GetNextSibling();
+    aLine->mFirstChild =
+        aLine->GetChildCount() > 1 ? aChild->GetNextSibling() : nullptr;
   }
+  aFrameList.RemoveFrame(aChild);
   aLine->NoteFrameRemoved(aChild);
   if (aLine->GetChildCount() > 0) {
     aLine->MarkDirty();
@@ -8869,7 +8908,7 @@ static void DisplayLine(nsDisplayListBuilder* aBuilder,
   }
 
   if (aTextOverflow && aLineInLine) {
-    aTextOverflow->ProcessLine(collection, aLine.get(),
+    aTextOverflow->ProcessLine(aBuilder, collection, aLine.get(),
                                aLineNumberForTextOverflow);
   }
 
@@ -8936,6 +8975,25 @@ static void DisplayAbsoluteDescendantsInInlineFrame(
                                                    aLists);
     }
   }
+}
+
+Maybe<nscolor> nsBlockFrame::GetBackplateColorIfNeeded() {
+  // We'll try to draw an accessibility backplate behind text (to ensure it's
+  // readable over any possible background-images), if all of the following
+  // hold:
+  //    (A) we are not honoring the document colors
+  //    (B) the backplate feature is preffed on
+  //    (C) the force color adjust property is set to auto
+  if (PresContext()->ForcingColors() &&
+      StaticPrefs::browser_display_permit_backplate() &&
+      StyleText()->mForcedColorAdjust != StyleForcedColorAdjust::None) {
+    return Some(GetBackplateColor(this));
+  }
+  return Nothing();
+}
+
+nsRect nsBlockFrame::GetLineBackplateArea(nsLineBox* aLine) {
+  return LineHasVisibleInlineText(aLine) ? GetLineTextArea(aLine) : nsRect();
 }
 
 void nsBlockFrame::BuildDisplayList(nsDisplayListBuilder* aBuilder,
@@ -9014,19 +9072,7 @@ void nsBlockFrame::BuildDisplayList(nsDisplayListBuilder* aBuilder,
             aLineArea.Intersects(aBuilder->GetVisibleRect()));
   };
 
-  Maybe<nscolor> backplateColor;
-
-  // We'll try to draw an accessibility backplate behind text (to ensure it's
-  // readable over any possible background-images), if all of the following
-  // hold:
-  //    (A) we are not honoring the document colors
-  //    (B) the backplate feature is preffed on
-  //    (C) the force color adjust property is set to auto
-  if (PresContext()->ForcingColors() &&
-      StaticPrefs::browser_display_permit_backplate() &&
-      StyleText()->mForcedColorAdjust != StyleForcedColorAdjust::None) {
-    backplateColor.emplace(GetBackplateColor(this));
-  }
+  const Maybe<nscolor> backplateColor = GetBackplateColorIfNeeded();
 
   const bool canUseCursor = [&] {
     if (hasDescendantPlaceHolders) {
@@ -9144,13 +9190,15 @@ void nsBlockFrame::BuildDisplayList(nsDisplayListBuilder* aBuilder,
           }
           lastY = lineArea.y;
           lastYMost = lineArea.YMost();
-          if (lineInLine && backplateColor && LineHasVisibleInlineText(line)) {
-            nsRect lineBackplate = GetLineTextArea(line, aBuilder) +
-                                   aBuilder->ToReferenceFrame(this);
-            if (curBackplateArea.IsEmpty()) {
-              curBackplateArea = lineBackplate;
-            } else {
-              curBackplateArea.OrWith(lineBackplate);
+          if (lineInLine && backplateColor) {
+            nsRect lineBackplate = GetLineBackplateArea(line);
+            if (!lineBackplate.IsEmpty()) {
+              lineBackplate += aBuilder->ToReferenceFrame(this);
+              if (curBackplateArea.IsEmpty()) {
+                curBackplateArea = lineBackplate;
+              } else {
+                curBackplateArea.OrWith(lineBackplate);
+              }
             }
           }
         }
@@ -9655,8 +9703,10 @@ void nsBlockFrame::IsMarginRoot(bool* aBStartMarginRoot,
     // The first column is a start margin root and the last column is an end
     // margin root.  (If the column-set is split by a column-span:all box then
     // the first and last column in each column-set fragment are margin roots.)
-    *aBStartMarginRoot = GetPrevInFlow() == nullptr;
-    *aBEndMarginRoot = GetNextInFlow() == nullptr;
+    *aBStartMarginRoot =
+        !GetPrevInFlow() || GetPrevInFlow()->GetParent() != parent;
+    *aBEndMarginRoot =
+        !GetNextInFlow() || GetNextInFlow()->GetParent() != parent;
     return;
   }
 

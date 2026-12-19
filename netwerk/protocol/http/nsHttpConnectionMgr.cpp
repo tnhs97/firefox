@@ -1564,6 +1564,87 @@ nsresult nsHttpConnectionMgr::MakeNewConnection(
   return NS_OK;
 }
 
+// Whether to use InnerConnectionAttempt to establish the inner connection. It
+// builds on Happy Eyeballs for the outer connection, which the transaction's
+// NS_HTTP_USE_HAPPY_EYEBALLS cap records.
+// TODO: WebTransport stays on the legacy path until Succeeded() guards against
+// an HTTP/1.1 inner connection, which WebTransport cannot fall back to.
+static bool ShouldUseInnerConnectionAttempt(nsHttpConnectionInfo* aCi,
+                                            nsHttpTransaction* aTrans) {
+  return StaticPrefs::network_http_happy_eyeballs_tunnel_enabled() &&
+         (aTrans->Caps() & NS_HTTP_USE_HAPPY_EYEBALLS) &&
+         aCi->UsingHttpsProxy() && aCi->UsingConnect() &&
+         !aTrans->IsForWebTransport();
+}
+
+// The established outer connection to the proxy of aCi, if any, which an inner
+// connection is tunneled over. It lives in the proxy's wildcard entry.
+already_AddRefed<HttpConnectionBase> nsHttpConnectionMgr::GetOuterConnection(
+    nsHttpConnectionInfo* aCi) {
+  RefPtr<nsHttpConnectionInfo> wildCardCI;
+  if (NS_FAILED(aCi->CreateWildCard(getter_AddRefs(wildCardCI)))) {
+    return nullptr;
+  }
+  // The wildcard entry itself: its connections are the outer ones.
+  if (wildCardCI->HashKey().Equals(aCi->HashKey())) {
+    return nullptr;
+  }
+
+  ConnectionEntry* wcEnt = mCT.GetWeak(wildCardCI->HashKey());
+  if (!wcEnt) {
+    return nullptr;
+  }
+
+  bool isHttp3Proxy = aCi->IsHttp3ProxyConnection();
+  RefPtr<HttpConnectionBase> outer =
+      GetH2orH3ActiveConn(wcEnt, isHttp3Proxy, !isHttp3Proxy);
+  if (!outer) {
+    outer = GetH2orH3ActiveConn(wcEnt, false, false);
+  }
+  return outer.forget();
+}
+
+nsresult nsHttpConnectionMgr::TryStartInnerConnection(
+    ConnectionEntry* aEnt, PendingTransactionInfo* aPendingTransInfo) {
+  MOZ_ASSERT(OnSocketThread(), "not on socket thread");
+
+  nsHttpTransaction* trans = aPendingTransInfo->Transaction();
+  nsHttpConnectionInfo* ci = aEnt->mConnInfo;
+  MOZ_ASSERT(ShouldUseInnerConnectionAttempt(ci, trans),
+             "a transaction on the legacy path must not get here");
+
+  // The proxy refused this transaction's CONNECT over HTTP/2, so it needs a
+  // fresh outer connection instead of the shared HTTP/2 one in the wildcard
+  // entry. Declining here leaves that to MakeNewConnection.
+  if (trans->Caps() & NS_HTTP_DISALLOW_HTTP2_PROXY) {
+    LOG(("TryStartInnerConnection needs a fresh outer connection [trans=%p]",
+         trans));
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+
+  RefPtr<HttpConnectionBase> outer = GetOuterConnection(ci);
+  if (!outer) {
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+
+  if (AtActiveConnectionLimit(aEnt, trans->Caps(), true)) {
+    LOG(("TryStartInnerConnection at limit [ci=%s]", ci->HashKey().get()));
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+
+  if (!(trans->Caps() & NS_HTTP_DISALLOW_SPDY) &&
+      (trans->Caps() & NS_HTTP_ALLOW_KEEPALIVE) &&
+      aEnt->RestrictConnections()) {
+    LOG(("TryStartInnerConnection restricted [ci=%s]", ci->HashKey().get()));
+    return NS_ERROR_NOT_AVAILABLE;
+  }
+
+  LOG(("TryStartInnerConnection [trans=%p outer=%p ci=%s]", trans, outer.get(),
+       ci->HashKey().get()));
+  return aEnt->StartInnerConnectionEstablishment(trans, trans->Caps(), outer,
+                                                 aPendingTransInfo);
+}
+
 // returns OK if a connection is found for the transaction
 //   and the transaction is started.
 // returns ERROR_NOT_AVAILABLE if no connection can be found and it
@@ -1769,6 +1850,29 @@ nsresult nsHttpConnectionMgr::TryDispatchTransaction(
   // true or when echConfig is enabled.
   if (trans->WaitingForHTTPSRR()) {
     return NS_ERROR_NOT_AVAILABLE;
+  }
+
+  // step 3.5
+  // The outer proxy connection lives on the wildcard entry, which only
+  // ProcessNewTransaction's isWildcard path looks at. An already pending
+  // transaction never goes through that again, so MakeNewConnection below
+  // would just build a second outer proxy connection.
+  if (!onlyReusedConnection &&
+      ShouldUseInnerConnectionAttempt(ent->mConnInfo, trans)) {
+    nsresult rv = TryStartInnerConnection(ent, pendingTransInfo);
+    if (NS_SUCCEEDED(rv)) {
+      // Asynchronous like step 4; the transaction stays queued.
+      LOG(("   dispatched step 3.5 (async inner conn) trans=%p\n", trans));
+      return NS_ERROR_NOT_AVAILABLE;
+    }
+    if (rv != NS_ERROR_NOT_AVAILABLE) {
+      LOG(("   failed step 3.5 (%" PRIx32 ") trans=%p\n",
+           static_cast<uint32_t>(rv), trans));
+      // As MakeNewConnection does: DispatchPendingQ drops a transaction that
+      // failed hard without closing it.
+      trans->Close(rv);
+      return rv;
+    }
   }
 
   // step 4
@@ -2134,6 +2238,16 @@ nsresult nsHttpConnectionMgr::ProcessNewTransaction(nsHttpTransaction* trans) {
         MOZ_ASSERT(false, "wildcard entry has no connection to tunnel through");
         LOG(("no active conn for proxy tunnel; pending trans=%p", trans));
         rv = NS_ERROR_NOT_AVAILABLE;
+      } else if (ShouldUseInnerConnectionAttempt(ent->mConnInfo, trans)) {
+        // Publish only once CONNECT, and the inner handshake for an https
+        // origin, have succeeded.
+        pendingTransInfo = new PendingTransactionInfo(trans);
+        rv = ent->StartInnerConnectionEstablishment(trans, trans->Caps(), conn,
+                                                    pendingTransInfo);
+        if (NS_SUCCEEDED(rv)) {
+          // The attempt takes it back out of the pending queue.
+          rv = NS_ERROR_NOT_AVAILABLE;
+        }
       } else {
         RefPtr<HttpConnectionBase> newTunnel;
         conn->CreateTunnelStream(trans, getter_AddRefs(newTunnel));
@@ -3817,15 +3931,59 @@ ConnectionEntry* nsHttpConnectionMgr::GetOrCreateConnectionEntry(
   return specificEnt;
 }
 
+// Whether a speculative transaction connects to an alt-svc route through a
+// proxy with an inner connection. The route tells it apart from the warm-up of
+// the proxy's outer connection, which has no inner connection to make.
+static bool ShouldStartInnerConnectionSpeculatively(nsHttpConnectionInfo* aCi) {
+  return StaticPrefs::network_http_happy_eyeballs_tunnel_enabled() &&
+         aCi->GetHappyEyeballsEnabled() && aCi->UsingHttpsProxy() &&
+         aCi->UsingConnect() && !aCi->GetRoutedHost().IsEmpty();
+}
+
+void nsHttpConnectionMgr::StartInnerConnectionSpeculatively(
+    ConnectionEntry* aEnt, SpeculativeTransaction* aTrans) {
+  MOZ_ASSERT(OnSocketThread(), "not on socket thread");
+  if (!gHttpHandler->Active()) {
+    // Do nothing if we are shutting down.
+    aTrans->Close(NS_ERROR_NOT_AVAILABLE);
+    return;
+  }
+
+  // Without an outer connection there is nothing to tunnel over, and nothing
+  // queued to wait for one: the validation is skipped and tried again later.
+  // Likewise when the entry already has an inner HTTP/3 connection, which is
+  // the one requests use.
+  nsresult rv = NS_ERROR_NOT_AVAILABLE;
+  RefPtr<HttpConnectionBase> outer = GetOuterConnection(aEnt->mConnInfo);
+  if (outer && !aEnt->HasUsableH3Connection() &&
+      !AtActiveConnectionLimit(aEnt, aTrans->Caps(), true)) {
+    rv = aEnt->StartInnerConnectionEstablishment(aTrans, aTrans->Caps(), outer,
+                                                 nullptr);
+  }
+  if (NS_FAILED(rv)) {
+    LOG(("StartInnerConnectionSpeculatively failed [ci=%s rv=%" PRIx32 "]",
+         aEnt->mConnInfo->HashKey().get(), static_cast<uint32_t>(rv)));
+    aTrans->Close(rv);
+  }
+}
+
 void nsHttpConnectionMgr::DoSpeculativeConnection(
     SpeculativeTransaction* aTrans, bool aFetchHTTPSRR) {
   MOZ_ASSERT(OnSocketThread(), "not on socket thread");
   MOZ_ASSERT(aTrans);
 
   bool isWildcard = false;
+  // The proxy's wildcard entry holds the outer connection, so an inner
+  // connection needs the entry of its own.
+  const bool inner =
+      ShouldStartInnerConnectionSpeculatively(aTrans->ConnectionInfo());
   ConnectionEntry* ent = GetOrCreateConnectionEntry(
-      aTrans->ConnectionInfo(), false, aTrans->Caps() & NS_HTTP_DISALLOW_SPDY,
+      aTrans->ConnectionInfo(), inner, aTrans->Caps() & NS_HTTP_DISALLOW_SPDY,
       aTrans->Caps() & NS_HTTP_DISALLOW_HTTP3, &isWildcard);
+  if (inner) {
+    StartInnerConnectionSpeculatively(ent, aTrans);
+    return;
+  }
   if (!aFetchHTTPSRR &&
       nsHttpHandler::EchConfigEnabled(aTrans->ConnectionInfo()->IsHttp3())) {
     // This happens when this is called from

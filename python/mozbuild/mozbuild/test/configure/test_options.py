@@ -323,7 +323,7 @@ class TestOption(unittest.TestCase):
         # For usability reasons, we raise TypeError when attempting to compare
         # against a non-tuple.
         with self.assertRaisesRegex(TypeError, "cannot compare a"):
-            val == "foo"
+            self.assertEqual(val, "foo")
 
         # But we allow empty option values to compare otherwise we can't
         # easily compare value-less types like PositiveOptionValue and
@@ -372,7 +372,7 @@ class TestOption(unittest.TestCase):
         self.assertEqual("", val.format("--value"))
         self.assertEqual("VALUE=", val.format("VALUE"))
 
-    def test_option_value(self, name="option", nargs=0, default=None):
+    def test_option_value(self, name="option", nargs=0, default=None):  # noqa: PLR0912, PLR0915
         disabled = name.startswith(("disable-", "without-"))
         if disabled:
             negOptionValue = PositiveOptionValue

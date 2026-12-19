@@ -122,7 +122,7 @@ class CommonTestCase(unittest.TestCase, metaclass=MetaParameterized):
             **kwargs,
         )
 
-    def run(self, result=None):
+    def run(self, result=None):  # noqa: PLR0912, PLR0915
         # Bug 967566 suggests refactoring run, which would hopefully
         # mean getting rid of this inner function, which only sits
         # here to reduce code duplication:
@@ -387,17 +387,11 @@ class MarionetteTestCase(CommonTestCase):
                         )
                     )
 
-    def setUp(self):
-        super().setUp()
-        self.marionette.test_name = self.test_name
-
     def tearDown(self):
         # In the case no session is active (eg. the application was quit), start
         # a new session for clean-up steps.
         if not self.marionette.session:
             self.marionette.start_session()
-
-        self.marionette.test_name = None
 
         super().tearDown()
 

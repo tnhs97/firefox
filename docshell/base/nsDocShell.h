@@ -73,7 +73,6 @@ class nsIHttpChannel;
 class nsIMutableArray;
 class nsIPolicyContainer;
 class nsIPrompt;
-class nsIStringBundle;
 class nsIURIFixup;
 class nsIURIFixupInfo;
 class nsIURILoader;
@@ -578,9 +577,9 @@ class nsDocShell final : public nsDocLoader,
 
   already_AddRefed<nsILoadURIDelegate> GetLoadURIDelegate();
 
-  MOZ_CAN_RUN_SCRIPT nsresult
-  SetupNewViewer(nsIDocumentViewer* aNewViewer,
-                 mozilla::dom::WindowGlobalChild* aWindowActor = nullptr);
+  MOZ_CAN_RUN_SCRIPT nsresult SetupNewViewer(
+      nsIDocumentViewer* aNewViewer,
+      mozilla::dom::WindowGlobalChild* aWindowActor, nsIRequest* aRequest);
 
   // Finds the target browsing context for this load according to
   // aLoadState->Target() and sets aLoadState->TargetBrowsingContext() to it.
@@ -621,7 +620,9 @@ class nsDocShell final : public nsDocLoader,
       nsDocShell* aDocShell, mozilla::dom::Document* aDocument,
       uint32_t aLoadType, mozilla::dom::BrowsingContext* aBrowsingContext,
       nsIURI* aCurrentURI, nsIReferrerInfo* aReferrerInfo,
-      uint32_t aInternalLoadFlags, bool aNotifiedBeforeUnloadListeners = false);
+      uint32_t aInternalLoadFlags, const mozilla::Encoding* aReloadEncoding,
+      int32_t aReloadEncodingSource,
+      bool aNotifiedBeforeUnloadListeners = false);
 
  public:
   bool ShouldDoInitialAboutBlankSyncLoad(nsIURI* aURI,
@@ -1014,8 +1015,6 @@ class nsDocShell final : public nsDocLoader,
                             uint32_t aLoadType);
   nsresult GetHttpChannel(nsIChannel* aChannel, nsIHttpChannel** aReturn);
   nsresult ConfirmRepost(bool* aRepost);
-  nsresult GetPromptAndStringBundle(nsIPrompt** aPrompt,
-                                    nsIStringBundle** aStringBundle);
   nsresult SetCurScrollPosEx(int32_t aCurHorizontalPos,
                              int32_t aCurVerticalPos);
   nsPoint GetCurScrollPos();
@@ -1174,6 +1173,9 @@ class nsDocShell final : public nsDocLoader,
    *
    * @param aReloadFlags see nsIWebNavigation.reload.
    * @param aCx if the NavigateEvent is expected to fire aCx cannot be Nothing.
+   * @param aReloadEncoding the encoding to use for the reloaded document when
+   *        reloading due to an encoding switch.
+   * @param aReloadEncodingSource the charset source of aReloadEncoding.
    */
   MOZ_CAN_RUN_SCRIPT
   nsresult ReloadNavigable(
@@ -1182,7 +1184,9 @@ class nsDocShell final : public nsDocLoader,
       mozilla::dom::UserNavigationInvolvement aUserInvolvement =
           mozilla::dom::UserNavigationInvolvement::None,
       mozilla::dom::NavigationAPIMethodTracker* aNavigationAPIMethodTracker =
-          nullptr);
+          nullptr,
+      const mozilla::Encoding* aReloadEncoding = nullptr,
+      int32_t aReloadEncodingSource = kCharsetUninitialized);
 
   MOZ_CAN_RUN_SCRIPT
   void InformNavigationAPIAboutAbortingNavigation();

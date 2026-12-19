@@ -76,6 +76,8 @@
 
   @media (prefers-contrast) {
     --urlbarview-result-button-background-opacity: 100%;
+    /* Deliberate high contrast styling: secondary text takes the row's own color. */
+    /* stylelint-disable-next-line stylelint-plugin-mozilla/no-unguarded-high-contrast-token-overrides */
     --urlbarview-text-color-secondary: currentColor;
   }
 
@@ -167,8 +169,10 @@
   border-radius: calc(var(--urlbarview-row-gutter) + var(--urlbar-inner-border-radius));
   background-clip: padding-box;
 
-  /* Must hide the overflowing rows while the view is updating */
   &[hidden] {
+    /* Hides the overflowing rows while the view updates. Needed because this
+     * sheet is also loaded into ai-window's shadow root, which the base sheet's
+     * [hidden] rule doesn't reach. */
     display: none !important;
   }
 
@@ -1949,8 +1953,10 @@
 /* search bar popup */
 
 #PopupSearchAutoComplete {
-  --panel-text-color: var(--toolbar-field-text-color-focus);
-  --panel-background-color: var(--toolbar-field-background-color-focus);
+  @media not (forced-colors) {
+    --panel-text-color: var(--toolbar-field-text-color-focus);
+    --panel-background-color: var(--toolbar-field-background-color-focus);
+  }
   --panel-border-color: inherit;
 
   > richlistbox > richlistitem {

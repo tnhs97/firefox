@@ -64,7 +64,10 @@ object BrowserMenuConfiguration {
     val HIDDEN_BY_DEFAULT_SECTION_IDS = setOf(TABS_CONTROLS_GROUP_ID)
 
     /** Ids of the browser menu sections whose items the user can customize. */
-    val ITEMS_CUSTOMIZABLE_SECTION_IDS = setOf(TOOLS_GROUP_ID)
+    val ITEMS_CUSTOMIZABLE_SECTION_IDS = setOf(TOOLS_GROUP_ID, ACCOUNTS_AND_SETTINGS_GROUP_ID, TABS_CONTROLS_GROUP_ID)
+
+    /** Ids of the browser menu items which the user cannot hide. */
+    val REQUIRED_ITEM_IDS = setOf(Settings.id)
 
     /**
      * The menu shown while browsing: the customizable sections, with the promo banner as the first scrolling section.
@@ -284,10 +287,9 @@ object BrowserMenuConfiguration {
             MenuSectionConfiguration(
                 id = PAGE_CONTROLS_GROUP_ID,
                 presentationMode = Grid,
-                items = listOf(Back, Forward, Bookmark, Share, Refresh),
+                items = listOf(Back, Forward, Share, Refresh),
                 isSticky = true,
                 name = R.string.browser_menu_section_page_controls,
-                showTitles = false,
             )
         val rest =
             listOf(
@@ -306,6 +308,7 @@ object BrowserMenuConfiguration {
                     presentationMode = Row,
                     items =
                         listOf(
+                            Bookmark,
                             FindInPage,
                             DesktopSite,
                             Extensions,
@@ -401,8 +404,8 @@ object BrowserMenuConfiguration {
                 is SupportedMenuNotifications.OpenInApp -> OpenInApp
                 is SupportedMenuNotifications.Summarize -> SummarizePage
                 is SupportedMenuNotifications.ExtensionUpdate -> Extensions
-                is SupportedMenuNotifications.NotDefaultBrowser,
-                is SupportedMenuNotifications.TabGroups -> null
+                is SupportedMenuNotifications.TabGroups -> TabGroup
+                is SupportedMenuNotifications.NotDefaultBrowser -> null
             }
 
     private fun MenuSectionConfiguration.containsItem(targetItem: FenixMenuItem): Boolean = items.any { item ->

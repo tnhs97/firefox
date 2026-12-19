@@ -13,12 +13,12 @@ Each filter is a simple function, but it also have attached a special
 `prepare` method that create a tuple with one instance of a
 :class:`Filter`; this allow to write stuff like::
 
-  from raptor import filters
+  import filters
 
   filter_list = filters.ignore_first.prepare(1) + filters.median.prepare()
 
   for filter in filter_list:
-      data = filter(data)
+      data = filter.apply(data)
   # data is filtered
 """
 
@@ -247,30 +247,3 @@ def ignore_negative(series):
         return series
     series = series[:]  # do not mutate the original series
     return list(filter(lambda x: x >= 0, series))
-
-
-@register_filter
-@define_filter
-def v8_subtest(series, name):
-    """
-    v8 benchmark score - modified for no sub benchmarks.
-    * removed Crypto and kept Encrypt/Decrypt standalone
-    * removed EarlyBoyer and kept Earley/Boyer standalone
-
-    this is not 100% in parity but within .3%
-    """
-    reference = {
-        "Encrypt": 266181.0,
-        "Decrypt": 266181.0,
-        "DeltaBlue": 66118.0,
-        "Earley": 666463.0,
-        "Boyer": 666463.0,
-        "NavierStokes": 1484000.0,
-        "RayTrace": 739989.0,
-        "RegExp": 910985.0,
-        "Richards": 35302.0,
-        "Splay": 81491.0,
-    }
-
-    # pylint --py3k W1619
-    return reference[name] / geometric_mean(series)

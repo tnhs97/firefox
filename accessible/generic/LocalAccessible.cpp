@@ -48,6 +48,7 @@
 #include "mozilla/dom/HTMLHeadingElement.h"
 #include "mozilla/dom/HTMLInputElement.h"
 #include "mozilla/dom/HTMLLabelElement.h"
+#include "mozilla/dom/HTMLSelectElement.h"
 #include "mozilla/dom/KeyboardEventBinding.h"
 #include "mozilla/dom/NodeList.h"
 #include "mozilla/dom/PopoverData.h"
@@ -816,7 +817,7 @@ void LocalAccessible::TakeFocus() const {
     dom::AutoHandlingUserInputStatePusher inputStatePusher(true);
     // XXXbz: Can we actually have a non-element content here?
     RefPtr<dom::Element> element = dom::Element::FromNodeOrNull(focusContent);
-    fm->SetFocus(element, 0);
+    fm->SetFocus(element, nsIFocusManager::FLAG_BYACCESSIBILITY);
   }
 }
 
@@ -1398,6 +1399,11 @@ void LocalAccessible::DOMAttributeChanged(int32_t aNameSpaceID,
     return;
   }
 
+  if (aAttribute == nsGkAtoms::lang) {
+    mDoc->QueueCacheUpdate(this, CacheDomain::Text);
+    return;
+  }
+
   // When a details object has its open attribute changed
   // we should fire a state-change event on the accessible of
   // its main summary
@@ -1675,6 +1681,29 @@ void LocalAccessible::ARIAGroupPosition(int32_t* aLevel, int32_t* aSetSize,
   if (aPosInSet) {
     nsCoreUtils::GetUIntAttr(mContent, nsGkAtoms::aria_posinset, aPosInSet);
   }
+}
+
+uint32_t LocalAccessible::PreprocessSubtreeCreation(uint32_t aSubtreeFlags) {
+  return aSubtreeFlags;
+}
+
+uint32_t LocalAccessible::PostprocessSubtreeCreation(uint32_t aSubtreeFlags) {
+  if ((aSubtreeFlags &
+       (eSubtreeInSelectPicker | eSubtreeInvalidSelectPickerContent)) ==
+          eSubtreeInSelectPicker &&
+      !IsPlainContent()) {
+    // If we are in a picker subtree that has not yet been marked as invalid,
+    // and this is not a "plain" accessible, check that it conforms to a listbox
+    // model.
+    role accRole = Role();
+    if (accRole != roles::OPTION && accRole != roles::COMBOBOX_OPTION) {
+      // This accessible is not an option, add a flag to the subtree flags
+      // to tell its picker ancestor it is not a valid listbox.
+      return aSubtreeFlags | eSubtreeInvalidSelectPickerContent;
+    }
+  }
+
+  return aSubtreeFlags;
 }
 
 uint64_t LocalAccessible::ExplicitState() const {
@@ -3487,31 +3516,37 @@ double LocalAccessible::AttrNumericValue(nsAtom* aAttr) const {
 }
 
 uint32_t LocalAccessible::GetActionRule() const {
-  if (!HasOwnContent() || (InteractiveState() & states::UNAVAILABLE)) {
+  if (!HasOwnContent()) {
     return eNoAction;
   }
+
+  // InteractiveState() is relatively expensive, so only compute it after we
+  // know there is a potential action.
+  auto verifyInteractiveState = [this](uint32_t aRule) {
+    return (InteractiveState() & states::UNAVAILABLE) ? eNoAction : aRule;
+  };
 
   // Return "click" action on elements that have an attached popup menu.
   if (mContent->IsXULElement()) {
     if (mContent->AsElement()->HasAttr(nsGkAtoms::popup)) {
-      return eClickAction;
+      return verifyInteractiveState(eClickAction);
     }
   }
 
   // Has registered 'click' event handler.
   bool isOnclick = nsCoreUtils::HasClickListener(mContent);
 
-  if (isOnclick) return eClickAction;
+  if (isOnclick) return verifyInteractiveState(eClickAction);
 
   // Get an action based on ARIA role.
   const nsRoleMapEntry* roleMapEntry = ARIARoleMap();
   if (roleMapEntry && roleMapEntry->actionRule != eNoAction) {
-    return roleMapEntry->actionRule;
+    return verifyInteractiveState(roleMapEntry->actionRule);
   }
 
   // Get an action based on ARIA attribute.
   if (nsAccUtils::HasDefinedARIAToken(mContent, nsGkAtoms::aria_expanded)) {
-    return eExpandAction;
+    return verifyInteractiveState(eExpandAction);
   }
 
   return eNoAction;
@@ -3691,14 +3726,15 @@ already_AddRefed<AccAttributes> LocalAccessible::BundleFieldsForCache(
       cacheValueText = true;
     }
 
+    nsString value;
     if (cacheValueText) {
-      nsString value;
       Value(value);
-      if (!value.IsEmpty()) {
-        fields->SetAttribute(CacheKey::TextValue, std::move(value));
-      } else if (IsUpdatePush(CacheDomain::Value)) {
-        fields->SetAttribute(CacheKey::TextValue, DeleteEntry());
-      }
+    }
+
+    if (!value.IsEmpty()) {
+      fields->SetAttribute(CacheKey::TextValue, std::move(value));
+    } else if (IsUpdatePush(CacheDomain::Value)) {
+      fields->SetAttribute(CacheKey::TextValue, DeleteEntry());
     }
 
     if (IsImage()) {
@@ -3945,6 +3981,13 @@ already_AddRefed<AccAttributes> LocalAccessible::BundleFieldsForCache(
               parent ? parent->AsHyperText() : nullptr) {
         if (RefPtr<AccAttributes> parentAttrs =
                 htParent->DefaultTextAttributes()) {
+          if (mContent->IsElement() &&
+              mContent->AsElement()->HasAttr(nsGkAtoms::lang)) {
+            // Always cache an explicitly specified language, even if it
+            // matches our parent's, so that it is retained if our parent's
+            // language changes.
+            parentAttrs->Remove(nsGkAtoms::language);
+          }
           // Discard any entries that our parent already has.
           attrs->RemoveIdentical(parentAttrs);
         }
@@ -4555,7 +4598,7 @@ already_AddRefed<AccAttributes> LocalAccessible::BundleFieldsForCache(
   return fields.forget();
 }
 
-void LocalAccessible::MaybeQueueCacheUpdateForStyleChanges() {
+void LocalAccessible::ComputedStyleChanged() {
   // mOldComputedStyle might be null if the initial cache hasn't been sent yet.
   // In that case, there is nothing to do here.
   if (!IPCAccessibilityActive() || !mOldComputedStyle) {

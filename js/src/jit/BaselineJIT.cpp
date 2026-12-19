@@ -375,7 +375,6 @@ static bool DispatchOffThreadBaselineBatchImpl(JSContext* cx, bool isEager) {
     ReportOutOfMemory(cx);
     return false;
   }
-  task->markScriptsAsCompiling();
   clearSnapshotList.release();
 
   AutoLockHelperThreadState lock;
@@ -383,6 +382,7 @@ static bool DispatchOffThreadBaselineBatchImpl(JSContext* cx, bool isEager) {
     ReportOutOfMemory(cx);
     return false;
   }
+  task->markScriptsAsCompiling();
 
   (void)alloc.release();
 
@@ -1149,6 +1149,9 @@ void BaselineScript::toggleDebugTraps(JSScript* script, jsbytecode* pc) {
 
   AutoWritableJitCode awjc(method());
 
+  // Synchronise with concurrent marking tracing the code.
+  gc::AutoMarkingLock lock(method()->zone(), method()->markingLock());
+
   for (const DebugTrapEntry& entry : debugTrapEntries()) {
     jsbytecode* entryPC = script->offsetToPC(entry.pcOffset());
 
@@ -1198,7 +1201,10 @@ static void ToggleProfilerInstrumentation(JitCode* code,
   CodeLocationLabel exitToggleLocation(code,
                                        CodeOffset(profilerExitToggleOffset));
 
-  code->setProfilerInstrumented(enable);
+  // Synchronise with concurrent marking tracing the code.
+  gc::AutoMarkingLock lock(code->zone(), code->markingLock());
+
+  code->setProfilerInstrumented(enable, lock);
   if (enable) {
     Assembler::ToggleToCmp(enterToggleLocation);
     Assembler::ToggleToCmp(exitToggleLocation);

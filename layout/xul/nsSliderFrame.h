@@ -6,6 +6,7 @@
 #define nsSliderFrame_h_
 
 #include "mozilla/Attributes.h"
+#include "mozilla/layers/ScrollbarData.h"
 #include "nsAtom.h"
 #include "nsCOMPtr.h"
 #include "nsContainerFrame.h"
@@ -77,9 +78,23 @@ class nsSliderFrame final : public nsContainerFrame {
   void BuildDisplayList(nsDisplayListBuilder* aBuilder,
                         const nsDisplayListSet& aLists) override;
 
+  // The scrollbar data of the thumb layer of aThumb, for a scroll frame with
+  // view id aScrollTargetId.
+  mozilla::layers::ScrollbarData GetThumbScrollbarData(
+      nsIFrame* aThumb, mozilla::layers::ScrollDirection aDirection,
+      mozilla::layers::ScrollableLayerGuid::ViewID aScrollTargetId);
+
   void BuildDisplayListForThumb(nsDisplayListBuilder* aBuilder,
                                 nsIFrame* aThumb,
                                 const nsDisplayListSet& aLists);
+
+  // Whether the scroll marks of the window are drawn on this slider.
+  bool ShouldDisplayMarks() const;
+
+  // Paints the scroll marks with the slider at aOffset, into aBuilder if
+  // non-null, otherwise into aCtx.
+  void PaintMarks(const nsPoint& aOffset,
+                  mozilla::wr::DisplayListBuilder* aBuilder, gfxContext* aCtx);
 
   void Init(nsIContent* aContent, nsContainerFrame* aParent,
             nsIFrame* aPrevInFlow) override;

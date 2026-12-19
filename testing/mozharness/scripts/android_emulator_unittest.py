@@ -310,7 +310,7 @@ class AndroidEmulatorTest(
 
         return suite_test_paths
 
-    def _build_command(self):
+    def _build_command(self):  # noqa: PLR0912
         c = self.config
         dirs = self.query_abs_dirs()
 
@@ -416,7 +416,7 @@ class AndroidEmulatorTest(
                 if self.total_chunks is not None:
                     cmd.extend(["--total-chunks", self.total_chunks])
 
-        if self.timeout_factor is not None:
+        if self.timeout_factor is not None and category == "xpcshell":
             cmd.extend(["--timeout-factor", self.timeout_factor])
         if self.max_time is not None:
             cmd.extend(["--max-time", self.max_time])

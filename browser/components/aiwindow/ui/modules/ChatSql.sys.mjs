@@ -357,6 +357,7 @@ export function getDeleteConversationsByIdsSql(amount) {
   return `
     DELETE FROM conversation
     WHERE conversation.conv_id IN(${new Array(amount).fill("?").join(",")})
+    RETURNING conv_id
   `;
 }
 
@@ -369,6 +370,7 @@ export function getDeleteEmptyConversationsSql(amount) {
         FROM message m
         WHERE m.conv_id = conversation.conv_id
       )
+    RETURNING conv_id
   `;
 }
 
@@ -463,15 +465,18 @@ LIMIT :limit OFFSET :offset;
 
 export const DELETE_CONVERSATIONS_BY_DATE = `
 DELETE FROM conversation
-WHERE created_date >= :start_date AND created_date <= :end_date;
+WHERE created_date >= :start_date AND created_date <= :end_date
+RETURNING conv_id;
 `;
 
 export const DELETE_ALL_CONVERSATIONS = `
-DELETE FROM conversation;
+DELETE FROM conversation
+RETURNING conv_id;
 `;
 
 export const DELETE_CONVERSATION_BY_ID = `
-DELETE FROM conversation WHERE conv_id = :conv_id;
+DELETE FROM conversation WHERE conv_id = :conv_id
+RETURNING conv_id;
 `;
 
 export const CONVERSATION_HISTORY = `
@@ -505,7 +510,8 @@ CREATE TABLE IF NOT EXISTS llm_telemetry (
   uniform_sampling_probability REAL DEFAULT 0.0,
   processed_time TIMESTAMP,
   processed INTEGER DEFAULT 0,
-  triggers BLOB
+  triggers BLOB,
+  prompts_completed BLOB
 )
 `;
 
@@ -555,8 +561,24 @@ ON CONFLICT(conv_id) DO UPDATE SET
   processed = excluded.processed
 `;
 
+// A new turn restarts the conversation, so the prompts completed for the
+// earlier turns no longer apply.
 export const MARK_LLM_TELEMETRY_UNPROCESSED = `
-  UPDATE llm_telemetry SET processed = 0 WHERE conv_id = :conv_id
+  UPDATE llm_telemetry
+  SET processed = 0, prompts_completed = '{}'
+  WHERE conv_id = :conv_id
+`;
+
+// prompts_completed maps a prompt name to the turn it was sent for. A prompt
+// is done only while that turn is at least the turn in telemetry_prompts, so
+// a stale write from before a new turn can't hide the new turn's prompts.
+export const ADD_LLM_TELEMETRY_PROMPTS_COMPLETED = `
+UPDATE llm_telemetry
+SET prompts_completed = json_patch(
+  coalesce(prompts_completed, '{}'),
+  :prompts_completed
+)
+WHERE conv_id = :conv_id
 `;
 
 export const MARK_LLM_TELEMETRY_PROCESSED = `
@@ -569,6 +591,10 @@ SET
     :telemetry_prompts
   )
 WHERE conv_id = :conv_id
+  AND NOT EXISTS (
+    SELECT 1 FROM json_each(coalesce(telemetry_prompts, '{}'))
+    WHERE value > :latest_turn_index
+  )
 `;
 
 export const GET_LLM_TELEMETRY_BY_CONV_ID = `
@@ -579,7 +605,8 @@ SELECT
   uniform_sampling_probability,
   processed_time,
   processed,
-  triggers
+  triggers,
+  prompts_completed
 FROM llm_telemetry
 WHERE conv_id = :conv_id
 `;
@@ -606,6 +633,7 @@ SELECT
   t.telemetry_probabilities AS telemetryProbs,
   t.uniform_sampling_probability,
   t.triggers,
+  t.prompts_completed AS promptsCompleted,
   m.model_id,
   m.turn_index
 FROM llm_telemetry t

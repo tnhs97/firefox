@@ -179,7 +179,7 @@ const DELETE_ERROR_STAGING_LOCK_FILE = 44;
 const SERVICE_COULD_NOT_COPY_UPDATER = 49;
 const SERVICE_STILL_APPLYING_TERMINATED = 50;
 const SERVICE_STILL_APPLYING_NO_EXIT_CODE = 51;
-const SERVICE_COULD_NOT_IMPERSONATE = 58;
+const SERVICE_UPDATE_STATUS_UNCHANGED = 58;
 const WRITE_ERROR_FILE_COPY = 61;
 const WRITE_ERROR_DELETE_FILE = 62;
 const WRITE_ERROR_OPEN_PATCH_FILE = 63;
@@ -192,7 +192,9 @@ const WRITE_ERROR_DELETE_BACKUP = 69;
 const WRITE_ERROR_EXTRACT = 70;
 
 // Error codes 80 through 99 are reserved for UpdateService.sys.mjs and are not
-// defined in common/updatererrors.h
+// defined in common/updatererrors.h. When adding one, also add it to
+// STATUS_ERROR_CODE_NAMES in UpdateTelemetry.sys.mjs and to the labels of
+// update.status_error_code in metrics.yaml.
 const ERR_UPDATER_CRASHED = 89;
 const ERR_OLDER_VERSION_OR_SAME_BUILD = 90;
 const ERR_UPDATE_STATE_NONE = 91;
@@ -202,6 +204,7 @@ const INVALID_UPDATER_STATUS_CODE = 99;
 
 const SILENT_UPDATE_NEEDED_ELEVATION_ERROR = 105;
 const BACKGROUND_TASK_SHARING_VIOLATION = 106;
+const ELEVATED_UPDATE_HELPER_INSTALL_ERROR = 115;
 
 // Array of write errors to simplify checks for write errors
 const WRITE_ERRORS = [
@@ -235,7 +238,7 @@ const SERVICE_ERRORS = [
   SERVICE_COULD_NOT_COPY_UPDATER,
   SERVICE_STILL_APPLYING_TERMINATED,
   SERVICE_STILL_APPLYING_NO_EXIT_CODE,
-  SERVICE_COULD_NOT_IMPERSONATE,
+  SERVICE_UPDATE_STATUS_UNCHANGED,
 ];
 
 // Custom update error codes
@@ -567,6 +570,15 @@ function testWriteAccess(updateTestFile, createDirectory) {
  */
 function hasUpdateMutex() {
   return lazy.UpdateMutex.tryLock();
+}
+
+function releaseUpdateMutex() {
+  if (lazy.UpdateMutex.isLocked()) {
+    // If we hold the update mutex, let it go!
+    // The OS would clean this up sometime after shutdown,
+    // but that would have no guarantee on timing.
+    lazy.UpdateMutex.unlock();
+  }
 }
 
 /**
@@ -1654,7 +1666,12 @@ function handleUpdateFailure(update) {
     return true;
   }
 
-  if (update.errorCode == ELEVATION_CANCELED) {
+  // A failed helper install is handled like a dismissed authentication dialog,
+  // and only its status code differs.
+  if (
+    update.errorCode == ELEVATION_CANCELED ||
+    update.errorCode == ELEVATED_UPDATE_HELPER_INSTALL_ERROR
+  ) {
     let elevationAttempts = Services.prefs.getIntPref(
       PREF_APP_UPDATE_ELEVATE_ATTEMPTS,
       0
@@ -2012,7 +2029,7 @@ function updateIsAtLeastAsOldAsReadyUpdate(update) {
  */
 function isServiceSpecificErrorCode(errorCode) {
   return (
-    (errorCode >= 24 && errorCode <= 33) || (errorCode >= 49 && errorCode <= 58)
+    (errorCode >= 24 && errorCode <= 33) || (errorCode >= 49 && errorCode <= 60)
   );
 }
 
@@ -2692,6 +2709,7 @@ class Update {
 
 export class UpdateService {
   #initPromise;
+  #pendingBitsStarts = new Set();
 
   /**
    * The downloader we are using to download updates. There is only ever one of
@@ -2788,11 +2806,12 @@ export class UpdateService {
       case "quit-application":
         Services.obs.removeObserver(this, topic);
 
-        if (lazy.UpdateMutex.isLocked()) {
-          // If we hold the update mutex, let it go!
-          // The OS would clean this up sometime after shutdown,
-          // but that would have no guarantee on timing.
-          lazy.UpdateMutex.unlock();
+        // A pending BITS start may cancel jobs with our job name, so another
+        // instance must not get the mutex before it finishes.
+        if (this.#pendingBitsStarts.size) {
+          Promise.all(this.#pendingBitsStarts).then(releaseUpdateMutex);
+        } else {
+          releaseUpdateMutex();
         }
         if (this._retryTimer) {
           this._retryTimer.cancel();
@@ -4560,7 +4579,9 @@ export class UpdateService {
         FILE_UPDATE_MAR
     );
 
-    return Bits.startDownload(
+    // Bits.startDownload refuses new starts once shutdown is confirmed, before
+    // quit-application releases the update mutex.
+    let request = Bits.startDownload(
       url,
       FILE_UPDATE_MAR,
       Ci.nsIBits.PROXY_PRECONFIG,
@@ -4570,6 +4591,20 @@ export class UpdateService {
       observer,
       null
     );
+    let settled = (async () => {
+      try {
+        await request;
+      } catch (error) {
+        if (error.type == Ci.nsIBits.ERROR_TYPE_METHOD_TIMEOUT) {
+          // A timed out start may still run its cleanup, so keep the mutex
+          // until exit.
+          await new Promise(() => {});
+        }
+      }
+      this.#pendingBitsStarts.delete(settled);
+    })();
+    this.#pendingBitsStarts.add(settled);
+    return request;
   }
 
   /**

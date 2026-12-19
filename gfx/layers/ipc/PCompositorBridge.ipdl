@@ -7,7 +7,7 @@ include LayersMessages;
 include PlatformWidgetTypes;
 include PCompositorBridgeTypes;
 include protocol PAPZ;
-include protocol PAPZCTreeManager;
+include protocol PAPZBridge;
 include protocol PBrowser;
 include protocol PCompositorManager;
 include protocol PCompositorWidget;
@@ -38,6 +38,7 @@ using mozilla::wr::RenderReasons from "mozilla/webrender/webrender_ffi.h";
 using GeckoChildID from "mozilla/ProcessType.h";
 using mozilla::wr::MaybeExternalImageId from "mozilla/webrender/WebRenderTypes.h";
 using mozilla::layers::TransactionId from "mozilla/layers/LayersTypes.h";
+using struct mozilla::layers::CompositeTimings from "mozilla/layers/LayersTypes.h";
 
 namespace mozilla {
 namespace layers {
@@ -88,7 +89,6 @@ sync protocol PCompositorBridge
   manager PCompositorManager;
 
   manages PAPZ;
-  manages PAPZCTreeManager;
   // A Compositor manages a single Layer Manager (PLayerTransaction)
   manages PTexture;
   manages PCompositorWidget;
@@ -102,8 +102,7 @@ child:
   // if there was no transaction since the last composite.
   [Priority=control] async DidComposite(LayersId id,
                                         TransactionId[] transactionId,
-                                        TimeStamp compositeStart,
-                                        TimeStamp compositeEnd);
+                                        CompositeTimings timings);
 
   async NotifyFrameStats(FrameStats[] aFrameStats);
 
@@ -126,7 +125,10 @@ parent:
 
   // Must be called after Initialize(), and only succeeds if AsyncPanZoomEnabled() is true.
   async PAPZ(LayersId layersId);
-  async PAPZCTreeManager(LayersId layersId);
+
+  // Must be called after Initialize(), and only for top-level compositors and
+  // when using a GPU process.
+  async InitAPZBridge(Endpoint<PAPZBridgeParent> endpoint);
 
   // The child is about to be destroyed, so perform any necessary cleanup.
   sync WillClose();

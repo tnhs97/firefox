@@ -3,7 +3,7 @@
 # file, You can obtain one at http://mozilla.org/MPL/2.0/.
 
 # Adding a new metric? We have docs for that!
-# https://firefox-source-docs.mozilla.org/toolkit/components/glean/user/new_definitions_file.html
+# https://source.firefox.dev/docs/toolkit/components/glean/user/new_definitions_file.html
 
 ---
 $schema: moz://mozilla.org/schemas/glean/metrics/2-0-0
@@ -413,9 +413,11 @@ gfx:
     description: >
       Windowing protocol on Linux. Can be Wayland, WaylandDRM, XWayland,
       or X11
+    lifetime: application
     bugs:
       - https://bugzil.la/1645732
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2089153
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2102505
     data_reviews:
       - https://bugzil.la/1645732
     notification_emails:
@@ -428,9 +430,11 @@ gfx:
     type: boolean
     description: >
       Does the hardware support accurate display of HDR content
+    lifetime: application
     bugs:
       - https://bugzil.la/1798067
       - https://bugzilla.mozilla.org/show_bug.cgi?id=2089153
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2102505
     data_reviews:
       - https://bugzil.la/1798067
     notification_emails:
@@ -1602,6 +1606,42 @@ fontlist:
     notification_emails:
       - gfx-telemetry-alerts@mozilla.com
     expires: never
+
+  font_path_set_built:
+    type: boolean
+    lifetime: application
+    description: >
+      Whether the set of installed font file paths, used to validate font file
+      access by sandboxed processes on Windows, has been successfully built.
+      Set to false when the set is enabled and to true after the first
+      successful build. Not set if the set is not enabled.
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2097719
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2097719
+    data_sensitivity:
+      - technical
+    notification_emails:
+      - gfx-telemetry-alerts@mozilla.com
+      - bowen@mozilla.com
+    expires: 189
+
+  font_path_set_build_time:
+    type: timing_distribution
+    description: >
+      Time spent successfully building the set of installed font file paths,
+      used to validate font file access by sandboxed processes on Windows.
+    time_unit: microsecond
+    bugs:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2097719
+    data_reviews:
+      - https://bugzilla.mozilla.org/show_bug.cgi?id=2097719
+    data_sensitivity:
+      - technical
+    notification_emails:
+      - gfx-telemetry-alerts@mozilla.com
+      - bowen@mozilla.com
+    expires: 189
 
 apz_zoom:
   activity:

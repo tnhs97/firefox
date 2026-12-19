@@ -11,31 +11,6 @@
  * entries. */
 let gExceptionsList = [
   {
-    file: "layout_errors.properties",
-    key: "ImageMapRectBoundsError",
-    type: "double-quote",
-  },
-  {
-    file: "layout_errors.properties",
-    key: "ImageMapCircleWrongNumberOfCoords",
-    type: "double-quote",
-  },
-  {
-    file: "layout_errors.properties",
-    key: "ImageMapCircleNegativeRadius",
-    type: "double-quote",
-  },
-  {
-    file: "layout_errors.properties",
-    key: "ImageMapPolyWrongNumberOfCoords",
-    type: "double-quote",
-  },
-  {
-    file: "layout_errors.properties",
-    key: "ImageMapPolyOddNumberOfCoords",
-    type: "double-quote",
-  },
-  {
     file: "dom.properties",
     key: "ImportMapExternalNotSupported",
     type: "single-quote",
@@ -55,69 +30,48 @@ let gExceptionsList = [
   {
     file: "dom.properties",
     key: "SpeculationRulesExternalNotSupported",
-    type: "single-quote",
-  },
-  {
-    file: "dom.properties",
-    key: "MathML_DeprecatedMathVariantWarning",
-    type: "single-quote",
-  },
-  // dom.properties is packaged twice so we need to have two exceptions for this string.
-  {
-    file: "dom.properties",
-    key: "MathML_DeprecatedMathVariantWarning",
     type: "single-quote",
   },
   // These error messages contain references to the CSP keywords like 'unsafe-eval',
   // and those keywords contain actual single-quotes: https://w3c.github.io/webappsec-csp/#grammardef-keyword-source
   {
-    file: "csp.properties",
-    key: "CSPInlineStyleViolation2",
+    file: "dom/csp.ftl",
+    key: "csp-inline-style-violation",
     type: "single-quote",
   },
   {
-    file: "csp.properties",
-    key: "CSPROInlineStyleViolation2",
+    file: "dom/csp.ftl",
+    key: "csp-report-only-inline-style-violation",
     type: "single-quote",
   },
   {
-    file: "csp.properties",
-    key: "CSPInlineScriptViolation2",
+    file: "dom/csp.ftl",
+    key: "csp-event-handler-violation",
     type: "single-quote",
   },
   {
-    file: "csp.properties",
-    key: "CSPROInlineScriptViolation2",
+    file: "dom/csp.ftl",
+    key: "csp-report-only-event-handler-violation",
     type: "single-quote",
   },
   {
-    file: "csp.properties",
-    key: "CSPEventHandlerScriptViolation2",
+    file: "dom/csp.ftl",
+    key: "csp-eval-violation",
     type: "single-quote",
   },
   {
-    file: "csp.properties",
-    key: "CSPROEventHandlerScriptViolation2",
+    file: "dom/csp.ftl",
+    key: "csp-report-only-eval-violation",
     type: "single-quote",
   },
   {
-    file: "csp.properties",
-    key: "CSPEvalScriptViolation",
+    file: "dom/csp.ftl",
+    key: "csp-wasm-eval-violation",
     type: "single-quote",
   },
   {
-    file: "csp.properties",
-    key: "CSPROEvalScriptViolation",
-    type: "single-quote",
-  },
-  {
-    file: "csp.properties",
-    key: "CSPWasmEvalScriptViolation",
-    type: "single-quote",
-  },
-  {
-    file: "csp.properties",
-    key: "CSPROWasmEvalScriptViolation",
+    file: "dom/csp.ftl",
+    key: "csp-report-only-wasm-eval-violation",
     type: "single-quote",
   },
 ];

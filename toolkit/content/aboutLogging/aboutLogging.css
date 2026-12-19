@@ -129,7 +129,8 @@ input[type="text"] {
   border: 1px solid rgba(240, 40, 40, 0.6);
 }
 
-#some-elements-unavailable {
+#some-elements-unavailable,
+#log-modules-required {
   background-color: var(--background-color-box-info);
   border-color: var(--aboutlogging-box-border-color);
 }
@@ -176,9 +177,12 @@ input[type="text"] {
 }
 
 .uploaded-profile-actions {
+  display: flex;
+  gap: 1em;
   margin-inline-start: 1em;
 }
 
+.share-profile-button,
 .delete-profile-button {
   /* moz-button doesn't have proper styles for Android and it doesn't appear
    * clickable there. Making this look like a clickable element. This will be

@@ -6,7 +6,11 @@
 
 "use strict";
 
-/* import-globals-from main.js */
+/* import-globals-from preferences.js */
+
+ChromeUtils.defineESModuleGetters(this, {
+  TranslationsParent: "resource://gre/actors/TranslationsParent.sys.mjs",
+});
 
 /**
  * @import {
@@ -652,13 +656,10 @@ const TranslationsSettings = {
     if (this.numberFormatter) {
       return this.numberFormatter;
     }
-    this.numberFormatter = new Intl.NumberFormat(
-      Services.locale.appLocaleAsBCP47,
-      {
-        minimumFractionDigits: 0,
-        maximumFractionDigits: 1,
-      }
-    );
+    this.numberFormatter = new Intl.NumberFormat(Services.locale.appLocale, {
+      minimumFractionDigits: 0,
+      maximumFractionDigits: 1,
+    });
     return this.numberFormatter;
   },
 

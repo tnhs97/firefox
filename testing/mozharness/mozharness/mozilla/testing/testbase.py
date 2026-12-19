@@ -8,8 +8,10 @@ import json
 import os
 import platform
 import ssl
+import urllib.error
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from urllib.parse import ParseResult, urlparse
 
 from mozharness.base.errors import BaseErrorList
@@ -19,6 +21,7 @@ from mozharness.base.python import (
     VirtualenvMixin,
     virtualenv_config_options,
 )
+from mozharness.base.script import resource_marker
 from mozharness.lib.python.authentication import get_credentials
 from mozharness.mozilla.automation import TBPL_WARNING, AutomationMixin
 from mozharness.mozilla.structuredlog import StructuredOutputParser
@@ -246,14 +249,23 @@ class TestingMixin(
             )
 
             # Check if the URL exists. If not, use none to allow mozcrash to auto-check for symbols
+            url = symbols_url
             try:
-                if symbols_url:
-                    self._urlopen(symbols_url, timeout=120)
-                    self.symbols_url = symbols_url
+                if url:
+                    try:
+                        self._urlopen(url, timeout=120)
+                    except urllib.error.HTTPError as ex:
+                        fallback_url = self._public_build_symbols_url(url)
+                        if ex.code != 404 or not fallback_url:
+                            raise
+                        self.info(f"{url} not found, trying {fallback_url}")
+                        url = fallback_url
+                        self._urlopen(url, timeout=120)
+                    self.symbols_url = url
             except Exception as ex:
                 self.warning(
-                    "Cannot open symbols url %s (installer url: %s): %s"
-                    % (symbols_url, self.installer_url, ex)
+                    f"Cannot open symbols url {url} "
+                    f"(installer url: {self.installer_url}): {ex}"
                 )
                 if raise_on_failure:
                     raise
@@ -266,6 +278,17 @@ class TestingMixin(
             )
 
         return self.symbols_url
+
+    def _public_build_symbols_url(self, symbols_url):
+        """Multi-locale artifact builds publish the symbols archive in
+        public/build/ but not in public/build/en-US/. Return the public/build/
+        URL for an en-US symbols_url, or None for any other URL."""
+        parts = urlparse(symbols_url)
+        if "/build/en-US/" not in parts.path:
+            return None
+        return parts._replace(
+            path=parts.path.replace("/build/en-US/", "/build/")
+        ).geturl()
 
     def query_gtest_symbols_url(self):
         """Return the URL of the symbols for the gtest libxul, or None if the
@@ -561,8 +584,22 @@ You can set this by specifying --test-url URL
         )
         self.installer_path = os.path.realpath(source)
 
+    def _query_fetched_file(self, name):
+        fetches_dir = self.query_abs_dirs().get("abs_fetches_dir")
+        if fetches_dir:
+            path = os.path.join(fetches_dir, name)
+            if os.path.isfile(path):
+                return path
+        return None
+
     def _download_and_extract_symbols(self, include_gtest=False):
         dirs = self.query_abs_dirs()
+        fetched_symbols = self._query_fetched_file("target.crashreporter-symbols.zip")
+        fetched_gtest_symbols = (
+            self._query_fetched_file("target.crashreporter-symbols-gtest.zip")
+            if include_gtest
+            else None
+        )
         if self.config.get("download_symbols") == "ondemand":
             self.symbols_url = self.retry(
                 action=self.query_symbols_url,
@@ -570,11 +607,18 @@ You can set this by specifying --test-url URL
                 sleeptime=10,
                 failure_status=None,
             )
-            self.symbols_path = self.symbols_url
+            # Harnesses hand URLs to mozcrash, which only fetches and extracts
+            # them if there is a crash. A file: URL avoids downloading again
+            # the symbols the task already fetched.
+            if fetched_symbols:
+                self.symbols_path = Path(fetched_symbols).as_uri()
+            else:
+                self.symbols_path = self.symbols_url
             if include_gtest:
-                # The harness passes both URLs to mozcrash, which only
-                # downloads them if there is a crash.
-                self.gtest_symbols_path = self.query_gtest_symbols_url()
+                if fetched_gtest_symbols:
+                    self.gtest_symbols_path = Path(fetched_gtest_symbols).as_uri()
+                else:
+                    self.gtest_symbols_path = self.query_gtest_symbols_url()
             return
 
         else:
@@ -591,13 +635,7 @@ You can set this by specifying --test-url URL
             if not self.symbols_path:
                 self.symbols_path = os.path.join(dirs["abs_work_dir"], "symbols")
 
-            fetched_symbols = None
-            if "abs_fetches_dir" in dirs:
-                fetched_symbols = os.path.join(
-                    dirs["abs_fetches_dir"], "target.crashreporter-symbols.zip"
-                )
-
-            if fetched_symbols and os.path.isfile(fetched_symbols):
+            if fetched_symbols:
                 self.unpack(fetched_symbols, self.symbols_path)
             elif self.symbols_url:
                 self.download_unpack(self.symbols_url, self.symbols_path)
@@ -605,13 +643,7 @@ You can set this by specifying --test-url URL
             if include_gtest:
                 # Extract the gtest symbols into the same directory, so that
                 # the harness only needs a single symbols path.
-                fetched_gtest_symbols = None
-                if "abs_fetches_dir" in dirs:
-                    fetched_gtest_symbols = os.path.join(
-                        dirs["abs_fetches_dir"],
-                        "target.crashreporter-symbols-gtest.zip",
-                    )
-                if fetched_gtest_symbols and os.path.isfile(fetched_gtest_symbols):
+                if fetched_gtest_symbols:
                     self.unpack(fetched_gtest_symbols, self.symbols_path)
                 else:
                     gtest_symbols_url = self.query_gtest_symbols_url()
@@ -703,9 +735,10 @@ Did you run with --create-virtualenv? Is mozinstall in virtualenv_modules?"""
             cmd.append("--no-verify")
         cmd.extend([installer_path, "--destination", target_dir])
         # TODO we'll need some error checking here
-        return self.get_output_from_command(
-            cmd, halt_on_failure=True, fatal_exit_code=3
-        )
+        with resource_marker("install", installer_path):
+            return self.get_output_from_command(
+                cmd, halt_on_failure=True, fatal_exit_code=3
+            )
 
     def install(self):
         self.binary_path = self.install_app(app=self.config.get("application"))
@@ -807,13 +840,14 @@ Did you run with --create-virtualenv? Is mozinstall in virtualenv_modules?"""
                 "Running pre test command %(name)s with '%(cmd)s'"
                 % {"name": name, "cmd": " ".join(cmd)}
             )
-            self.run_command(
-                cmd,
-                cwd=dirs["abs_work_dir"],
-                error_list=BaseErrorList,
-                halt_on_failure=suite["halt_on_failure"],
-                fatal_exit_code=suite.get("fatal_exit_code", 3),
-            )
+            with resource_marker("pre test command", name):
+                self.run_command(
+                    cmd,
+                    cwd=dirs["abs_work_dir"],
+                    error_list=BaseErrorList,
+                    halt_on_failure=suite["halt_on_failure"],
+                    fatal_exit_code=suite.get("fatal_exit_code", 3),
+                )
 
     def preflight_run_tests(self):
         """preflight commands for all tests"""

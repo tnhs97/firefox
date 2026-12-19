@@ -18,7 +18,7 @@ endif
 
 TAR_CREATE_FLAGS := --exclude=.mkdir.done $(TAR_CREATE_FLAGS)
 
-MAKE_PACKAGE = $(call py_action,package $(MOZ_PKG_FORMAT), \
+MAKE_PACKAGE = $(call py_action,package $(notdir $(PACKAGE)), \
   --format $(MOZ_PKG_FORMAT) \
   --cwd '$(1)' \
   --pkg-dir '$(MOZ_PKG_DIR)' \
@@ -84,6 +84,7 @@ UPLOAD_FILES= \
   $(call QUOTED_WILDCARD,$(DIST)/$(PKG_PATH)$(SYMBOL_ARCHIVE_BASENAME).zip) \
   $(call QUOTED_WILDCARD,$(DIST)/$(PKG_PATH)$(SYMBOL_GTEST_ARCHIVE_BASENAME).zip) \
   $(call QUOTED_WILDCARD,$(DIST)/$(PKG_PATH)$(GENERATED_SOURCE_FILE_PACKAGE)) \
+  $(call QUOTED_WILDCARD,$(DIST)/$(PKG_PATH)$(RUST_ARTIFACT_HASHES_FILE)) \
   $(call QUOTED_WILDCARD,$(MOZ_SOURCESTAMP_FILE)) \
   $(call QUOTED_WILDCARD,$(MOZ_BUILDINFO_FILE)) \
   $(call QUOTED_WILDCARD,$(MOZ_BUILDHUB_JSON)) \

@@ -1,0 +1,29 @@
+# Smart Window digest prompt, form, modal and toast tests.
+[DEFAULT]
+support-files = [
+  "head.js",
+  "../head-common.js",
+  "!/browser/components/aiwindow/ui/test/browser/starters/test_smartwindow_prompts.mjs",
+  "!/browser/components/aiwindow/ui/test/browser/starters/test_smartwindow_prompts_page.html",
+  "test_smartwindow_confirmation_modal_page.html",
+  "test_smartwindow_digest_delete_modal_page.html",
+  "test_smartwindow_digest_form_page.html",
+  "test_smartwindow_digest_modal_page.html",
+  "test_smartwindow_digest_toast_page.html",
+]
+
+["browser_smartwindow_confirmation_modal.js"]
+
+["browser_smartwindow_digest_create_menu.js"]
+
+["browser_smartwindow_digest_delete_modal.js"]
+
+["browser_smartwindow_digest_form.js"]
+
+["browser_smartwindow_digest_modal.js"]
+
+["browser_smartwindow_digest_prompt.js"]
+
+["browser_smartwindow_digest_starters.js"]
+
+["browser_smartwindow_digest_toast.js"]

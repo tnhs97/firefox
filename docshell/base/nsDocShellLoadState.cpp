@@ -22,6 +22,7 @@
 #include "mozilla/BasePrincipal.h"
 #include "mozilla/ClearOnShutdown.h"
 #include "mozilla/Components.h"
+#include "mozilla/Encoding.h"
 #include "mozilla/dom/BrowsingContext.h"
 #include "mozilla/dom/ContentChild.h"
 #include "mozilla/dom/ContentParent.h"
@@ -117,6 +118,18 @@ bool ContentTriggeredURILoadIsAllowed(nsIURI* aURI,
       {ValidatePrincipalOptions::AllowNotLoadedOrigin});
 }
 
+nsCString AboutModuleOrSchemeForCrash(nsIURI* aURI) {
+  nsCString result;
+  if (aURI->SchemeIs("about")) {
+    (void)NS_GetAboutModuleName(aURI, result);
+    result.InsertLiteral("about:", 0);
+  } else {
+    aURI->GetScheme(result);
+    result.AppendLiteral(":");
+  }
+  return result;
+}
+
 }  // namespace mozilla::dom
 
 nsDocShellLoadState::nsDocShellLoadState(nsIURI* aURI)
@@ -185,6 +198,20 @@ nsDocShellLoadState::nsDocShellLoadState(
   mSrcdocData = aLoadState.SrcdocData();
   mSpeculativeChannelId = aLoadState.SpeculativeChannelId();
   mIsMetaRefresh = aLoadState.IsMetaRefresh();
+  if (const Encoding* reloadEncoding =
+          Encoding::ForLabel(aLoadState.ReloadEncoding())) {
+    int32_t source = aLoadState.ReloadEncodingSource();
+    // Validate that we have a source enum value that can be passed to
+    // `NeedsCharsetSwitchTo` in `nsHtml5StreamParser::ParseAvailableData`.
+    if ((source >=
+             kCharsetFromFinalAutoDetectionWouldHaveBeenUTF8InitialWasASCII &&
+         source <=
+             kCharsetFromFinalAutoDetectionWouldNotHaveBeenUTF8DependedOnTLDInitialWasASCII) ||
+        source == kCharsetFromFinalUserForcedAutoDetection) {
+      mReloadEncoding = reloadEncoding;
+      mReloadEncodingSource = source;
+    }
+  }
   if (aLoadState.loadingSessionHistoryInfo().isSome()) {
     mLoadingSessionHistoryInfo = std::make_unique<LoadingSessionHistoryInfo>(
         aLoadState.loadingSessionHistoryInfo().ref());
@@ -256,17 +283,9 @@ nsDocShellLoadState::nsDocShellLoadState(
     const RemoteType& effectiveRemoteType = GetEffectiveTriggeringRemoteType();
     if (!effectiveRemoteType.IsNotRemote() &&
         !ContentTriggeredURILoadIsAllowed(mURI, effectiveRemoteType)) {
-      nsAutoCString aboutModuleOrScheme;
-      if (mURI->SchemeIs("about")) {
-        (void)NS_GetAboutModuleName(mURI, aboutModuleOrScheme);
-        aboutModuleOrScheme.InsertLiteral("about:", 0);
-      } else {
-        mURI->GetScheme(aboutModuleOrScheme);
-        aboutModuleOrScheme.AppendLiteral(":");
-      }
       aActor->FatalError(
           nsPrintfCString("Illegal load attempt of %s URL from %s",
-                          aboutModuleOrScheme.get(),
+                          AboutModuleOrSchemeForCrash(mURI).get(),
                           effectiveRemoteType.StringifyKind().get())
               .get());
       return;
@@ -376,6 +395,8 @@ nsDocShellLoadState::nsDocShellLoadState(const nsDocShellLoadState& aOther)
       mCancelContentJSEpoch(aOther.mCancelContentJSEpoch),
       mLoadIdentifier(aOther.mLoadIdentifier),
       mIsMetaRefresh(aOther.mIsMetaRefresh),
+      mReloadEncoding(aOther.mReloadEncoding),
+      mReloadEncodingSource(aOther.mReloadEncodingSource),
       mWasCreatedRemotely(aOther.mWasCreatedRemotely),
       mUnstrippedURI(aOther.mUnstrippedURI),
       mRemoteTypeOverride(aOther.mRemoteTypeOverride),
@@ -1425,8 +1446,7 @@ void nsDocShellLoadState::CalculateLoadURIFlags() {
 }
 
 nsLoadFlags nsDocShellLoadState::CalculateChannelLoadFlags(
-    BrowsingContext* aBrowsingContext, bool aUriModified,
-    Maybe<bool> aIsEmbeddingBlockedError) {
+    BrowsingContext* aBrowsingContext, bool aUriModified) {
   MOZ_ASSERT(aBrowsingContext);
 
   nsLoadFlags loadFlags = aBrowsingContext->GetDefaultLoadFlags();
@@ -1438,16 +1458,10 @@ nsLoadFlags nsDocShellLoadState::CalculateChannelLoadFlags(
 
   const uint32_t loadType = LoadType();
 
-  // These values aren't available for loads initiated in the Parent process.
-  MOZ_ASSERT_IF(loadType == LOAD_ERROR_PAGE, aIsEmbeddingBlockedError.isSome());
-
-  if (loadType == LOAD_ERROR_PAGE) {
-    // Error pages are LOAD_BACKGROUND, unless it's an
-    // XFO / frame-ancestors error for which we want an error page to load
-    // but additionally want the onload() event to fire.
-    if (!*aIsEmbeddingBlockedError) {
-      loadFlags |= nsIChannel::LOAD_BACKGROUND;
-    }
+  // Top-level error pages are LOAD_BACKGROUND. Subframe error pages must fire
+  // the load event at the embedder.
+  if (loadType == LOAD_ERROR_PAGE && aBrowsingContext->IsTop()) {
+    loadFlags |= nsIChannel::LOAD_BACKGROUND;
   }
 
   // Mark the channel as being a document URI and allow content sniffing...
@@ -1660,6 +1674,10 @@ DocShellLoadStateInit nsDocShellLoadState::Serialize(
   loadState.LoadIdentifier() = mLoadIdentifier;
   loadState.SpeculativeChannelId() = mSpeculativeChannelId;
   loadState.IsMetaRefresh() = mIsMetaRefresh;
+  if (mReloadEncoding) {
+    mReloadEncoding->Name(loadState.ReloadEncoding());
+    loadState.ReloadEncodingSource() = mReloadEncodingSource;
+  }
   loadState.forceMediaDocument() = mForceMediaDocument;
   if (mLoadingSessionHistoryInfo) {
     loadState.loadingSessionHistoryInfo().emplace(*mLoadingSessionHistoryInfo);

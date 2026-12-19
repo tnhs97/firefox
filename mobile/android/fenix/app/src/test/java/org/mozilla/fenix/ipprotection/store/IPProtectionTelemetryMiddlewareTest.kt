@@ -10,7 +10,9 @@ import kotlin.reflect.KClass
 import kotlin.test.assertNotNull
 import mozilla.components.ExperimentalAndroidComponentsApi
 import mozilla.components.concept.engine.ipprotection.CurrentAuthProvider
+import mozilla.components.concept.engine.ipprotection.IPProtectionHandler
 import mozilla.components.concept.engine.ipprotection.ServiceState
+import mozilla.components.concept.sync.FxAEntryPoint
 import mozilla.components.feature.ipprotection.store.ActivationOperation
 import mozilla.components.feature.ipprotection.store.CachedLocationStatus
 import mozilla.components.feature.ipprotection.store.IPProtectionAction
@@ -43,6 +45,10 @@ class IPProtectionTelemetryMiddlewareTest {
 
     private var now = 0L
     private val middleware = IPProtectionTelemetryMiddleware(currentTimeInMillis = { now })
+    private val testEntryPoint =
+        object : FxAEntryPoint {
+            override val entryName = "test-entry-point"
+        }
 
     @Test
     fun `GIVEN the authentication flow started WHEN it completes successfully THEN fxAccountFlowCompleted is recorded with the duration`() {
@@ -83,6 +89,24 @@ class IPProtectionTelemetryMiddlewareTest {
     }
 
     @Test
+    fun `GIVEN a deeplink auth request WHEN the flow completes THEN account flow telemetry is recorded`() {
+        val store = createStore(initialStatus = AccountStatus.NeedsAuthentication)
+
+        now = 1_000L
+        store.dispatch(IPProtectionAction.AccountAction.RequestAuthentication(testEntryPoint))
+        assertEquals(AccountStatus.RequestingAuthentication, store.state.accountState.status)
+
+        store.dispatch(IPProtectionAction.AccountAction.AccountStateChanged(AccountStatus.AwaitingAuthentication))
+        now = 3_500L
+        store.dispatch(IPProtectionAction.AccountAction.AccountStateChanged(AccountStatus.Authenticated))
+
+        val events = Vpn.fxAccountFlowCompleted.testGetValue()
+        assertNotNull(events)
+        assertEquals(1, events.size)
+        assertEquals("2500", events.single().extra?.get("duration_ms"))
+    }
+
+    @Test
     fun `GIVEN an auth flow WHEN it is cancelled THEN no telemetry is recorded`() {
         val store = createStore(initialStatus = AccountStatus.AwaitingAuthentication)
 
@@ -110,7 +134,10 @@ class IPProtectionTelemetryMiddlewareTest {
 
         store.dispatch(IPProtectionAction.ActivationAction.ToggleFailed(ActivationOperation.Activate))
         store.dispatch(
-            IPProtectionAction.ActivationAction.ToggleFailed(ActivationOperation.Activate, RuntimeException("boom"))
+            IPProtectionAction.ActivationAction.ToggleFailed(
+                ActivationOperation.Activate,
+                IPProtectionHandler.RequestError(errorCode = null, cause = RuntimeException("boom")),
+            )
         )
 
         val events = Vpn.errorEncountered.testGetValue()
@@ -126,7 +153,11 @@ class IPProtectionTelemetryMiddlewareTest {
         val store = createStore(initialStatus = AccountStatus.EnrolledAndEntitled)
 
         store.dispatch(IPProtectionAction.LocationAction.LocationSwitchFailed())
-        store.dispatch(IPProtectionAction.LocationAction.LocationSwitchFailed(RuntimeException("It's a null-pointer!")))
+        store.dispatch(
+            IPProtectionAction.LocationAction.LocationSwitchFailed(
+                IPProtectionHandler.RequestError(errorCode = null, cause = RuntimeException("It's a null-pointer!"))
+            )
+        )
 
         val events = Vpn.locationSwitchError.testGetValue()
         assertNotNull(events)
@@ -140,7 +171,11 @@ class IPProtectionTelemetryMiddlewareTest {
 
         val store = createStore(initialStatus = AccountStatus.EnrolledAndEntitled)
 
-        store.dispatch(IPProtectionAction.LocationAction.LocationUpdateFailed(RuntimeException("generic-error")))
+        store.dispatch(
+            IPProtectionAction.LocationAction.LocationUpdateFailed(
+                IPProtectionHandler.RequestError(errorCode = null, cause = RuntimeException("generic-error"))
+            )
+        )
 
         val events = Vpn.locationUpdateError.testGetValue()
         assertNotNull(events)
@@ -312,7 +347,11 @@ class IPProtectionTelemetryMiddlewareTest {
             val store = createStore(currentAuthProvider = authProvider)
             store.dispatch(IPProtectionAction.ActivationAction.ToggleFailed(ActivationOperation.Activate))
             store.dispatch(IPProtectionAction.LocationAction.LocationSwitchFailed())
-            store.dispatch(IPProtectionAction.LocationAction.LocationUpdateFailed(RuntimeException("generic-error")))
+            store.dispatch(
+                IPProtectionAction.LocationAction.LocationUpdateFailed(
+                    IPProtectionHandler.RequestError(errorCode = null, cause = RuntimeException("generic-error"))
+                )
+            )
         }
 
         listOf(Vpn.errorEncountered, Vpn.locationSwitchError, Vpn.locationUpdateError).forEach { metric ->

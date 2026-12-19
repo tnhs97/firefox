@@ -92,7 +92,8 @@
 
 #if defined(XP_MACOSX)
 // These functions are defined in launchchild_osx.mm
-void CleanupElevatedMacUpdate(bool aFailureOccurred);
+[[noreturn]] void CleanupElevatedMacUpdate(bool aFailureOccurred);
+bool DidHelperRecordStatus();
 bool IsOwnedByGroupAdmin(const char* aAppBundle);
 bool IsRecursivelyWritable(const char* aPath);
 // Pass a valid pid as aWaitForPid to wait for that process to go away before
@@ -103,6 +104,7 @@ bool ObtainUpdaterArguments(int* aArgc, char*** aArgv,
                             MARChannelStringTable* aMARStrings);
 bool ServeElevatedUpdate(int aArgc, const char** aArgv,
                          const char* aMARChannelID);
+void RemoveLeftoverHelper();
 void SetGroupOwnershipAndPermissions(const char* aAppBundle);
 struct UpdateServerThreadArgs {
   int argc;
@@ -143,8 +145,6 @@ struct UpdateServerThreadArgs {
 #    include "registrycertificates.h"
 #  endif
 BOOL PathAppendSafe(LPWSTR base, LPCWSTR extra);
-BOOL PathGetSiblingFilePath(LPWSTR destinationBuffer, LPCWSTR siblingFilePath,
-                            LPCWSTR newFileName);
 #  include "updatehelper.h"
 
 // Closes the handle if valid and if this is the second updater instance,
@@ -312,6 +312,9 @@ static NS_tchar gInstallDirPath[MAXPATHLEN];
 static NS_tchar gWorkingDirPath[MAXPATHLEN];
 constinit static ArchiveReader gArchiveReader;
 static bool gSucceeded = false;
+#ifdef XP_MACOSX
+static bool sDidWriteStatusFile = false;
+#endif
 static bool sStagedUpdate = false;
 static bool sReplaceRequest = false;
 // When the updater needs to elevate, we generally run the updater again with
@@ -504,9 +507,13 @@ static void output_finish() {
  *
  * @param  relpath
  *         The relative path to convert to a full path.
- * @return valid filesystem full path or nullptr if memory allocation fails.
+ * @return full path or nullptr if relpath is null.
  */
 static NS_tchar* get_full_path(const NS_tchar* relpath) {
+  if (!relpath) {
+    return nullptr;
+  }
+
   NS_tchar* destpath = sStagedUpdate ? gWorkingDirPath : gInstallDirPath;
   size_t lendestpath = NS_tstrlen(destpath);
   size_t lenrelpath = NS_tstrlen(relpath);
@@ -594,6 +601,11 @@ static NS_tchar* get_valid_path(NS_tchar** line, bool isdir = false) {
     // Remove the trailing forward slash because stat on Windows will return
     // ENOENT if the path has a trailing slash.
     path[NS_tstrlen(path) - 1] = NS_T('\0');
+  }
+
+  if (NS_tstrlen(path) >= MAXPATHLEN) {
+    LOG(("get_valid_path: path is too long"));
+    return nullptr;
   }
 
   // Don't allow relative paths that resolve to a parent directory.
@@ -754,9 +766,40 @@ static bool is_read_only(const NS_tchar* flags) {
   return true;
 }
 
+#ifndef XP_WIN
+static void close_preserving_errno(int fd) {
+  int savedErrno = errno;
+  close(fd);
+  errno = savedErrno;
+}
+#endif
+
 static FILE* ensure_open(const NS_tchar* path, const NS_tchar* flags,
                          unsigned int options) {
   ensure_write_permissions(path);
+#ifndef XP_WIN
+  if (!is_read_only(flags)) {
+    mode_t mode = options & 07777;
+    int oflags = strchr(flags, '+') ? O_RDWR : O_WRONLY;
+    if (flags[0] == 'w') {
+      oflags |= O_CREAT | O_TRUNC;
+    }
+    int fd = open(path, oflags, mode);
+    if (fd == -1) {
+      return nullptr;
+    }
+    struct stat ss;
+    if (fchmod(fd, mode) != 0 || fstat(fd, &ss) != 0 || ss.st_mode != options) {
+      close_preserving_errno(fd);
+      return nullptr;
+    }
+    FILE* f = fdopen(fd, flags);
+    if (!f) {
+      close_preserving_errno(fd);
+    }
+    return f;
+  }
+#endif
   FILE* f = NS_tfopen(path, flags);
   if (is_read_only(flags)) {
     // Don't attempt to modify the file permissions if the file is being opened
@@ -899,10 +942,19 @@ static int ensure_copy(const NS_tchar* path, const NS_tchar* dest) {
     }
   }
 
-  rv = NS_tchmod(dest, ss.st_mode);
-
   free(buffer);
-  return rv;
+
+  if (fflush(outfile) != 0) {
+    LOG(("ensure_copy: failed to flush the file: " LOG_S ", err: %d", dest,
+         errno));
+    return WRITE_ERROR_FILE_COPY;
+  }
+  if (fchmod(fileno(outfile.get()), ss.st_mode & 07777) != 0) {
+    LOG(("ensure_copy: failed to set the file mode: " LOG_S ", err: %d", dest,
+         errno));
+    return WRITE_ERROR_FILE_COPY;
+  }
+  return OK;
 #endif
 }
 
@@ -2164,7 +2216,18 @@ int PatchFile::Prepare() {
     return WRITE_ERROR;
   }
 
+#ifdef XP_WIN
   mPatchStream = NS_tfopen(mPatchPath, NS_T("wb+"));
+#else
+  int fd = open(mPatchPath, O_RDWR | O_CREAT | O_EXCL, S_IRUSR | S_IWUSR);
+  if (fd == -1) {
+    return WRITE_ERROR;
+  }
+  mPatchStream = fdopen(fd, "wb+");
+  if (!mPatchStream) {
+    close_preserving_errno(fd);
+  }
+#endif
   if (!mPatchStream) {
     return WRITE_ERROR;
   }
@@ -2621,13 +2684,12 @@ void PatchIfFile::Finish(int status) {
  * this is called from both the system account and the current user account.
  *
  * @param  installationDir The path to the callback application binary.
- * @param  updateInfoDir   The directory where update info is stored.
  * @param  target          Whether this post-update should update user-specific
  *                         data or installation-specific data.
  * @return true if there was no error starting the process.
  */
 bool LaunchWinPostProcess(const WCHAR* installationDir,
-                          const WCHAR* updateInfoDir, PostUpdateTarget target) {
+                          PostUpdateTarget target) {
   WCHAR workingDirectory[MAX_PATH + 1] = {L'\0'};
   wcsncpy(workingDirectory, installationDir, MAX_PATH);
 
@@ -2699,28 +2761,6 @@ bool LaunchWinPostProcess(const WCHAR* installationDir,
   }
 #  endif
 
-  WCHAR dlogFile[MAX_PATH + 1];
-  if (!PathGetSiblingFilePath(dlogFile, exefullpath, L"uninstall.update")) {
-    LOG(("LaunchWinPostProcess failed because dlogFile path is unavailable"));
-    return false;
-  }
-
-  WCHAR slogFile[MAX_PATH + 1] = {L'\0'};
-  if (gCopyOutputFiles) {
-    if (!GetSecureOutputFilePath(gPatchDirPath, L".log", slogFile)) {
-      LOG(
-          ("LaunchWinPostProcess failed because a secure slogFile path is "
-           "unavailable"));
-      return false;
-    }
-  } else {
-    wcsncpy(slogFile, updateInfoDir, MAX_PATH);
-    if (!PathAppendSafe(slogFile, UpdateLogFilename())) {
-      LOG(("LaunchWinPostProcess failed because slogFile path is unavailable"));
-      return false;
-    }
-  }
-
   const bool addDesktopLauncher{
       !EnterprisePoliciesFlagFile::Exists(gPatchDirPath)};
   if (addDesktopLauncher) {
@@ -2753,11 +2793,6 @@ bool LaunchWinPostProcess(const WCHAR* installationDir,
   for (LPCWSTR arg : args) {
     wcscat(cmdline, arg);
   }
-
-  // We want to launch the post update helper app to update the Windows
-  // registry even if there is a failure with removing the uninstall.update
-  // file or copying the update.log file.
-  CopyFileW(slogFile, dlogFile, false);
 
   STARTUPINFOW si = {sizeof(si), 0};
   si.lpDesktop = const_cast<LPWSTR>(L"");  // -Wwritable-strings
@@ -2910,8 +2945,20 @@ static bool WriteToFile(const NS_tchar* aFilename, const char* aStatus) {
  * @return true on success.
  */
 static bool WriteStatusFile(const char* aStatus) {
-  return WriteToFile(NS_T("update.status"), aStatus);
+  bool didWrite = WriteToFile(NS_T("update.status"), aStatus);
+#ifdef XP_MACOSX
+  if (didWrite) {
+    sDidWriteStatusFile = true;
+  }
+#endif
+  return didWrite;
 }
+
+#ifdef XP_MACOSX
+// Used by the elevated updater to tell the unelevated updater whether it has
+// recorded a result in the status file.
+bool DidWriteStatusFile() { return sDidWriteStatusFile; }
+#endif
 
 /**
  * Writes a string to the update.status file based on the status param.
@@ -3141,7 +3188,7 @@ static bool IsSecureUpdateStatusFailed(
  */
 static bool IsServiceSpecificErrorCode(int errorCode) {
   return ((errorCode >= 24 && errorCode <= 33) ||
-          (errorCode >= 49 && errorCode <= 58));
+          (errorCode >= 49 && errorCode <= 60));
 }
 #endif
 
@@ -3536,7 +3583,7 @@ static void ServeElevatedUpdateThreadFunc(void* param) {
   UpdateServerThreadArgs* threadArgs = (UpdateServerThreadArgs*)param;
   gSucceeded = ServeElevatedUpdate(threadArgs->argc, threadArgs->argv,
                                    threadArgs->marChannelID);
-  if (!gSucceeded) {
+  if (!DidHelperRecordStatus()) {
     WriteStatusFile(ELEVATION_CANCELED);
   }
   QuitProgressUI();
@@ -3588,7 +3635,7 @@ int LaunchCallbackAndPostProcessApps(int argc, NS_tchar** argv
 #if defined(XP_WIN)
     if (gSucceeded) {
       LOG(("Launching Windows post update process"));
-      if (!LaunchWinPostProcess(gInstallDirPath, gPatchDirPath,
+      if (!LaunchWinPostProcess(gInstallDirPath,
                                 PostUpdateTarget::Installation)) {
         LOG(("The post update process was not launched successfully"));
       }
@@ -3673,6 +3720,20 @@ bool ShouldRunSilently(int argc, NS_tchar** argv) {
 
 int NS_main(int argc, NS_tchar** argv) {
   LogToOS(NS_T("Updater started"));
+
+#ifdef XP_MACOSX
+  // LaunchElevatedUpdate sets this when the privileged helper couldn't be
+  // installed, for example because the user dismissed the authentication
+  // dialog. Clear it so that nothing this process launches inherits it.
+  const char* helperNotInstalled = getenv("MOZ_UPDATER_HELPER_NOT_INSTALLED");
+  int helperInstallError = OK;
+  if (helperNotInstalled && *helperNotInstalled) {
+    helperInstallError = strcmp(helperNotInstalled, "canceled") == 0
+                             ? ELEVATION_CANCELED
+                             : ELEVATED_UPDATE_HELPER_INSTALL_ERROR;
+  }
+  unsetenv("MOZ_UPDATER_HELPER_NOT_INSTALLED");
+#endif
 
   sElevationType = getElevationType(argc, argv);
   if (sElevationType == ElevationType::Error ||
@@ -3810,15 +3871,33 @@ int NS_main(int argc, NS_tchar** argv) {
       break;
     case UpdaterInvocation::Error:
       fprintf(stderr, "Error invocation of updater.exe\n");
+#ifdef XP_MACOSX
+      if (isElevationTypeElevated(sElevationType)) {
+        freeArguments(argc, argv);
+        CleanupElevatedMacUpdate(true);
+      }
+#endif
       return 1;
     default:
       fprintf(stderr, "Unknown invocation of updater.exe\n");
+#ifdef XP_MACOSX
+      if (isElevationTypeElevated(sElevationType)) {
+        freeArguments(argc, argv);
+        CleanupElevatedMacUpdate(true);
+      }
+#endif
       return 1;
   }
   if (!isValidInvocationForElevationType(gInvocation, sElevationType)) {
     fprintf(stderr, "Error: invocation <%s> not valid with elevation type %s\n",
             updaterInvocationToString(gInvocation),
             elevationTypeToString(sElevationType));
+#ifdef XP_MACOSX
+    if (isElevationTypeElevated(sElevationType)) {
+      freeArguments(argc, argv);
+      CleanupElevatedMacUpdate(true);
+    }
+#endif
     return 1;
   }
 
@@ -3924,14 +4003,28 @@ int NS_main(int argc, NS_tchar** argv) {
 
   // If there is a PID specified and it is not '0' then wait for the process to
   // exit.
-  NS_tpid pid = 0;
+  [[maybe_unused]] NS_tpid pid = 0;
   if (argc > kWaitPidIndex) {
-    pid = NS_tatoi(argv[kWaitPidIndex]);
-    if (pid == -1) {
+    WaitPidType waitPidType;
+    int64_t waitPid;
+    if (!ParseWaitPidArg(argv[kWaitPidIndex], &waitPidType, &waitPid)) {
+      WriteStatusFile(INVALID_WAIT_PID_ERROR);
+      fprintf(stderr, "The wait-pid argument is not valid (" LOG_S ")\n",
+              argv[kWaitPidIndex]);
+#ifdef XP_MACOSX
+      if (isElevationTypeElevated(sElevationType)) {
+        freeArguments(argc, argv);
+        CleanupElevatedMacUpdate(true);
+      }
+#endif
+      return 1;
+    }
+    pid = static_cast<NS_tpid>(waitPid);
+    if (waitPidType == WaitPidType::Stage) {
       // This is a signal from the parent process that the updater should stage
       // the update.
       sStagedUpdate = true;
-    } else if (NS_tstrstr(argv[kWaitPidIndex], NS_T("/replace"))) {
+    } else if (waitPidType == WaitPidType::Replace) {
       // We're processing a request to replace the application with a staged
       // update.
       sReplaceRequest = true;
@@ -4019,6 +4112,16 @@ int NS_main(int argc, NS_tchar** argv) {
   }
 
 #ifdef XP_MACOSX
+  if (helperInstallError != OK && !isElevationTypeElevated(sElevationType)) {
+    // Don't update. A helper left installed by an earlier update would still
+    // accept a connection, so ask it to remove itself.
+    LogToOS(NS_T("The privileged helper couldn't be installed. Not updating."));
+    RemoveLeftoverHelper();
+    WriteStatusFile(helperInstallError);
+    LaunchCallbackAndPostProcessApps(argc, argv, std::move(umaskContext));
+    return 1;
+  }
+
   if (!isElevationTypeElevated(sElevationType) &&
       !IsRecursivelyWritable(argv[kInstallDirIndex])) {
     // If the app directory isn't recursively writeable, an elevated helper
@@ -4135,8 +4238,8 @@ int NS_main(int argc, NS_tchar** argv) {
 #if defined(XP_WIN)
   // These checks are also performed in workmonitor.cpp since the maintenance
   // service can be called directly.
-  if (_wcsnicmp(gWorkingDirPath, gInstallDirPath, MAX_PATH) != 0) {
-    if (!sStagedUpdate && !sReplaceRequest) {
+  if (!sStagedUpdate && !sReplaceRequest) {
+    if (_wcsnicmp(gWorkingDirPath, gInstallDirPath, MAX_PATH) != 0) {
       WriteStatusFile(INVALID_APPLYTO_DIR_ERROR);
       LOG(
           ("Installation directory and working directory must be the same "
@@ -4144,7 +4247,7 @@ int NS_main(int argc, NS_tchar** argv) {
       output_finish();
       return 1;
     }
-
+  } else {
     NS_tchar workingDirParent[MAX_PATH];
     NS_tsnprintf(workingDirParent,
                  sizeof(workingDirParent) / sizeof(workingDirParent[0]),
@@ -4156,11 +4259,12 @@ int NS_main(int argc, NS_tchar** argv) {
       return 1;
     }
 
-    if (_wcsnicmp(workingDirParent, gInstallDirPath, MAX_PATH) != 0) {
+    if (_wcsnicmp(workingDirParent, gInstallDirPath, MAX_PATH) != 0 ||
+        _wcsicmp(PathFindFileNameW(gWorkingDirPath), L"updated") != 0) {
       WriteStatusFile(INVALID_APPLYTO_DIR_STAGED_ERROR);
       LOG(
-          ("The apply-to directory must be the same as or "
-           "a child of the installation directory! Exiting."));
+          ("The apply-to directory must be the updated directory in the "
+           "installation directory for staged updates! Exiting."));
       output_finish();
       return 1;
     }
@@ -4629,7 +4733,7 @@ int NS_main(int argc, NS_tchar** argv) {
         if (IsSecureUpdateStatusSucceeded(updateStatusSucceeded) &&
             updateStatusSucceeded) {
           LOG(("Running LaunchWinPostProcess"));
-          if (!LaunchWinPostProcess(gInstallDirPath, gPatchDirPath,
+          if (!LaunchWinPostProcess(gInstallDirPath,
                                     PostUpdateTarget::CurrentUser)) {
             LOG(("Failed to run LaunchWinPostProcess"));
           }
@@ -5024,7 +5128,7 @@ int NS_main(int argc, NS_tchar** argv) {
   if (isElevationTypeElevated(sElevationType)) {
     SetGroupOwnershipAndPermissions(gInstallDirPath);
     freeArguments(argc, argv);
-    CleanupElevatedMacUpdate(false);
+    CleanupElevatedMacUpdate(!gSucceeded);
   } else if (IsOwnedByGroupAdmin(gInstallDirPath)) {
     // If the group ownership of the Firefox .app bundle was set to the "admin"
     // group during a previous elevated update, we need to ensure that all files

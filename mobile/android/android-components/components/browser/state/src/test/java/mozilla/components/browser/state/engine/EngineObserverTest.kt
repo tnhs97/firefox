@@ -33,6 +33,7 @@ import mozilla.components.concept.engine.Settings
 import mozilla.components.concept.engine.content.blocking.Tracker
 import mozilla.components.concept.engine.history.HistoryItem
 import mozilla.components.concept.engine.manifest.WebAppManifest
+import mozilla.components.concept.engine.media.PictureInPictureVideoDetails
 import mozilla.components.concept.engine.mediasession.MediaSession
 import mozilla.components.concept.engine.permission.PermissionRequest
 import mozilla.components.concept.engine.prompt.PromptRequest
@@ -1584,6 +1585,27 @@ class EngineObserverTest {
     }
 
     @Test
+    fun `engineObserverHandlesOnPromptUpdate with the same uid`() = runTest {
+        val captureActionsMiddleware = CaptureActionsMiddleware<BrowserState, BrowserAction>()
+        val promptRequest = PromptRequest.SingleChoice(arrayOf(), {}, {})
+        val store = BrowserStore(middleware = listOf(captureActionsMiddleware))
+        val observer =
+            EngineObserver(
+                tabId = "tab-id",
+                store = store,
+                scope = this,
+            )
+
+        observer.onPromptUpdate(promptRequest.uid, promptRequest)
+        testScheduler.advanceUntilIdle()
+
+        captureActionsMiddleware.assertFirstAction(ContentAction.UpdatePromptRequestAction::class) { action ->
+            assertEquals("tab-id", action.sessionId)
+            assertEquals(promptRequest, action.promptRequest)
+        }
+    }
+
+    @Test
     fun engineObserverHandlesWindowRequest() = runTest {
         val windowRequest: WindowRequest = mock()
         val captureActionsMiddleware = CaptureActionsMiddleware<BrowserState, BrowserAction>()
@@ -2379,12 +2401,14 @@ class EngineObserverTest {
         val observer = createEngineObserver(tabId = "tab-id", store = store, scope = this)
         val session: EngineSession = mock()
 
-        observer.onEnterPictureInPicture(session)
+        val videoDetails = PictureInPictureVideoDetails(videoWidth = 360, videoHeight = 640)
+        observer.onEnterPictureInPicture(session, videoDetails)
         testScheduler.advanceUntilIdle()
 
         captureActionsMiddleware.assertFirstAction(PictureInPictureAction.EnterAction::class) { action ->
             assertEquals("tab-id", action.tabId)
             assertEquals(session, action.engineSession)
+            assertEquals(videoDetails, action.videoDetails)
         }
     }
 
@@ -2413,6 +2437,41 @@ class EngineObserverTest {
 
         captureActionsMiddleware.assertFirstAction(PictureInPictureAction.ExitAction::class) { action ->
             assertEquals("tab-id", action.tabId)
+        }
+    }
+
+    @Test
+    fun `onPictureInPictureAvailable dispatches UpdateAvailabilityAction`() = runTest {
+        val captureActionsMiddleware = CaptureActionsMiddleware<BrowserState, BrowserAction>()
+        val store = BrowserStore(middleware = listOf(captureActionsMiddleware))
+        val observer = createEngineObserver(tabId = "tab-id", store = store, scope = this)
+
+        observer.onPictureInPictureAvailable()
+        testScheduler.advanceUntilIdle()
+
+        captureActionsMiddleware.assertFirstAction(PictureInPictureAction.UpdateAvailabilityAction::class) { action ->
+            assertEquals("tab-id", action.tabId)
+            assertTrue(action.available)
+        }
+    }
+
+    @Test
+    fun `onLoadingStateChange resets picture-in-picture availability only when a load starts`() = runTest {
+        val captureActionsMiddleware = CaptureActionsMiddleware<BrowserState, BrowserAction>()
+        val store = BrowserStore(middleware = listOf(captureActionsMiddleware))
+        val observer = createEngineObserver(tabId = "tab-id", store = store, scope = this)
+
+        observer.onLoadingStateChange(false)
+        testScheduler.advanceUntilIdle()
+
+        captureActionsMiddleware.assertNotDispatched(PictureInPictureAction.UpdateAvailabilityAction::class)
+
+        observer.onLoadingStateChange(true)
+        testScheduler.advanceUntilIdle()
+
+        captureActionsMiddleware.assertFirstAction(PictureInPictureAction.UpdateAvailabilityAction::class) { action ->
+            assertEquals("tab-id", action.tabId)
+            assertFalse(action.available)
         }
     }
 

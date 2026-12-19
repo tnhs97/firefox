@@ -155,7 +155,7 @@ class GitRepository(Repository):
             "rev-list", "HEAD", "--topo-order", "--boundary", "--not", *remote_args
         ).splitlines()
         if refs:
-            return refs[-1][1:]  # boundary starts with a prefix `-`
+            return refs[-1].removeprefix("-")  # boundary starts with a prefix `-`
         return self.head_rev
 
     def base_ref_as_hg(self):
@@ -236,6 +236,7 @@ class GitRepository(Repository):
             cmd = ["diff-tree", "-r", "--no-commit-id", rev]
 
         cmd.append("--name-only")
+        cmd.append("--no-renames")
         cmd.append("--diff-filter=" + diff_filter.upper())
 
         return self._run(*cmd).splitlines()
@@ -248,6 +249,7 @@ class GitRepository(Repository):
         files = self._run(
             "log",
             "--name-only",
+            "--no-renames",
             f"--diff-filter={diff_filter.upper()}",
             "--oneline",
             "--topo-order",
@@ -262,30 +264,27 @@ class GitRepository(Repository):
         if not paths:
             return
 
-        paths = [str(path) for path in paths]
-
         cmd = ["add"]
 
         if force:
             cmd.append("-f")
 
-        self._run_batched(*cmd, paths=paths)
+        self._run_batched(*cmd, paths=[str(path) for path in paths])
 
     def forget_add_remove_files(self, *paths: Union[str, Path]):
         if not paths:
             return
 
-        paths = [str(path) for path in paths]
-
-        self._run_batched("reset", paths=paths)
+        self._run_batched("reset", paths=[str(path) for path in paths])
 
     def get_tracked_files_finder(self, path=None):
         files = [p for p in self._run("ls-files", "-z").split("\0") if p]
         return FileListFinder(files)
 
-    def _get_tracked_files(self, patterns):
+    def _get_tracked_files(self, patterns, untracked):
         pathspecs = [f":(glob){pattern}" for pattern in patterns]
-        files = self._run("ls-files", "-z", "--", *pathspecs).split("\0")
+        args = ["--cached", "--others", "--exclude-standard"] if untracked else []
+        files = self._run("ls-files", "-z", *args, "--", *pathspecs).split("\0")
         deleted = self._run("ls-files", "-z", "--deleted", "--", *pathspecs)
         return sorted(set(files) - set(deleted.split("\0")) - {""})
 
@@ -389,11 +388,7 @@ class GitRepository(Repository):
         self._run(*args, **runargs)
 
     def _resolve_try_branch(self):
-        if not self.branch:
-            raise ValueError(
-                "Cannot push to try from a detached HEAD; checkout a branch first."
-            )
-        return self.branch
+        return self.branch or f"push-{self.head_rev[:12]}"
 
     def _push_to_hg_try(self, message, changed_files, remote, allow_log_capture):
         if not self.has_git_cinnabar:
@@ -606,6 +601,7 @@ class GitRepository(Repository):
         no_system_changes: bool = False,
     ):
         """Run the Git configuration steps."""
+        assert self._tool is not None
         if not update_only:
             print("Configuring git...")
 
@@ -675,7 +671,7 @@ class GitRepository(Repository):
 
         # Only do cinnabar checks if we're a git cinnabar repo
         if self.is_cinnabar_repo():
-            cinnabar_dir = str(self._update_git_cinnabar(state_dir))
+            cinnabar_dir = self._update_git_cinnabar(state_dir)
             cinnabar = to_optional_path(which("git-cinnabar"))
             if not cinnabar:
                 if "MOZILLABUILD" in os.environ:
@@ -783,6 +779,8 @@ class GitRepository(Repository):
 
         print("Ensuring watchman is properly configured...")
 
+        assert self._tool is not None
+
         hooks = Path(
             subprocess.check_output(
                 [
@@ -828,7 +826,9 @@ class GitRepository(Repository):
         )
 
     def get_patch_for_uncommitted_changes(
-        self, message: str = "[PATCH] Uncommitted changes", date: datetime = None
+        self,
+        message: str = "[PATCH] Uncommitted changes",
+        date: Optional[datetime] = None,
     ) -> str:
         """
         Generate a git format-patch style patch of all uncommitted changes in

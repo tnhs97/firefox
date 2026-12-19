@@ -18,6 +18,15 @@ data class Selector(
     val appearsAfter: Set<SelectorId> = emptySet(),
     val id: SelectorId? = null,
 ) {
+    /**
+     * Whether this and [other] resolve to the same element, i.e. share a locator (strategy plus both values). The human
+     * [description] is deliberately ignored: the same control is named one thing as a page anchor and another as a
+     * registered overlay (the Add to Home screen dialog's cancel button is "dialog cancel button" in one catalog and
+     * "prompt cancel button" in the other).
+     */
+    fun namesSameElementAs(other: Selector): Boolean =
+        strategy == other.strategy && value == other.value && secondaryValue == other.secondaryValue
+
     fun toResourceId(): Int {
         return try {
             val rClass = R.id::class.java
@@ -58,6 +67,9 @@ enum class SelectorStrategy {
     // A node whose content description is value, inside the node tagged secondaryValue. Tells an icon-only menu
     // item apart from a toolbar button with the same content description.
     COMPOSE_BY_CONTENT_DESCRIPTION_UNDER_TAG,
+
+    // A node with the text value, inside the node tagged secondaryValue.
+    COMPOSE_BY_TEXT_UNDER_TAG,
     COMPOSE_BY_TAG,
     COMPOSE_BY_TAG_AND_TEXT,
 
@@ -88,6 +100,9 @@ enum class SelectorStrategy {
     ESPRESSO_BY_ID_WITH_DESCENDANT_TEXT,
     ESPRESSO_BY_ID_WITH_SIBLING_TEXT,
     ESPRESSO_BY_TEXT,
+
+    // A view with the text value, inside the view tagged secondaryValue.
+    ESPRESSO_BY_TEXT_UNDER_TAG,
     ESPRESSO_BY_TEXT_WITH_SIBLING_TEXT,
     ESPRESSO_BY_CONTENT_DESC,
     ESPRESSO_BY_RES_NAME,
@@ -102,6 +117,9 @@ enum class SelectorStrategy {
     // missed one. UiObject2.click() just injects the gesture and lets the caller do the waiting.
     UIAUTOMATOR2_BY_DESCRIPTION_CONTAINS,
     UIAUTOMATOR2_BY_TEXT_CONTAINS,
+
+    // Exact text, ignoring leading and trailing whitespace: the PDF.js text layer ends each line's last run with "\n".
+    UIAUTOMATOR2_BY_TRIMMED_TEXT,
     UIAUTOMATOR_WITH_TEXT_CONTAINS,
     UIAUTOMATOR_WITH_RES_ID,
     UIAUTOMATOR_WITH_COMPOSE_TAG,

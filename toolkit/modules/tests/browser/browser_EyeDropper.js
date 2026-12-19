@@ -8,73 +8,6 @@ Services.scriptloader.loadSubScript(
   this
 );
 
-/**
- * Waits for the magnifier to be shown and checks that it is centered on the
- * given position in the page, allowing for it being rounded to a whole pixel.
- *
- * @param {Element} aEyeDropper The root element of the eyedropper.
- * @param {XULBrowserElement} aBrowser The browser the eyedropper is shown over.
- * @param {number} [aOffsetX] The expected horizontal position, in CSS pixels
- *        from the left of the browser. Defaults to the middle of the browser.
- * @param {number} [aOffsetY] The expected vertical position, in CSS pixels
- *        from the top of the browser. Defaults to the middle of the browser.
- */
-async function checkMagnifierPosition(
-  aEyeDropper,
-  aBrowser,
-  aOffsetX,
-  aOffsetY
-) {
-  let magnifierCenter = await getMagnifierCenter(aEyeDropper);
-  const browserRect = aBrowser.getBoundingClientRect();
-  aOffsetX ??= browserRect.width / 2;
-  aOffsetY ??= browserRect.height / 2;
-  // The position is rounded down to a whole pixel.
-  Assert.lessOrEqual(
-    Math.abs(magnifierCenter.x - (browserRect.left + aOffsetX)),
-    1,
-    "The magnifier is horizontally centered on the cursor"
-  );
-  Assert.lessOrEqual(
-    Math.abs(magnifierCenter.y - (browserRect.top + aOffsetY)),
-    1,
-    "The magnifier is vertically centered on the cursor"
-  );
-}
-
-/**
- * Waits for the magnifier to be shown and checks that both the label and the
- * magnifier show the given color, i.e. the color under the cursor.
- *
- * @param {Element} aEyeDropper The root element of the eyedropper.
- * @param {{r: number, g: number, b: number}} aColor The expected color, each
- *        component in the 0..255 range.
- */
-async function checkEyeDropperDisplayedColor(aEyeDropper, aColor) {
-  const toHexString = ({ r, g, b }) => {
-    return "#" + [r, g, b].map(c => c.toString(16).padStart(2, "0")).join("");
-  };
-  const toRGBString = ({ r, g, b }) => {
-    return `rgb(${r}, ${g}, ${b})`;
-  };
-  await TestUtils.waitForCondition(
-    () => !aEyeDropper.hidden,
-    "Wait for the magnifier to be shown"
-  );
-  const colorValue = aEyeDropper.querySelector(".eye-dropper-color-value");
-  is(
-    colorValue.textContent,
-    toHexString(aColor),
-    `The label shows the color on the cursor`
-  );
-  const colorPreview = aEyeDropper.querySelector(".eye-dropper-color-preview");
-  is(
-    colorPreview.style.backgroundColor,
-    toRGBString(aColor),
-    `The magnifier shows the color on the cursor`
-  );
-}
-
 add_task(async function open_with_already_aborted_signal() {
   await BrowserTestUtils.withNewTab(PAGE_URL, async browser => {
     const pickedResult = new EyeDropperOverlay(browser).open({
@@ -187,6 +120,79 @@ add_task(async function eyedropper_update_with_mousemove() {
 
     EventUtils.synthesizeKey("KEY_Escape");
     is(await pickedResult, null, "Nothing was picked");
+  });
+});
+
+// Synthesized touches go through APZ like real ones, so they reach the
+// eyedropper asynchronously, and a tap gets its mouse events only from APZ.
+async function withAsyncTouches(aTask) {
+  await SpecialPowers.pushPrefEnv({
+    set: [["test.events.async.enabled", true]],
+  });
+  try {
+    await BrowserTestUtils.withNewTab(PAGE_URL, aTask);
+  } finally {
+    await SpecialPowers.popPrefEnv();
+  }
+}
+
+add_task(async function eyedropper_update_with_touch() {
+  await withAsyncTouches(async browser => {
+    const { eyeDropper, pickedResult } = await openEyeDropper(browser);
+
+    // The eyedropper's listener on the host runs before the one added here.
+    const host = document.querySelector(".eyedropper-host");
+    const touchAndWait = async (type, x, y) => {
+      const pointerType = type == "touchstart" ? "pointerdown" : "pointermove";
+      const pointerEvent = BrowserTestUtils.waitForEvent(host, pointerType);
+      EventUtils.synthesizeTouch(browser, x, y, { type });
+      await pointerEvent;
+      await checkMagnifierPosition(eyeDropper, browser, x, y);
+    };
+
+    info("Touch the page and check the displayed color");
+    await touchAndWait("touchstart", 100, 100);
+    await checkEyeDropperDisplayedColor(eyeDropper, RED);
+
+    for (const [x, y, color] of [
+      [300, 100, GREEN],
+      [100, 300, BLUE],
+      [300, 300, YELLOW],
+    ]) {
+      info(`Move the finger to (${x}, ${y}) and check the displayed color`);
+      await touchAndWait("touchmove", x, y);
+      await checkEyeDropperDisplayedColor(eyeDropper, color);
+    }
+    const pointerUp = BrowserTestUtils.waitForEvent(host, "pointerup");
+    EventUtils.synthesizeTouch(browser, 300, 300, { type: "touchend" });
+    await pointerUp;
+
+    EventUtils.synthesizeKey("KEY_Escape");
+    is(await pickedResult, null, "Nothing was picked");
+  });
+});
+
+add_task(async function eyedropper_pick_with_tap() {
+  await withAsyncTouches(async browser => {
+    await watchPageInput(browser);
+    const { pickedResult } = await openEyeDropper(browser);
+
+    AccessibilityUtils.setEnv({
+      mustHaveAccessibleRule: false,
+    });
+    EventUtils.synthesizeTouch(browser, 300, 300, {});
+    Assert.deepEqual(
+      await pickedResult,
+      YELLOW,
+      "picked the color under the finger"
+    );
+    AccessibilityUtils.resetEnv();
+    ok(!getActiveEyeDropperForTests(window), "The eyedropper should be closed");
+    Assert.deepEqual(
+      await readPageInput(browser),
+      [],
+      "The page did not see the interaction"
+    );
   });
 });
 

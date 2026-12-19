@@ -191,13 +191,17 @@ class imgMemoryReporter final : public nsIMemoryReporter {
         // measurement is secondary -- the result doesn't go in the "explicit"
         // tree -- so we use moz_malloc_size_of instead of ImagesMallocSizeOf to
         // prevent DMD from seeing it reported twice.
-        SizeOfState state(moz_malloc_size_of);
-        ImageMemoryCounter counter(req, image, state, /* aIsUsed = */ true,
-                                   /* aAnonymize = */ true);
-
-        n += counter.Values().DecodedHeap();
-        n += counter.Values().DecodedNonHeap();
-        n += counter.Values().DecodedUnknown();
+        //
+        // Only the decoded surfaces are counted, so collect just those rather
+        // than a full ImageMemoryCounter, whose source measurement walks the
+        // whole SVG document of every vector image.
+        nsTArray<SurfaceMemoryCounter> surfaces;
+        image->CollectSizeOfSurfaces(surfaces, moz_malloc_size_of);
+        for (const SurfaceMemoryCounter& surface : surfaces) {
+          n += surface.Values().DecodedHeap();
+          n += surface.Values().DecodedNonHeap();
+          n += surface.Values().DecodedUnknown();
+        }
       }
     }
     return n;
@@ -1611,25 +1615,6 @@ imgLoader::FindEntryProperties(nsIURI* uri, Document* aDoc,
   return NS_OK;
 }
 
-NS_IMETHODIMP_(void)
-imgLoader::ClearCacheForControlledDocument(Document* aDoc) {
-  MOZ_ASSERT(aDoc);
-  AutoTArray<RefPtr<imgCacheEntry>, 128> entriesToBeRemoved;
-  for (const auto& entry : mCache) {
-    const auto& key = entry.GetKey();
-    if (key.ControlledDocument() == aDoc) {
-      entriesToBeRemoved.AppendElement(entry.GetData());
-    }
-  }
-  for (auto& entry : entriesToBeRemoved) {
-    if (!RemoveFromCache(entry)) {
-      NS_WARNING(
-          "Couldn't remove an entry from the cache in "
-          "ClearCacheForControlledDocument()\n");
-    }
-  }
-}
-
 void imgLoader::Shutdown() {
   NS_IF_RELEASE(gNormalLoader);
   gNormalLoader = nullptr;
@@ -2602,9 +2587,12 @@ nsresult imgLoader::LoadImage(
   // create one.
   if (!*_retval) {
     // A document reusing an image another document loaded gets the resource
-    // timing entry it would have had for its own fetch.
+    // timing entry it would have had for its own fetch. As in
+    // LoadInfo::GetPerformanceStorage, a fetch whose triggering principal is
+    // not the document's (e.g. an image of a cross-origin stylesheet) has none.
     const auto* perfData = request->GetPerfData();
-    if (perfData && aLoadingDocument &&
+    if (perfData && aLoadingDocument && aTriggeringPrincipal &&
+        aTriggeringPrincipal->Equals(aLoadingDocument->NodePrincipal()) &&
         !request->CanReuseWithoutValidation(aLoadingDocument)) {
       nsAutoCString spec;
       aURI->GetSpec(spec);

@@ -262,8 +262,13 @@ pub enum QuadRenderStrategy {
         /// The index of the path clip in the clip stack.
         clip_index: usize,
         /// Pixel-aligned bounds of the primitive and its rectangle clips, in
-        /// device pixels.
-        scissor: DeviceIntRect,
+        /// the raster space's device pixels.
+        ///
+        /// Kept as a float rect rather than an integer one: the surface can be
+        /// far enough from the origin that its device coordinates do not fit an
+        /// i32. The batcher converts it after centering it on the render task,
+        /// where the large offsets cancel out.
+        scissor: DeviceRect,
     },
     /// Draw only the border segments, masking patterned segments independently.
     BorderSegments {
@@ -673,6 +678,18 @@ fn prepare_quad_impl(
     frame_state: &mut FrameBuildingState,
     scratch: &mut PrimitiveScratchBuffer,
 ) {
+    let faded_pattern;
+    let pattern = if clips.opacity() < 1.0 {
+        faded_pattern = pattern.clone().with_opacity(clips.opacity());
+        &faded_pattern
+    } else {
+        pattern
+    };
+
+    if pattern.base_color.a < 0.002 {
+        return;
+    }
+
     // If the local-to-device transform can be expressed as a 2D scale-offset,
     // We'll apply the transformation on the CPU and submit geometry in device
     // space to the shaders. Otherwise, the geometry is sent to the shaders in
@@ -1902,7 +1919,7 @@ fn get_path_render_strategy(
     }
 
     let clip_index = path_clip?;
-    let scissor = scissor.round().to_i32();
+    let scissor = scissor.round();
     if scissor.is_empty() {
         return None;
     }
@@ -1920,7 +1937,7 @@ fn is_pixel_aligned(rect: &DeviceRect) -> bool {
 fn prepare_path(
     pattern: &Pattern,
     clip: &QuadClip,
-    scissor: DeviceIntRect,
+    scissor: DeviceRect,
     transform: &QuadTransformState,
     spatial_tree: &SpatialTree,
     targets: &[CommandBufferIndex],
@@ -1952,7 +1969,7 @@ fn prepare_path(
     });
 
     frame_state.push_prim(
-        &PrimitiveCommand::path(path_index, scissor.to_f32()),
+        &PrimitiveCommand::path(path_index, scissor),
         transform.prim_spatial_node_index(),
         targets,
     );
@@ -3042,7 +3059,6 @@ pub fn add_to_batch<F>(
 }
 
 /// Classification result for a tile within a quad
-#[allow(dead_code)]
 #[cfg_attr(feature = "capture", derive(Serialize))]
 #[derive(Debug, Copy, Clone, PartialEq)]
 pub enum QuadTileKind {
@@ -3095,7 +3111,6 @@ pub struct QuadTileClassifier {
     x_tiles: usize,
     y_tiles: usize,
     // Treat all tiles that have some coverage as masked.
-    force_masks: bool,
 }
 
 impl QuadTileClassifier {
@@ -3108,7 +3123,6 @@ impl QuadTileClassifier {
             rect: DeviceRect::zero(),
             x_tiles: 0,
             y_tiles: 0,
-            force_masks: false,
         }
     }
 
@@ -3129,7 +3143,6 @@ impl QuadTileClassifier {
         self.x_tiles = x_tiles;
         self.y_tiles = y_tiles;
         self.rect = rect;
-        self.force_masks = force_masks;
         self.mask_regions.clear();
         self.clip_in_regions.clear();
         self.clip_out_regions.clear();

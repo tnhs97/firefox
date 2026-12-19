@@ -10,9 +10,9 @@ const THIRTY_DAYS_IN_MS = 2592000000; // 30 days in milliseconds
 const VALID_HISTORY_FIELDS = ["id", "title", "histUri", "visits"];
 const VALID_VISIT_FIELDS = ["date", "type", "transition"];
 
-// Smart Page content is only stored in this profile, so a synced visit would
-// point to a missing page on other devices.
-const SMARTPAGE_URL_REGEX = /^about:smartpage(?:[?#]|$)/i;
+// Smart Pages and everything served by ai: URLs are only stored in this
+// profile, so a synced visit would point to missing content on other devices.
+const LOCAL_AI_CONTENT_URL_REGEX = /^(?:about:smartpage(?:[?#]|$)|ai:)/i;
 
 import { Async } from "resource://services-common/async.sys.mjs";
 import { CommonUtils } from "resource://services-common/utils.sys.mjs";
@@ -76,15 +76,6 @@ HistoryEngine.prototype = {
     return newSyncID;
   },
 
-  async resetSyncID() {
-    // First, delete the collection on the server. It's fine if we're
-    // interrupted here: on the next sync, we'll detect that our old sync ID is
-    // now stale, and start over as a first sync.
-    await this._deleteServerCollection();
-    // Then, reset our local sync ID.
-    return this.resetLocalSyncID();
-  },
-
   async resetLocalSyncID() {
     let newSyncID = await lazy.PlacesSyncUtils.history.resetSyncId();
     this._log.debug("Assigned new sync ID ${newSyncID}", { newSyncID });
@@ -101,7 +92,7 @@ HistoryEngine.prototype = {
   },
 
   shouldSyncURL(url) {
-    return !url.startsWith("file:") && !SMARTPAGE_URL_REGEX.test(url);
+    return !url.startsWith("file:") && !LOCAL_AI_CONTENT_URL_REGEX.test(url);
   },
 
   async pullNewChanges() {

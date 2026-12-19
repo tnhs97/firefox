@@ -36,6 +36,7 @@ import org.mozilla.fenix.home.recentsyncedtabs.RecentSyncedTab
 import org.mozilla.fenix.home.recentsyncedtabs.RecentSyncedTabState
 import org.mozilla.fenix.home.recenttabs.RecentTab
 import org.mozilla.fenix.home.recentvisits.RecentlyVisitedItem
+import org.mozilla.fenix.home.sports.LiveMatchRefreshSource
 import org.mozilla.fenix.home.sports.MatchCard
 import org.mozilla.fenix.home.sports.SportCardErrorState
 import org.mozilla.fenix.home.topsites.AddShortcutEntryPoint
@@ -144,7 +145,7 @@ sealed class AppAction : Action {
     data class CurrentTabClosed(val isPrivate: Boolean) : AppAction()
 
     /** Action dispatched when an URL has been copied to the clipboard. */
-    data object URLCopiedToClipboard : AppAction()
+    data object UrlCopiedToClipboard : AppAction()
 
     /** Action dispatched when open in firefox action is selected from custom tab. */
     data object OpenInFirefoxStarted : AppAction()
@@ -207,57 +208,18 @@ sealed class AppAction : Action {
         /** Updates [MessagingState.messages] with the given [messages]. */
         data class UpdateMessages(val messages: List<Message>) : MessagingAction()
 
-        /** Indicates the given [message] was clicked. */
-        data class MessageClicked(val message: Message) : MessagingAction()
+        /**
+         * Indicates the message with the given [id] was displayed to the user by its surface.
+         *
+         * This, not [Evaluate], counts towards the message's maximum display count.
+         */
+        data class MessageDisplayed(val id: String) : MessagingAction()
 
-        /** Indicates the given [message] was dismissed. */
-        data class MessageDismissed(val message: Message) : MessagingAction()
+        /** Indicates the action with the given [actionName] of the message with the given [id] was clicked. */
+        data class MessageClicked(val id: String, val actionName: String) : MessagingAction()
 
-        /** Sealed class representing actions related to microsurveys within messaging functionality. */
-        sealed class MicrosurveyAction : MessagingAction() {
-            /**
-             * Indicates that the microsurvey associated with the [id] has been completed.
-             *
-             * @property id The id message associated with the completed microsurvey.
-             * @property answer The answer provided for the microsurvey.
-             */
-            data class Completed(val id: String, val answer: String) : MicrosurveyAction()
-
-            /**
-             * Indicates the microsurvey associated with this [id] has been started.
-             *
-             * @property id The id of the message associated with the started microsurvey.
-             */
-            data class Started(val id: String) : MicrosurveyAction()
-
-            /**
-             * Indicates the microsurvey associated with the [id] has been shown.
-             *
-             * @property id The id of the message associated with the shown microsurvey.
-             */
-            data class Shown(val id: String) : MicrosurveyAction()
-
-            /**
-             * Indicates the microsurvey associated with the [id] has been dismissed.
-             *
-             * @property id The id of the message associated with the microsurvey.
-             */
-            data class Dismissed(val id: String) : MicrosurveyAction()
-
-            /**
-             * Indicates the sent confirmation message for this microsurvey [id] has been shown.
-             *
-             * @property id The id of the message associated with the microsurvey.
-             */
-            data class SentConfirmationShown(val id: String) : MicrosurveyAction()
-
-            /**
-             * Indicates the privacy notice of microsurveys has been tapped.
-             *
-             * @property id The id of the message associated with the microsurvey.
-             */
-            data class OnPrivacyNoticeTapped(val id: String) : MicrosurveyAction()
-        }
+        /** Indicates the message with the given [id] was dismissed. */
+        data class MessageDismissed(val id: String) : MessagingAction()
     }
 
     /** [Action]s related to interactions with the wallpapers feature. */
@@ -775,18 +737,24 @@ sealed class AppAction : Action {
     /** [AppAction]s related to the Wrexham widget on the homepage. */
     sealed class SportsWidgetAction : AppAction() {
         /**
-         * Dispatched when the Homepage Wrexham Widget feature is enabled or disabled.
-         *
-         * @property isEnabled Whether the feature is enabled.
-         */
-        data class FeatureEnabledChanged(val isEnabled: Boolean) : SportsWidgetAction()
-
-        /**
          * Dispatched when the user shows or hides the widget on the homepage.
          *
          * @property isVisible Whether the widget should be shown.
          */
         data class VisibilityChanged(val isVisible: Boolean) : SportsWidgetAction()
+
+        /** Dispatched to fetch the latest matches. */
+        data object FetchMatches : SportsWidgetAction()
+
+        /** Dispatched to request refreshing the latest sports matches. */
+        data class RefreshRequested(val source: LiveMatchRefreshSource) : SportsWidgetAction()
+
+        /**
+         * Dispatched when the homepage enters or leaves the foreground.
+         *
+         * @property isInForeground Whether the homepage is in the foreground.
+         */
+        data class HomepageForegroundChanged(val isInForeground: Boolean) : SportsWidgetAction()
 
         /**
          * Dispatched when new match data is available. Clears any active error.
@@ -801,6 +769,20 @@ sealed class AppAction : Action {
          * @property errorState The [SportCardErrorState] to display or null to clear it.
          */
         data class ErrorStateChanged(val errorState: SportCardErrorState?) : SportsWidgetAction()
+
+        /**
+         * Dispatched when the user's region changes.
+         *
+         * @property isInDefaultOnRegion Whether the user has a home region where the sports widget is shown by default.
+         */
+        data class RegionChanged(val isInDefaultOnRegion: Boolean) : SportsWidgetAction()
+
+        /**
+         * Dispatched when the sports widget onboarding should be shown or hidden.
+         *
+         * @property shouldShowOnboarding Whether to show the sports widget onboarding.
+         */
+        data class OnboardingVisibilityChanged(val shouldShowOnboarding: Boolean) : SportsWidgetAction()
 
         /**
          * Dispatched when the widget debug tool is shown or hidden.

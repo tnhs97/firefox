@@ -70,7 +70,6 @@ fun MatchCard(
             MatchCardHeader(
                 match = sportHeaderMatch,
                 label = state.label,
-                modifier = Modifier.padding(horizontal = MatchContentHorizontalPadding),
                 pageNumber = pageNumber,
                 pageCount = pageCount,
             )
@@ -104,7 +103,7 @@ internal fun MatchBody(
     if (errorState != null && match.matchStatus.isLive()) {
         SportsWidgetErrorCard(
             state = errorState,
-            onRefresh = { onRefresh(LiveMatchRefreshSource.LIVE_MATCH_CARD_ERROR_BUTTON) },
+            onRefresh = onRefresh,
         )
     } else {
         val rowContentDescription = matchBodyContentDescription(match = match)

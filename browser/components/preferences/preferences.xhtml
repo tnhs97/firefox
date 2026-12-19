@@ -32,7 +32,7 @@
 
   <link rel="localization" href="branding/brand.ftl"/>
   <link rel="localization" href="browser/browser.ftl"/>
-    <!-- Used by fontbuilder.js -->
+  <!-- Used by accessibility.mjs -->
   <link rel="localization" href="browser/preferences/fonts.ftl"/>
   <link rel="localization" href="browser/preferences/moreFromMozilla.ftl"/>
   <link rel="localization" href="browser/preferences/preferences.ftl"/>
@@ -44,7 +44,9 @@
   <link rel="localization" href="preview/smartTabGroups.ftl"/>
   <link rel="localization" href="preview/privacyPreferences.ftl"/>
   <link rel="localization" href="preview/widgets.ftl"/>
+  <link rel="localization" href="preview/creditCardLabel.ftl"/>
   <link rel="localization" href="browser/ipProtection.ftl"/>
+  <link rel="localization" href="preview/aiWindow.ftl"/>
   <link rel="localization" href="browser/aiFeatures.ftl"/>
 
   <!-- Links below are only used for search-l10n-ids into subdialogs -->
@@ -74,10 +76,10 @@
   <script src="chrome://browser/content/utilityOverlay.js"/>
   <script src="chrome://global/content/preferencesBindings.js"/>
   <script src="chrome://browser/content/preferences/preferences.js"/>
-  <script src="chrome://browser/content/preferences/extensionControlled.js"/>
   <script src="chrome://browser/content/preferences/findInPage.js"/>
   <script src="chrome://browser/content/migration/migration-wizard.mjs" type="module"></script>
   <script type="module" src="chrome://browser/content/backup/backup-settings.mjs"></script>
+  <script type="module" src="chrome://browser/content/preferences/widgets/extension-message.mjs"></script>
   <script type="module" src="chrome://browser/content/preferences/widgets/placeholder-message.mjs"></script>
   <script type="module" src="chrome://browser/content/preferences/widgets/browser-language-restart-message.mjs"></script>
   <script type="module" src="chrome://browser/content/preferences/widgets/nav-notice.mjs"></script>
@@ -105,12 +107,6 @@
   <hbox flex="1">
 
     <html:moz-page-nav id="categories" data-l10n-id="category-nav-heading" allownoselection="true">
-      <html:moz-page-nav-button id="category-general"
-        hidden="true"
-        view="paneGeneral"
-        iconsrc="chrome://browser/skin/preferences/category-general.svg"
-        data-l10n-id="pane-general-title">
-      </html:moz-page-nav-button>
       <html:moz-page-nav-button id="category-sync"
         view="paneSync"
         iconsrc="chrome://browser/skin/fxa/avatar-empty.svg"
@@ -151,7 +147,7 @@
         iconsrc="chrome://global/skin/icons/cursor-arrow.svg"
         data-l10n-id="pane-tabs-browsing-title2">
       </html:moz-page-nav-button>
-      <html:hr class="nav-separator" id="nav-separator" role="presentation" />
+      <html:hr class="nav-separator" role="presentation" />
       <html:moz-page-nav-button id="category-accessibility"
         view="paneAccessibility"
         iconsrc="chrome://browser/skin/preferences/category-accessibility.svg"
@@ -241,7 +237,10 @@
         </html:div>
         <vbox id="mainPrefPane">
 #include searchResults.inc.xhtml
-#include main.inc.xhtml
+          <script src="chrome://browser/content/preferences/translations.js"/>
+#ifdef MOZ_UPDATER
+          <script src="chrome://browser/content/aboutDialog-appUpdater.js"/>
+#endif
         </vbox>
       </vbox>
     </vbox>

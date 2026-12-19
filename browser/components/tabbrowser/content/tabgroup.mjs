@@ -141,7 +141,13 @@ export class MozTabbrowserTabGroup extends MozXULElement {
    *
    * @type {boolean}
    */
-  collapsedByDrag = false;
+  get collapsedByDrag() {
+    return this.hasAttribute("collapsedbydrag");
+  }
+
+  set collapsedByDrag(value) {
+    this.toggleAttribute("collapsedbydrag", value);
+  }
 
   #observerRemoved = false;
 
@@ -321,15 +327,6 @@ export class MozTabbrowserTabGroup extends MozXULElement {
   set color(code) {
     let diff = code !== this.#colorCode;
     this.#colorCode = code;
-    this.style.setProperty("--tab-group-color", `var(--tab-group-${code})`);
-    this.style.setProperty(
-      "--tab-group-color-invert",
-      `var(--tab-group-${code}-invert)`
-    );
-    this.style.setProperty(
-      "--tab-group-color-pale",
-      `var(--tab-group-${code}-pale)`
-    );
     this.style.setProperty(
       "--tab-group-background-color",
       `var(--tab-group-${code})`
@@ -345,6 +342,10 @@ export class MozTabbrowserTabGroup extends MozXULElement {
     this.style.setProperty(
       "--tab-group-background-color-hover",
       `var(--tab-group-${code}-hover)`
+    );
+    this.style.setProperty(
+      "--tab-group-background-color-invert",
+      `var(--tab-group-${code}-invert)`
     );
     if (diff) {
       this.dispatchEvent(new CustomEvent("TabGroupUpdate", { bubbles: true }));
@@ -434,21 +435,54 @@ export class MozTabbrowserTabGroup extends MozXULElement {
     const eventName = val ? "TabGroupCollapse" : "TabGroupExpand";
     this.dispatchEvent(new CustomEvent(eventName, { bubbles: true }));
 
-    let pendingAnimationPromises = this.tabs.flatMap(tab =>
-      tab
-        .getAnimations()
-        .filter(
-          anim =>
-            CSSTransition.isInstance(anim) &&
-            ["min-width", "max-width"].includes(anim.transitionProperty)
-        )
-        .map(anim => anim.finished)
-    );
-    Promise.allSettled(pendingAnimationPromises).then(() => {
+    const notifyComplete = () => {
       this.dispatchEvent(
         new CustomEvent("TabGroupAnimationComplete", { bubbles: true })
       );
-    });
+    };
+    this.documentGlobal
+      .promiseDocumentFlushed(() => {
+        if (!this.isConnected) {
+          return null;
+        }
+        const tabAnimations = this.tabs.flatMap(tab =>
+          tab
+            .getAnimations()
+            .filter(
+              anim =>
+                CSSTransition.isInstance(anim) &&
+                [
+                  "min-width",
+                  "max-width",
+                  "grid-template-rows",
+                  "--tab-group-padding-scale",
+                  "visibility",
+                ].includes(anim.transitionProperty)
+            )
+        );
+        const labelAnimations = this.#labelContainerElement
+          .getAnimations()
+          .filter(
+            anim =>
+              CSSTransition.isInstance(anim) &&
+              anim.transitionProperty == "padding-bottom"
+          );
+        const counterAnimations = this.overflowContainer
+          .getAnimations()
+          .filter(
+            anim =>
+              CSSTransition.isInstance(anim) &&
+              ["grid-template-rows", "visibility"].includes(
+                anim.transitionProperty
+              )
+          );
+        return Promise.allSettled(
+          [...tabAnimations, ...labelAnimations, ...counterAnimations].map(
+            anim => anim.finished
+          )
+        );
+      })
+      .then(notifyComplete, notifyComplete);
   }
 
   #lastAddedTo = 0;
@@ -462,20 +496,13 @@ export class MozTabbrowserTabGroup extends MozXULElement {
     this.#labelElement?.setAttribute("aria-label", tabGroupName);
     this.#labelElement?.setAttribute("aria-level", "1");
 
-    let tabGroupDescriptionL10nID;
     if (this.collapsed) {
-      this.#labelElement?.setAttribute("aria-haspopup", "menu");
       this.#labelElement?.setAttribute("aria-expanded", "false");
-      tabGroupDescriptionL10nID = this.hasAttribute("previewpanelactive")
-        ? "tab-group-preview-open-description"
-        : "tab-group-preview-closed-description";
     } else {
-      this.#labelElement?.removeAttribute("aria-haspopup");
       this.#labelElement?.setAttribute("aria-expanded", "true");
-      tabGroupDescriptionL10nID = "tab-group-description";
     }
     let tabGroupDescription = await gBrowser.tabLocalization.formatValue(
-      tabGroupDescriptionL10nID,
+      "tab-group-description",
       {
         tabGroupName,
       }
@@ -696,7 +723,14 @@ export class MozTabbrowserTabGroup extends MozXULElement {
    */
   set hoverPreviewPanelActive(val) {
     this.toggleAttribute("previewpanelactive", val);
-    this.#updateLabelAriaAttributes();
+    if (val) {
+      this.#labelElement?.setAttribute(
+        "aria-details",
+        "tabgroup-preview-panel"
+      );
+    } else {
+      this.#labelElement?.removeAttribute("aria-details");
+    }
   }
 
   /**

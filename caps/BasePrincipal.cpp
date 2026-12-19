@@ -670,9 +670,9 @@ nsresult BasePrincipal::CheckMayLoadHelper(nsIURI* aURI,
   if (aReport) {
     // FIXME: Once bug 1900706 is complete, reporting can be updated to work
     // off-main-thread.
-    nsScriptSecurityManager::ReportError("CheckSameOriginError", prinURI, aURI,
-                                         mOriginAttributes.IsPrivateBrowsing(),
-                                         aInnerWindowID);
+    nsScriptSecurityManager::ReportError(
+        "security-check-same-origin-error"_ns, prinURI, aURI,
+        mOriginAttributes.IsPrivateBrowsing(), aInnerWindowID);
   }
 
   return NS_ERROR_DOM_BAD_URI;
@@ -737,6 +737,25 @@ BasePrincipal::IsSameOrigin(nsIURI* aURI, bool* aRes) {
 }
 
 NS_IMETHODIMP
+BasePrincipal::IsSameSite(nsIURI* aURI, bool* aRes) {
+  *aRes = false;
+  if (!aURI || !IsContentPrincipal()) {
+    return NS_OK;
+  }
+  RefPtr<BasePrincipal> other =
+      CreateContentPrincipal(aURI, OriginAttributesRef());
+  nsAutoCString site;
+  nsAutoCString otherSite;
+  if (!other || !other->IsContentPrincipal() ||
+      NS_FAILED(GetSiteOriginNoSuffix(site)) ||
+      NS_FAILED(other->GetSiteOriginNoSuffix(otherSite))) {
+    return NS_OK;
+  }
+  *aRes = site == otherSite;
+  return NS_OK;
+}
+
+NS_IMETHODIMP
 BasePrincipal::IsL10nAllowed(nsIURI* aURI, bool* aRes) {
   AssertIsOnMainThread();  // URI_DANGEROUS_TO_LOAD is not threadsafe to query.
   *aRes = false;
@@ -757,6 +776,13 @@ BasePrincipal::IsL10nAllowed(nsIURI* aURI, bool* aRes) {
   NS_ENSURE_SUCCESS(rv, NS_OK);
 
   if (!uri) {
+    return NS_OK;
+  }
+
+  // ai: documents render AITab content with components localized through
+  // Fluent. Bug 2101510 should restrict this to a dedicated set of resources.
+  if (uri->SchemeIs("ai")) {
+    *aRes = true;
     return NS_OK;
   }
 

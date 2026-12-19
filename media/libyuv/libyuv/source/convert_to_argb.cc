@@ -65,6 +65,11 @@ static int NV16ToARGB(const uint8_t* src_y,
     }
   }
 #endif
+#if defined(HAS_NV12TOARGBROW_AVX512BW)
+  if (TestCpuFlag(kCpuHasAVX512BW)) {
+    NV12ToARGBRow = NV12ToARGBRow_AVX512BW;
+  }
+#endif
 #if defined(HAS_NV12TOARGBROW_NEON)
   if (TestCpuFlag(kCpuHasNEON)) {
     NV12ToARGBRow = NV12ToARGBRow_Any_NEON;
@@ -102,6 +107,11 @@ static int NV16ToARGB(const uint8_t* src_y,
 #if defined(HAS_NV12TOARGBROW_RVV)
   if (TestCpuFlag(kCpuHasRVV)) {
     NV12ToARGBRow = NV12ToARGBRow_RVV;
+  }
+#endif
+#if defined(HAS_NV12TOARGBROW_HVX)
+  if (TestCpuFlag(kCpuHasHVX)) {
+    NV12ToARGBRow = NV12ToARGBRow_HVX;
   }
 #endif
 #if defined(HAS_NV12TOARGBROW_WASMSIMD)
@@ -162,6 +172,11 @@ static int NV24ToARGB(const uint8_t* src_y,
     }
   }
 #endif
+#if defined(HAS_I444TOARGBROW_AVX512BW)
+  if (TestCpuFlag(kCpuHasAVX512BW)) {
+    I444ToARGBRow = I444ToARGBRow_AVX512BW;
+  }
+#endif
 #if defined(HAS_I444TOARGBROW_NEON)
   if (TestCpuFlag(kCpuHasNEON)) {
     I444ToARGBRow = I444ToARGBRow_Any_NEON;
@@ -201,6 +216,19 @@ static int NV24ToARGB(const uint8_t* src_y,
     I444ToARGBRow = I444ToARGBRow_RVV;
   }
 #endif
+#if defined(HAS_I444TOARGBROW_HVX)
+  if (TestCpuFlag(kCpuHasHVX)) {
+    I444ToARGBRow = I444ToARGBRow_HVX;
+  }
+#endif
+#if defined(HAS_I444TOARGBROW_WASMSIMD)
+  if (TestCpuFlag(kCpuHasWASMSIMD)) {
+    I444ToARGBRow = I444ToARGBRow_Any_WASMSIMD;
+    if (IS_ALIGNED(width, 8)) {
+      I444ToARGBRow = I444ToARGBRow_WASMSIMD;
+    }
+  }
+#endif
 
 #if defined(HAS_SPLITUVROW_SSE2)
   if (TestCpuFlag(kCpuHasSSE2)) {
@@ -218,6 +246,11 @@ static int NV24ToARGB(const uint8_t* src_y,
     }
   }
 #endif
+#if defined(HAS_SPLITUVROW_AVX512BW)
+  if (TestCpuFlag(kCpuHasAVX512BW)) {
+    SplitUVRow = SplitUVRow_AVX512BW;
+  }
+#endif
 #if defined(HAS_SPLITUVROW_NEON)
   if (TestCpuFlag(kCpuHasNEON)) {
     SplitUVRow = SplitUVRow_Any_NEON;
@@ -226,9 +259,48 @@ static int NV24ToARGB(const uint8_t* src_y,
     }
   }
 #endif
+#if defined(HAS_SPLITUVROW_SVE2)
+  if (TestCpuFlag(kCpuHasSVE2)) {
+    SplitUVRow = SplitUVRow_SVE2;
+  }
+#endif
+#if defined(HAS_SPLITUVROW_SME)
+  if (TestCpuFlag(kCpuHasSME)) {
+    SplitUVRow = SplitUVRow_SME;
+  }
+#endif
+#if defined(HAS_SPLITUVROW_LSX)
+  if (TestCpuFlag(kCpuHasLSX)) {
+    SplitUVRow = SplitUVRow_Any_LSX;
+    if (IS_ALIGNED(width, 16)) {
+      SplitUVRow = SplitUVRow_LSX;
+    }
+  }
+#endif
+#if defined(HAS_SPLITUVROW_LASX)
+  if (TestCpuFlag(kCpuHasLASX)) {
+    SplitUVRow = SplitUVRow_Any_LASX;
+    if (IS_ALIGNED(width, 32)) {
+      SplitUVRow = SplitUVRow_LASX;
+    }
+  }
+#endif
 #if defined(HAS_SPLITUVROW_RVV)
   if (TestCpuFlag(kCpuHasRVV)) {
     SplitUVRow = SplitUVRow_RVV;
+  }
+#endif
+#if defined(HAS_SPLITUVROW_HVX)
+  if (TestCpuFlag(kCpuHasHVX)) {
+    SplitUVRow = SplitUVRow_HVX;
+  }
+#endif
+#if defined(HAS_SPLITUVROW_WASMSIMD)
+  if (TestCpuFlag(kCpuHasWASMSIMD)) {
+    SplitUVRow = SplitUVRow_Any_WASMSIMD;
+    if (IS_ALIGNED(width, 16)) {
+      SplitUVRow = SplitUVRow_WASMSIMD;
+    }
   }
 #endif
 
@@ -330,12 +402,12 @@ int ConvertToARGB(const uint8_t* sample,
   switch (format) {
     // Single plane formats
     case FOURCC_YUY2:
-      src = sample + ((ptrdiff_t)aligned_src_width * crop_y + crop_x) * 2;
+      src = sample + ((ptrdiff_t)aligned_src_width * crop_y + (crop_x & ~1)) * 2;
       r = YUY2ToARGB(src, aligned_src_width * 2, dst_argb, dst_stride_argb,
                      crop_width, inv_crop_height);
       break;
     case FOURCC_UYVY:
-      src = sample + ((ptrdiff_t)aligned_src_width * crop_y + crop_x) * 2;
+      src = sample + ((ptrdiff_t)aligned_src_width * crop_y + (crop_x & ~1)) * 2;
       r = UYVYToARGB(src, aligned_src_width * 2, dst_argb, dst_stride_argb,
                      crop_width, inv_crop_height);
       break;
@@ -350,7 +422,7 @@ int ConvertToARGB(const uint8_t* sample,
                     inv_crop_height);
       break;
     case FOURCC_ARGB:
-      if (!need_buf && !rotation) {
+      if (need_buf || !rotation) {
         src = sample + ((ptrdiff_t)src_width * crop_y + crop_x) * 4;
         r = ARGBToARGB(src, src_width * 4, dst_argb, dst_stride_argb,
                        crop_width, inv_crop_height);
@@ -410,35 +482,31 @@ int ConvertToARGB(const uint8_t* sample,
     // Biplanar formats
     case FOURCC_NV12:
       src = sample + ((ptrdiff_t)src_width * crop_y + crop_x);
-      src_uv = sample +
-               aligned_src_width * ((ptrdiff_t)abs_src_height + crop_y / 2) +
-               crop_x;
+      src_uv = sample + ((ptrdiff_t)src_width * abs_src_height) +
+               ((ptrdiff_t)(crop_y / 2) * aligned_src_width) + (crop_x & ~1);
       r = NV12ToARGB(src, src_width, src_uv, aligned_src_width, dst_argb,
                      dst_stride_argb, crop_width, inv_crop_height);
       break;
     case FOURCC_NV21:
       src = sample + ((ptrdiff_t)src_width * crop_y + crop_x);
-      src_uv = sample +
-               aligned_src_width * ((ptrdiff_t)abs_src_height + crop_y / 2) +
-               crop_x;
+      src_uv = sample + ((ptrdiff_t)src_width * abs_src_height) +
+               ((ptrdiff_t)(crop_y / 2) * aligned_src_width) + (crop_x & ~1);
       // Call NV12 but with u and v parameters swapped.
       r = NV21ToARGB(src, src_width, src_uv, aligned_src_width, dst_argb,
                      dst_stride_argb, crop_width, inv_crop_height);
       break;
     case FOURCC_NV16:
       src = sample + ((ptrdiff_t)src_width * crop_y + crop_x);
-      src_uv = sample +
-               aligned_src_width * ((ptrdiff_t)abs_src_height + crop_y) +
-               (crop_x & ~1);
+      src_uv = sample + ((ptrdiff_t)src_width * abs_src_height) +
+               ((ptrdiff_t)crop_y * aligned_src_width) + (crop_x & ~1);
       r = NV16ToARGB(src, src_width, src_uv, aligned_src_width, dst_argb,
                      dst_stride_argb, crop_width, inv_crop_height);
       break;
     case FOURCC_NV24:
       src = sample + ((ptrdiff_t)src_width * crop_y + crop_x);
-      src_uv = sample + (ptrdiff_t)aligned_src_width * abs_src_height +
-               (ptrdiff_t)aligned_src_width * 2 * crop_y +
-               (ptrdiff_t)crop_x * 2;
-      r = NV24ToARGB(src, src_width, src_uv, aligned_src_width * 2, dst_argb,
+      src_uv = sample + ((ptrdiff_t)src_width * abs_src_height) +
+               ((ptrdiff_t)crop_y * src_width * 2) + ((ptrdiff_t)crop_x * 2);
+      r = NV24ToARGB(src, src_width, src_uv, src_width * 2, dst_argb,
                      dst_stride_argb, crop_width, inv_crop_height);
       break;
     case FOURCC_P010: {
@@ -487,12 +555,12 @@ int ConvertToARGB(const uint8_t* sample,
       int halfheight = (abs_src_height + 1) / 2;
       if (format == FOURCC_YV12) {
         src_v = sample + (ptrdiff_t)src_width * abs_src_height +
-                ((ptrdiff_t)halfwidth * crop_y + crop_x) / 2;
+                (ptrdiff_t)halfwidth * (crop_y / 2) + crop_x / 2;
         src_u = sample + (ptrdiff_t)src_width * abs_src_height +
                 halfwidth * ((ptrdiff_t)halfheight + crop_y / 2) + crop_x / 2;
       } else {
         src_u = sample + (ptrdiff_t)src_width * abs_src_height +
-                ((ptrdiff_t)halfwidth * crop_y + crop_x) / 2;
+                (ptrdiff_t)halfwidth * (crop_y / 2) + crop_x / 2;
         src_v = sample + (ptrdiff_t)src_width * abs_src_height +
                 halfwidth * ((ptrdiff_t)halfheight + crop_y / 2) + crop_x / 2;
       }
@@ -506,7 +574,7 @@ int ConvertToARGB(const uint8_t* sample,
       int halfheight = (abs_src_height + 1) / 2;
       const uint8_t* src_y = sample + ((ptrdiff_t)src_width * crop_y + crop_x);
       const uint8_t* src_u = sample + (ptrdiff_t)src_width * abs_src_height +
-                             ((ptrdiff_t)halfwidth * crop_y + crop_x) / 2;
+                             (ptrdiff_t)halfwidth * (crop_y / 2) + crop_x / 2;
       const uint8_t* src_v = sample + (ptrdiff_t)src_width * abs_src_height +
                              halfwidth * ((ptrdiff_t)halfheight + crop_y / 2) +
                              crop_x / 2;
@@ -520,7 +588,7 @@ int ConvertToARGB(const uint8_t* sample,
       int halfheight = (abs_src_height + 1) / 2;
       const uint8_t* src_y = sample + ((ptrdiff_t)src_width * crop_y + crop_x);
       const uint8_t* src_u = sample + (ptrdiff_t)src_width * abs_src_height +
-                             ((ptrdiff_t)halfwidth * crop_y + crop_x) / 2;
+                             (ptrdiff_t)halfwidth * (crop_y / 2) + crop_x / 2;
       const uint8_t* src_v = sample + (ptrdiff_t)src_width * abs_src_height +
                              halfwidth * ((ptrdiff_t)halfheight + crop_y / 2) +
                              crop_x / 2;
@@ -534,7 +602,7 @@ int ConvertToARGB(const uint8_t* sample,
       int halfheight = (abs_src_height + 1) / 2;
       const uint8_t* src_y = sample + ((ptrdiff_t)src_width * crop_y + crop_x);
       const uint8_t* src_u = sample + (ptrdiff_t)src_width * abs_src_height +
-                             ((ptrdiff_t)halfwidth * crop_y + crop_x) / 2;
+                             (ptrdiff_t)halfwidth * (crop_y / 2) + crop_x / 2;
       const uint8_t* src_v = sample + (ptrdiff_t)src_width * abs_src_height +
                              halfwidth * ((ptrdiff_t)halfheight + crop_y / 2) +
                              crop_x / 2;
@@ -599,7 +667,7 @@ int ConvertToARGB(const uint8_t* sample,
       const uint8_t* src_v = sample + (ptrdiff_t)src_width * abs_src_height +
                              halfwidth * ((ptrdiff_t)abs_src_height + crop_y) +
                              crop_x / 2;
-      r = H422ToARGB(src_y, src_width, src_u, halfwidth, src_v, halfwidth,
+      r = U422ToARGB(src_y, src_width, src_u, halfwidth, src_v, halfwidth,
                      dst_argb, dst_stride_argb, crop_width, inv_crop_height);
       break;
     }

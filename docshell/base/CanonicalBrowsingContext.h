@@ -213,7 +213,7 @@ class CanonicalBrowsingContext final : public BrowsingContext {
   // Validates `aInfo` that has been sent over IPC: its shared state must be
   // bound to the current document, and its URI one the current document's
   // process could itself have loaded.
-  bool ValidateSessionHistoryInfo(SessionHistoryInfo* aInfo) const;
+  bool ValidateSessionHistoryInfo(SessionHistoryInfo* aInfo);
 
   // The active entry's shared state keeps the principals of the load that
   // created it, e.g. a system triggering principal for a URL typed into the URL
@@ -339,6 +339,9 @@ class CanonicalBrowsingContext final : public BrowsingContext {
   nsISecureBrowserUI* GetSecureBrowserUI();
 
   BrowsingContextWebProgress* GetWebProgress() { return mWebProgress; }
+  bool HasPlannedNavigationForWebDriver() const {
+    return mHasPlannedNavigationForWebDriver;
+  }
 
   // Called when the current URI changes (from an
   // nsIWebProgressListener::OnLocationChange event, so that we
@@ -625,6 +628,15 @@ class CanonicalBrowsingContext final : public BrowsingContext {
     ~RestoreState() = default;
   };
 
+  // Called while attaching. aCreationURI is not trusted, see
+  // `BrowsingContext::IPCInitializer::mCreationURI`.
+  void InitHasPlannedNavigationForWebDriver(nsIURI* aCreationURI);
+
+  // Returns the child entry at this context's index in its parent's active
+  // session history entry. Sets aParentEntry.
+  already_AddRefed<SessionHistoryEntry> GetChildSHEntry(
+      SessionHistoryEntry** aParentEntry);
+
   friend class net::DocumentLoadListener;
   // Called when a DocumentLoadListener is created to start a load for
   // this browsing context. Returns false if a higher priority load is
@@ -730,12 +742,15 @@ class CanonicalBrowsingContext final : public BrowsingContext {
   struct LoadingSessionHistoryEntry {
     uint64_t mLoadId = 0;
     RefPtr<SessionHistoryEntry> mEntry;
+    // Whether mEntry was the active entry when the load started.
+    bool mWasActiveEntry = false;
   };
   nsTArray<LoadingSessionHistoryEntry> mLoadingEntries;
   RefPtr<SessionHistoryEntry> mActiveEntry;
 
   RefPtr<nsSecureBrowserUI> mSecureBrowserUI;
   RefPtr<BrowsingContextWebProgress> mWebProgress;
+  bool mHasPlannedNavigationForWebDriver = false;
 
   // ScopedPrefs is set on all top-level browsing contexts and is shared
   // across navigation, therefore lifetime of tab.

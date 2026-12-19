@@ -22,6 +22,7 @@
 #include "mozilla/Hal.h"
 #include "mozilla/ProfilerLabels.h"
 #include "mozilla/ProfilerThreadSleep.h"
+#include "mozilla/ipc/UtilityProcessChild.h"
 #include "mozilla/widget/ScreenManager.h"
 #include "nsAppShell.h"
 #include "nsCOMPtr.h"
@@ -149,6 +150,12 @@ class MacWakeLockListener final : public nsIDOMMozWakeLockListener {
 extern int32_t gXULModalLevel;
 
 static bool gAppShellMethodsSwizzled = false;
+
+// A run loop mode holding only mCFRunLoopSource and mCFRunLoopObserver, in
+// which ProcessNextNativeEvent waits for ScheduleNativeEventCallback() before
+// [NSApp run] has been called.
+static const CFStringRef kGeckoEventsOnlyRunLoopMode =
+    CFSTR("org.mozilla.GeckoEventsOnlyRunLoopMode");
 
 void OnUncaughtException(NSException* aException) {
   nsObjCExceptionLog(aException);
@@ -370,11 +377,15 @@ nsAppShell::~nsAppShell() {
     if (mCFRunLoopSource) {
       ::CFRunLoopRemoveSource(mCFRunLoop, mCFRunLoopSource,
                               kCFRunLoopCommonModes);
+      ::CFRunLoopRemoveSource(mCFRunLoop, mCFRunLoopSource,
+                              kGeckoEventsOnlyRunLoopMode);
       ::CFRelease(mCFRunLoopSource);
     }
     if (mCFRunLoopObserver) {
       ::CFRunLoopRemoveObserver(mCFRunLoop, mCFRunLoopObserver,
                                 kCFRunLoopCommonModes);
+      ::CFRunLoopRemoveObserver(mCFRunLoop, mCFRunLoopObserver,
+                                kGeckoEventsOnlyRunLoopMode);
       ::CFRelease(mCFRunLoopObserver);
     }
     ::CFRelease(mCFRunLoop);
@@ -461,6 +472,19 @@ void nsAppShell::OnRunLoopActivityChanged(CFRunLoopActivity aActivity) {
   }
 }
 
+#if !defined(MOZ_NO_SMART_CARDS)
+// Third-party PKCS#11 modules run unsandboxed in their utility process and
+// may show their own Cocoa UI, such as a PIN dialog.
+static bool UtilityProcessNeedsNSApplication() {
+  RefPtr<mozilla::ipc::UtilityProcessChild> upc =
+      mozilla::ipc::UtilityProcessChild::Get();
+  MOZ_ASSERT(upc);
+  return upc->mSandbox == mozilla::ipc::SandboxingKind::PKCS11_MODULE;
+}
+#else
+static bool UtilityProcessNeedsNSApplication() { return false; }
+#endif
+
 // Init
 //
 // Loads the nib (see bug 316076c21) and sets up the CFRunLoopSource used to
@@ -491,7 +515,9 @@ nsresult nsAppShell::Init() {
   // related initialization that is not needed for these process types.
   bool isNSApplicationProcessType =
       (XRE_GetProcessType() != GeckoProcessType_Content) &&
-      (XRE_GetProcessType() != GeckoProcessType_RDD);
+      (XRE_GetProcessType() != GeckoProcessType_RDD) &&
+      (XRE_GetProcessType() != GeckoProcessType_Utility ||
+       UtilityProcessNeedsNSApplication());
 
   if (isNSApplicationProcessType) {
     // This call initializes NSApplication unless:
@@ -524,6 +550,8 @@ nsresult nsAppShell::Init() {
   NS_ENSURE_STATE(mCFRunLoopSource);
 
   ::CFRunLoopAddSource(mCFRunLoop, mCFRunLoopSource, kCFRunLoopCommonModes);
+  ::CFRunLoopAddSource(mCFRunLoop, mCFRunLoopSource,
+                       kGeckoEventsOnlyRunLoopMode);
 
   // Add a CFRunLoopObserver so that the profiler can be notified when we enter
   // and exit the waiting state.
@@ -538,6 +566,8 @@ nsresult nsAppShell::Init() {
   NS_ENSURE_STATE(mCFRunLoopObserver);
 
   ::CFRunLoopAddObserver(mCFRunLoop, mCFRunLoopObserver, kCFRunLoopCommonModes);
+  ::CFRunLoopAddObserver(mCFRunLoop, mCFRunLoopObserver,
+                         kGeckoEventsOnlyRunLoopMode);
 
   hal::Init();
 
@@ -773,9 +803,12 @@ extern "C" EventAttributes GetEventAttributes(EventRef inEvent);
 // ProcessNextNativeEvent
 //
 // If aMayWait is false, process a single native event.  If it is true, run
-// the native run loop until stopped by ProcessGeckoEvents.
+// the native run loop until stopped by ProcessGeckoEvents; before [NSApp run],
+// wait instead for mCFRunLoopSource to fire once.
 //
-// Returns true if more events are waiting in the native event queue.
+// Returns true if more events are waiting in the native event queue, or, before
+// [NSApp run], if the wait ended with no Gecko event pending, so that
+// nsBaseAppShell::OnProcessNextEvent calls us again.
 //
 // protected virtual
 bool nsAppShell::ProcessNextNativeEvent(bool aMayWait) {
@@ -835,6 +868,17 @@ bool nsAppShell::ProcessNextNativeEvent(bool aMayWait) {
         [NSApp sendEvent:nextEvent];
         eventProcessed = true;
       }
+    } else if (aMayWait) {
+      // -[NSApp nextEventMatchingMask:...] must not be called before
+      // [NSApp run] (bug 1845407). Wait on mCFRunLoopSource alone instead, so
+      // that nsBaseAppShell doesn't spin on its DummyEvent.
+      // ProcessGeckoEvents() must not post NSEvents nothing would dequeue.
+      mRunningEventLoop = false;
+      ::CFRunLoopRunInMode(kGeckoEventsOnlyRunLoopMode,
+                           [waitUntil timeIntervalSinceNow], true);
+      // Waiting again here would let NativeEventCallback run events nested.
+      moreEvents = !NS_HasPendingEvents(NS_GetCurrentThread());
+      break;
     } else {
       // In at least 10.15, AcquireFirstMatchingEventInQueue will move 1
       // CGEvent from the CGEvent queue into the Carbon event queue.

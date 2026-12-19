@@ -96,6 +96,7 @@ pub fn prepare_picture(
     scratch: &mut PrimitiveScratchBuffer,
     tile_caches: &mut FastHashMap<SliceId, Box<TileCacheInstance>>,
     prim_instances: &mut Vec<PrimitiveInstance>,
+    prim_coverage_rect: Option<PictureRect>,
 ) -> Option<storage::Index<PictureScratch>> {
     // Only successfully-prepared pictures are cached here, so a cache hit is
     // always a valid scratch handle. Pictures that yielded no scratch are not
@@ -116,6 +117,7 @@ pub fn prepare_picture(
         data_stores,
         scratch,
         tile_caches,
+        prim_coverage_rect,
     ) else {
         return None;
     };
@@ -224,7 +226,9 @@ fn prepare_primitives(
 /// the matching ps_quad_yuv shader variant. Texture-cache backed images
 /// (raw/blob/buffer) are always Texture2D. Returns None if the planes do not all
 /// share the same kind: every plane is sampled through the one sampler type of
-/// the selected shader variant, so such an image cannot be drawn.
+/// the selected shader variant, so such an image cannot be drawn. Also returns
+/// None if a plane is a snapshot, as YUV planes do not track the render task
+/// that produces it.
 fn yuv_planes_sampler_kind(
     yuv_image_data: &crate::prim_store::image::YuvImageData,
     resource_cache: &crate::resource_cache::ResourceCache,
@@ -232,6 +236,9 @@ fn yuv_planes_sampler_kind(
     let plane_count = yuv_image_data.format.get_plane_num();
     let mut sampler_kind = None;
     for key in &yuv_image_data.yuv_key[.. plane_count] {
+        if resource_cache.is_snapshot_image(*key) {
+            return None;
+        }
         let kind = match resource_cache.get_image_properties(*key).and_then(|props| props.external_image) {
             Some(ExternalImageData { image_type: ExternalImageType::TextureHandle(kind), .. }) => kind,
             _ => ImageBufferKind::Texture2D,
@@ -281,6 +288,8 @@ fn prepare_prim_for_render(
                 &frame_state.surfaces[pic_context.surface_index.0],
                 &dl_stores.clips,
                 dl_stores,
+                frame_context.spatial_tree,
+                frame_state.stroked_paths,
             );
 
             quad::prepare_quad(
@@ -345,6 +354,7 @@ fn prepare_prim_for_render(
             scratch,
             tile_caches,
             prim_instances,
+            Some(scratch.frame.draw(draw_index).clip_chain.pic_coverage_rect),
         ) else {
             return;
         };
@@ -403,6 +413,8 @@ fn prepare_prim_for_render(
         &frame_state.surfaces[pic_context.surface_index.0],
         &dl_stores.clips,
         dl_stores,
+        frame_context.spatial_tree,
+        frame_state.stroked_paths,
     );
 
     match &mut prim_instance.kind {
@@ -595,7 +607,9 @@ fn prepare_prim_for_render(
             let transformed_aa_edges = prim_data.common.transformed_aa_edges;
             let border_data = &prim_data.kind;
 
-            let (task_id, size, is_opaque) = border_data.update(frame_state);
+            let Some((task_id, size, is_opaque)) = border_data.update(frame_state) else {
+                return;
+            };
 
             let prim_rect = prim_info.snapped_pattern_rect;
 
@@ -1278,6 +1292,11 @@ fn add_clip_mask_render_task(
         clip_node_range,
         clips,
         frame_context.dl_stores,
+        raster_spatial_node_index,
+        device_pixel_scale,
+        frame_context.spatial_tree,
+        frame_state.stroked_paths,
+        false,
     );
 
     quad::prepare_clip_range(

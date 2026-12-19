@@ -74,11 +74,6 @@
   --smartwindow-ask-btn-inline-start-padding: var(--space-xsmall);
   --smartwindow-ask-btn-text-icon-gap: var(--space-small);
 
-  --smartwindow-toggle-shadow-color: light-dark(
-    color-mix(in srgb, var(--color-violet-60) 20%, transparent),
-    color-mix(in srgb, var(--color-violet-40) 20%, transparent)
-  );
-
   @media (prefers-color-scheme: dark) {
     --smartwindow-ask-btn-gradient: linear-gradient(83deg, #5119dc 0.73%, var(--color-violet-30) 98.05%);
     --smartwindow-ask-btn-bg-opened-image: image(var(--smartwindow-ask-btn-bg-opened-dark)), var(--smartwindow-ask-btn-gradient);
@@ -144,8 +139,7 @@
     fill-opacity: var(--toolbarbutton-opacity-disabled);
   }
 
-  > .toolbarbutton-icon,
-  > .toolbarbutton-badge-stack > .toolbarbutton-icon {
+  .toolbarbutton-icon-image {
     width: var(--icon-size-small);
   }
 }
@@ -226,6 +220,7 @@ toolbar .toolbarbutton-1 {
     outline: var(--toolbarbutton-outline);
     outline-offset: var(--toolbarbutton-outline-offset);
     overflow-clip-margin: padding-box;
+    transition: background-color var(--toolbarbutton-motion-duration-hover) var(--toolbarbutton-motion-easing);
   }
 
   &:focus-visible {
@@ -242,6 +237,11 @@ toolbar .toolbarbutton-1 {
   > .toolbarbutton-icon {
     width: var(--toolbarbutton-icon-size);
     height: var(--toolbarbutton-icon-size);
+  }
+
+  > .toolbarbutton-icon > .toolbarbutton-icon-image,
+  > .toolbarbutton-badge-stack > .toolbarbutton-icon > .toolbarbutton-icon-image {
+    transition: scale var(--toolbarbutton-motion-duration-release) var(--toolbarbutton-motion-easing);
   }
 
   > .toolbarbutton-text {
@@ -282,6 +282,16 @@ toolbar .toolbarbutton-1 {
     &:is(:hover:active, [open], [checked]) > :is(.toolbarbutton-icon, .toolbarbutton-text, .toolbarbutton-badge-stack) {
       background-color: var(--toolbarbutton-background-color-active);
       color: inherit;
+    }
+
+    /* Opening the click-and-hold history menu clears :active while the button
+     * is still held down. */
+    @media not (prefers-reduced-motion) {
+      &:is(:hover:active, :is(#back-button, #forward-button)[open]) > .toolbarbutton-icon > .toolbarbutton-icon-image,
+      &:is(:hover:active, :is(#back-button, #forward-button)[open]) > .toolbarbutton-badge-stack > .toolbarbutton-icon > .toolbarbutton-icon-image {
+        scale: var(--toolbarbutton-motion-scale);
+        transition: scale var(--toolbarbutton-motion-duration-press) var(--toolbarbutton-motion-easing);
+      }
     }
 
     &:not(:focus-visible) {
@@ -394,7 +404,6 @@ toolbar .toolbaritem-combined-buttons {
     --animatable-image-frame-dimension: 16px; /* Size of each frame within the SVG sprite chevron-animation.svg */
 
     visibility: hidden;
-    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
     top: calc(50% - calc(var(--animatable-image-frame-dimension) / 2));
     /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
     width: var(--animatable-image-frame-dimension);
@@ -455,22 +464,25 @@ toolbar .toolbaritem-combined-buttons {
    enough to be visible but not long enough to explain anything to users. */
 #reload-button[disabled]:not(:-moz-window-inactive) {
   opacity: 1;
+  color: inherit;
+  fill: var(--toolbarbutton-icon-fill);
 
-  @media (forced-colors) {
-    color: inherit;
-    fill: var(--toolbarbutton-icon-fill);
-
-    > .toolbarbutton-icon {
-      outline-color: var(--toolbarbutton-outline-color);
-    }
-
-    &:hover {
-      fill: var(--toolbarbutton-icon-fill-hover);
-    }
+  > .toolbarbutton-icon {
+    outline-color: var(--toolbarbutton-outline-color);
   }
 
   &:hover > .toolbarbutton-icon {
     background-color: var(--toolbarbutton-background-color-hover);
+    outline-color: var(--toolbarbutton-outline-color-hover);
+  }
+
+  /* Enabled buttons take a hover fill only under forced colors. Elsewhere
+     --toolbarbutton-icon-fill-hover, resolved on :root, would miss a
+     --toolbarbutton-icon-fill redefined lower in the tree. */
+  @media (forced-colors) {
+    &:hover {
+      fill: var(--toolbarbutton-icon-fill-hover);
+    }
   }
 }
 
@@ -478,8 +490,8 @@ toolbar .toolbaritem-combined-buttons {
 
 #personal-toolbar-empty-description,
 toolbarbutton.bookmark-item:not(.subviewbutton) {
-  margin: var(--space-xxsmall);
-  padding: var(--bookmark-block-padding) var(--space-xsmall);
+  margin: 2px;
+  padding: var(--bookmark-block-padding) 4px;
 }
 
 #PersonalToolbar {
@@ -493,7 +505,7 @@ toolbarbutton.bookmark-item:not(.subviewbutton) {
   }
 
   .toolbarbutton-1 {
-    margin-block: var(--space-xxsmall);
+    margin-block: 2px;
 
     /* Allow icons to grow with the toolbar to match bookmark item heights
      *
@@ -541,8 +553,10 @@ toolbarbutton.bookmark-item:not(.subviewbutton) {
 }
 
 .bookmark-item > .toolbarbutton-icon {
-  width: var(--icon-size-small);
-  height: var(--icon-size-small);
+  > .toolbarbutton-icon-image {
+    width: var(--icon-size-small);
+    height: var(--icon-size-small);
+  }
 
   #PlacesToolbarItems > & {
     margin-inline-end: 0;
@@ -606,7 +620,7 @@ toolbar:not(#TabsToolbar) > #personal-bookmarks {
 #PersonalToolbar #aboutwelcome-button > .toolbarbutton-icon,
 #PersonalToolbar #fxms-bmb-button > .toolbarbutton-icon,
 #OtherBookmarks.bookmark-item[container] > .toolbarbutton-icon {
-  margin-inline-end: var(--space-xsmall);
+  margin-inline-end: 4px;
 }
 
 /* The wrapper selector hides the item in the customize palette, where each
@@ -624,7 +638,7 @@ toolbarseparator {
   #PlacesToolbarItems > & {
     /* Make separators wider so they're easier to drag. Make them also a bit
      * smaller visually on the vertical axis */
-    padding: var(--space-xsmall);
+    padding: 4px;
   }
 }
 
@@ -637,7 +651,6 @@ toolbarseparator {
     margin-top: -1px !important;
 
     :root[uidensity="touch"] & {
-      /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
       margin-top: -4px !important;
     }
   }
@@ -645,7 +658,6 @@ toolbarseparator {
   /* Remove a pixel of margin on the end so that the badge doesn't
    * overflow the toolbar and push the button into the overflow menu. */
   :root[uidensity="compact"] & {
-    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
     margin-inline-end: -7px !important;
   }
 
@@ -658,9 +670,7 @@ toolbarseparator {
     border: none;
     padding: 0;
     display: block;
-    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
     margin: -7px 0 0 !important;
-    /* stylelint-disable-next-line stylelint-plugin-mozilla/use-design-tokens */
     margin-inline-end: -6px !important;
     background: url(chrome://global/skin/icons/badge-blue.svg);
   }
@@ -742,9 +752,13 @@ toolbar[keyNav]:not([collapsed], [customizing]) toolbartabstop,
   gap: var(--smartwindow-ask-btn-text-icon-gap);
   height: var(--size-item-medium);
   padding-inline: var(--smartwindow-ask-btn-inner-padding-inline);
-  --toolbarbutton-outline-color-hover: none;
-  --toolbarbutton-background-color-hover: transparent;
-  --toolbarbutton-background-color-active: transparent;
+  @media not (prefers-contrast) {
+    --toolbarbutton-outline-color-hover: none;
+  }
+  @media not (forced-colors) {
+    --toolbarbutton-background-color-hover: transparent;
+    --toolbarbutton-background-color-active: transparent;
+  }
   --toolbarbutton-border-radius: 0;
   --toolbarbutton-padding-outer: var(--toolbarbutton-padding-inner);
 

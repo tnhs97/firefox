@@ -13,6 +13,11 @@ support-files = [
   "searchTelemetryAd_components_text.html",
 ]
 
+["browser_search_telemetry_actor_registration.js"]
+support-files = [
+  "searchTelemetryAd.html",
+]
+
 ["browser_search_telemetry_adImpression_component.js"]
 support-files = [
   "searchTelemetryAd_components_carousel.html",
@@ -47,6 +52,14 @@ support-files = ["searchTelemetryDomainExtraction.html"]
 ["browser_search_telemetry_categorization_timing.js"]
 
 ["browser_search_telemetry_content.js"]
+
+["browser_search_telemetry_dcl_categorization.js"]
+support-files = [
+  "searchTelemetry.html",
+  "slow_loading_page_with_ads.html",
+  "slow_loading_page_with_ads.sjs",
+  "slow_loading_page_with_ads_on_load_event.html",
+]
 
 ["browser_search_telemetry_domain_categorization_ad_values.js"]
 support-files = ["searchTelemetryDomainCategorizationReporting.html"]

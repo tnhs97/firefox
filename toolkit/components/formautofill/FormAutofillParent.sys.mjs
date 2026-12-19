@@ -30,26 +30,30 @@
 import { AppConstants } from "resource://gre/modules/AppConstants.sys.mjs";
 import { XPCOMUtils } from "resource://gre/modules/XPCOMUtils.sys.mjs";
 import { FormAutofill } from "resource://autofill/FormAutofill.sys.mjs";
-import { FormAutofillUtils } from "resource://gre/modules/shared/FormAutofillUtils.sys.mjs";
-import { AutofillDataTypes } from "resource://gre/modules/shared/AutofillDataTypes.sys.mjs";
+import { FormAutofillUtils } from "moz-src:///toolkit/components/formautofill/shared/FormAutofillUtils.sys.mjs";
+import { AutofillDataTypes } from "moz-src:///toolkit/components/formautofill/shared/AutofillDataTypes.sys.mjs";
 
 const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
-  AddressComponent: "resource://gre/modules/shared/AddressComponent.sys.mjs",
-  CreditCardRecord: "resource://gre/modules/shared/CreditCardRecord.sys.mjs",
+  AddressComponent:
+    "moz-src:///toolkit/components/formautofill/shared/AddressComponent.sys.mjs",
+  CreditCardRecord:
+    "moz-src:///toolkit/components/formautofill/shared/CreditCardRecord.sys.mjs",
   AutocompleteRemoveRecord:
     "resource://gre/modules/AutocompleteRemoveRecord.sys.mjs",
-  FormAutofillML: "resource://gre/modules/shared/FormAutofillML.sys.mjs",
+  FormAutofillML:
+    "moz-src:///toolkit/components/formautofill/shared/FormAutofillML.sys.mjs",
   FormAutofillHeuristics:
-    "resource://gre/modules/shared/FormAutofillHeuristics.sys.mjs",
+    "moz-src:///toolkit/components/formautofill/shared/FormAutofillHeuristics.sys.mjs",
   FormAutofillSection:
-    "resource://gre/modules/shared/FormAutofillSection.sys.mjs",
+    "moz-src:///toolkit/components/formautofill/shared/FormAutofillSection.sys.mjs",
   FormAutofillPreferences:
     "resource://autofill/FormAutofillPreferences.sys.mjs",
   FormAutofillPrompter: "resource://autofill/FormAutofillPrompter.sys.mjs",
   MIGRATION_SAFE_POINT_TOPIC: "resource://autofill/FormAutofillStorage.sys.mjs",
-  PassportRecord: "resource://gre/modules/shared/PassportRecord.sys.mjs",
+  PassportRecord:
+    "moz-src:///toolkit/components/formautofill/shared/PassportRecord.sys.mjs",
   FirefoxRelay: "resource://gre/modules/FirefoxRelay.sys.mjs",
   LoginHelper: "resource://gre/modules/LoginHelper.sys.mjs",
 });
@@ -1199,10 +1203,9 @@ export class FormAutofillParent extends JSWindowActorParent {
    * @param {string} searchString
    *                 The search string used to filter autocomplete entries.
    * @param {object} options
-   * @param {string} options.fieldName
-   *                 The name of the field for which autocomplete entries are being fetched.
    * @param {string} options.elementId
    *                 The id of the element for which we are searching for an autocomplete entry.
+   *                 The records are looked up by the field name the section holds for this element.
    * @param {string} options.scenarioName
    *                 The scenario name used in the autocomplete operation to fetch external entries.
    * @returns {Promise<object>} A promise that resolves to an object containing two properties: `records` and `externalEntries`.
@@ -1211,7 +1214,7 @@ export class FormAutofillParent extends JSWindowActorParent {
    *         `allFieldNames` is an array containing all the matched field name found in this section.
    */
   async searchAutoCompleteEntries(searchString, options) {
-    const { fieldName, elementId, inputType, scenarioName } = options;
+    const { elementId, inputType, scenarioName } = options;
 
     const section = this.getSectionByElementId(elementId);
     if (!section.isValidSection() || !section.isEnabled()) {
@@ -1240,7 +1243,7 @@ export class FormAutofillParent extends JSWindowActorParent {
     // Retrieve information for the autocomplete entry
     const recordsPromise = this.getRecords({
       searchString,
-      fieldName,
+      fieldName: fieldDetail.fieldName,
     });
 
     const [records, relayEntries, smartFormFillEntries] = await Promise.all([
@@ -1526,7 +1529,13 @@ export class FormAutofillParent extends JSWindowActorParent {
         const ret = await actor.sendQuery(message, {
           focusedId: bc == this.manager.browsingContext ? focusedId : null,
           ids,
-          profile,
+          profile:
+            profile &&
+            Object.fromEntries(
+              Object.entries(profile).filter(([fieldName]) =>
+                this.shouldAutofill(bc, { fieldName })
+              )
+            ),
         });
         if (ret instanceof Map) {
           ret.forEach((value, key) => result.set(key, value));

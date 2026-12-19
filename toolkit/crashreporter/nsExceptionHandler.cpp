@@ -89,12 +89,8 @@
 #  include <sys/wait.h>
 #  include <unistd.h>
 #  include "mozilla/ScopeExit.h"
-
-#  if defined(MOZ_OXIDIZED_BREAKPAD)
-#    include "mozilla/toolkit/crashreporter/rust_minidump_writer_linux_ffi_generated.h"
-#    include <sys/auxv.h>
-#  endif  // defined(MOZ_OXIDIZED_BREAKPAD)
-
+#  include "mozilla/toolkit/crashreporter/rust_minidump_writer_linux_ffi_generated.h"
+#  include <sys/auxv.h>
 #else
 #  error "Not yet implemented for this platform"
 #endif  // defined(XP_WIN)
@@ -333,7 +329,7 @@ static long JitExceptionHandler(void* exceptionRecord, void* context) {
 static void SetJitExceptionHandler() {
   sUnhandledExceptionFilter = GetUnhandledExceptionFilter();
   if (sUnhandledExceptionFilter)
-    js::SetJitExceptionHandler(JitExceptionHandler);
+    js::SetWin64JitExceptionHandler(JitExceptionHandler);
 }
 #  endif
 #endif  // defined(XP_WIN)
@@ -1384,10 +1380,6 @@ static void WriteAnnotations(AnnotationWriter& aWriter,
   }
 }
 
-static void WriteSynthesizedAnnotations(AnnotationWriter& aWriter) {
-  AnnotateMemoryStatus(aWriter);
-}
-
 // WARNING: This function is called from within the exception handler, and must
 // not do things that are unsafe from an exception handler (like allocating
 // memory).
@@ -1450,7 +1442,7 @@ static void WriteAnnotationsForMainProcessCrash(PlatformWriter& pw,
     }
   }
 
-  WriteSynthesizedAnnotations(writer);
+  AnnotateMemoryStatus(writer);
   writer.Write(Annotation::CrashTime, uint64_t(crashTime));
   // Add a unique identifier for this main process crash event (generated in
   // SetExceptionHandler). We cannot have reached this point of the exception
@@ -3115,7 +3107,6 @@ static bool WriteExtraFile(PlatformWriter& pw,
 
   JSONAnnotationWriter writer(pw);
   WriteAnnotations(writer, aAnnotations);
-  WriteSynthesizedAnnotations(writer);
 
   return true;
 }
@@ -3699,7 +3690,7 @@ bool UnsetRemoteExceptionHandler(bool wasSet) {
   return true;
 }
 
-#if defined(XP_LINUX) && defined(MOZ_OXIDIZED_BREAKPAD)
+#if defined(XP_LINUX)
 
 void GetCurrentProcessAuxvInfo(DirectAuxvDumpInfo* aAuxvInfo) {
   aAuxvInfo->program_header_count = getauxval(AT_PHNUM);
@@ -3723,6 +3714,6 @@ void UnregisterChildAuxvInfo(GeckoChildID aChildId) {
   }
 }
 
-#endif  // defined(XP_LINUX) && defined(MOZ_OXIDIZED_BREAKPAD)
+#endif  // defined(XP_LINUX)
 
 }  // namespace CrashReporter

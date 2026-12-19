@@ -46,10 +46,6 @@ search-input-box2 =
     .style = width: 15.4em
     .placeholder = Find in Settings
 
-managed-notice = Your browser is being managed by your organization.
-managed-notice-info-icon =
-    .alt = Information
-
 managed-notice-nav =
     .label = Your browser is being managed by your organization.
 
@@ -58,8 +54,6 @@ tls-key-logging-notice-nav =
 
 category-list =
     .aria-label = Categories
-
-pane-general-title = General
 
 pane-home-startup-title2 = Home and startup
   .title = Home and startup
@@ -128,51 +122,32 @@ should-restart-ok = Restart { -brand-short-name } now
 cancel-no-restart-button = Cancel
 restart-later = Restart Later
 
-## Extension Control Notifications
+extension-controlled-enable-2 = To re-enable this extension visit <a data-l10n-name="addons-link">Extensions and themes</a>.
+
+## Extension Control Messages
 ##
 ## These strings are used to inform the user
 ## about changes made by extensions to browser settings.
 ##
-## <img data-l10n-name="icon"/> is going to be replaced by the extension icon.
-##
 ## Variables:
 ##   $name (string) - Name of the extension
 
-# This string is shown to notify the user that the password manager setting
-# is being controlled by an extension
-extension-controlling-password-saving = <img data-l10n-name="icon"/> <strong>{ $name }</strong> controls this setting.
-
-# This string is shown to notify the user that their notifications permission
-# is being controlled by an extension.
-extension-controlling-web-notifications = <img data-l10n-name="icon"/> <strong>{ $name }</strong> controls this setting.
+# This string is shown to notify the user that a setting, such as the password
+# manager, the notifications permission or content blocking, is being
+# controlled by an extension.
+extension-controlling-feature = <strong>{ $name }</strong> controls this setting.
 
 # This string is shown to notify the user that Container Tabs
 # are being enabled by an extension.
-extension-controlling-privacy-containers = <img data-l10n-name="icon"/> <strong>{ $name }</strong> requires Container Tabs.
-
-# This string is shown to notify the user that their content blocking "All Detected Trackers"
-# preferences are being controlled by an extension.
-extension-controlling-websites-content-blocking-all-trackers = <img data-l10n-name="icon"/> <strong>{ $name }</strong> controls this setting.
+extension-controlling-privacy-containers-noicon = <strong>{ $name }</strong> requires Container Tabs.
 
 # This string is shown to notify the user that their proxy configuration preferences
 # are being controlled by an extension.
-extension-controlling-proxy-config = <img data-l10n-name ="icon"/> <strong>{ $name }</strong> controls how { -brand-short-name } connects to the internet.
+extension-controlling-proxy-config-noicon = <strong>{ $name }</strong> controls how { -brand-short-name } connects to the internet.
 
 # This string is shown to notify the user that their DNS over HTTPS settings
 # are being controlled by an extension.
-extension-controlling-doh = <img data-l10n-name="icon"/> <strong>{ $name }</strong> controls your DNS over HTTPS settings.
-
-# This string is shown after the user disables an extension to notify the user
-# how to enable an extension that they disabled.
-#
-# <img data-l10n-name="addons-icon"/> will be replaced with Add-ons icon
-# <img data-l10n-name="menu-icon"/> will be replaced with Menu icon
-extension-controlled-enable = To enable the extension go to <img data-l10n-name="addons-icon"/> Add-ons in the <img data-l10n-name="menu-icon"/> menu.
-
-extension-controlled-enable-2 = To re-enable this extension visit <a data-l10n-name="addons-link">Extensions and themes</a>.
-# This string is shown to notify the user that their home page or new tab preferences
-# are being controlled by an extension.
-extension-controlling-homepage = { $name } controls some of your homepage settings.
+extension-controlling-doh-noicon = <strong>{ $name }</strong> controls your DNS over HTTPS settings.
 
 ## Preferences UI Search Results
 
@@ -184,7 +159,7 @@ search-results-empty-message2 =
 
 search-results-help-link = Need help? Visit <a data-l10n-name="url">{ -brand-short-name } Support</a>
 
-## General Section
+## Home page - Startup
 
 startup-group =
     .label = Startup
@@ -206,8 +181,12 @@ windows-launch-on-login-open-new-tab =
     .label = Also open a new tab
     .accesskey = n
 
+## Extension-controlled settings
+
 disable-extension =
     .label = Disable Extension
+
+## Account and sync page - Import browser data and profiles
 
 preferences-data-migration-group =
     .label = Import browser data
@@ -241,6 +220,8 @@ preferences-profile-to-copy =
 # to make a copy of that profile.
 preferences-copy-profile-select = Select profile
 preferences-copy-profile-button = Copy
+
+## Tabs and browsing page
 
 tabs-browsing-section =
   .heading = Tabs and browsing
@@ -307,8 +288,6 @@ browser-containers-enabled-2 =
     .label = Use Container Tabs
     .accesskey = n
 
-browser-containers-learn-more = Learn more
-
 browser-containers-settings-2 =
     .label = Manage settings
     .accesskey = i
@@ -334,18 +313,35 @@ containers-disable-alert-ok-button =
 
 containers-disable-alert-cancel-button = Keep enabled
 
-containers-remove-alert-title = Remove This Container?
+# Title of the confirmation dialog shown before deleting a container.
+# Variables:
+#   $name (string) - Name of the container being deleted.
+containers-delete-alert-title = Delete { $name } container?
 
 # Variables:
-#   $count (number) - Number of tabs that will be closed.
-containers-remove-alert-msg =
-    { $count ->
-        [one] If you remove this Container now, { $count } container tab will be closed. Are you sure you want to remove this Container?
-       *[other] If you remove this Container now, { $count } container tabs will be closed. Are you sure you want to remove this Container?
+#   $tabCount (number) - Number of tabs open in the container that will be closed.
+containers-delete-alert-msg-with-tabs =
+    { $tabCount ->
+        [one] { -brand-short-name } will close the tab open in this container and clear its cookies and site data. You’ll be signed out of sites you were using there.
+       *[other] { -brand-short-name } will close the { $tabCount } tabs open in this container and clear its cookies and site data. You’ll be signed out of sites you were using there.
     }
+containers-delete-alert-msg = { -brand-short-name } will clear the cookies and site data of this container. You’ll be signed out of sites you were using there.
 
-containers-remove-ok-button = Remove this Container
-containers-remove-cancel-button = Don’t remove this Container
+containers-delete-alert-ok-button = Delete
+
+# Shown after the message of the dialog shown before deleting a container, when
+# the container has browsing history.
+containers-delete-alert-history-kept = Browsing history from this container will be kept outside of containers unless you choose to delete it.
+
+# Checkbox in the dialog shown before deleting a container. When unchecked, the
+# history of the container is kept and moved outside of any container.
+# Variables:
+#   $pageCount (number) - Number of pages visited in the container.
+containers-delete-alert-history-checkbox =
+    { $pageCount ->
+        [one] Also delete browsing history from this container ({ $pageCount } page)
+       *[other] Also delete browsing history from this container ({ $pageCount } pages)
+    }
 
 settings-tabs-show-image-in-preview =
     .label = Show an image preview when you hover on a tab
@@ -370,9 +366,7 @@ browser-layout-vertical-tabs2 =
 page-navigation-group =
     .label = Page navigation
 
-## General Section - Language & Appearance
-
-language-and-appearance-header = Language and Appearance
+## Appearance page - Website appearance
 
 appearance-group2 =
   .label = Website appearance
@@ -388,16 +382,12 @@ preferences-web-appearance-choice-dark2 =
   .label = Dark
   .title = Use a dark appearance for website backgrounds and content.
 
-web-appearance-group =
-  .aria-label = Website appearance
-
 # This can appear when using windows HCM or "Override colors: always" without
 # system colors.
 preferences-web-appearance-override-warning3 =
     .message = Your contrast control settings are overriding website appearance.
 
-preferences-web-appearance-link =
-    .label = Manage { -brand-short-name } themes in Extensions & Themes
+## Accessibility page - Contrast, fonts and zoom
 
 preferences-contrast-control-group =
     .label = Website contrast
@@ -440,9 +430,7 @@ preferences-zoom-text-only =
 preferences-text-zoom-override-warning2 =
     .message = If “Zoom text only” is on and your default zoom isn’t 100%, some sites might not display content correctly.
 
-language-header = Language
-
-choose-language-description = Choose your preferred language for displaying pages
+## Languages page
 
 website-language-heading =
   .label = Website language
@@ -474,14 +462,6 @@ website-remove-language-button =
   .aria-label = Remove { $locale }
   .title = Remove { $locale }
 
-choose-button =
-    .label = Choose…
-    .accesskey = o
-
-choose-browser-language-description = Choose the languages used to display menus, messages, and notifications from { -brand-short-name }.
-manage-browser-languages-button =
-  .label = Set Alternatives…
-  .accesskey = l
 confirm-browser-language-change-description = Restart { -brand-short-name } to apply these changes
 confirm-browser-language-change-button = Apply and Restart
 
@@ -688,14 +668,9 @@ applications-ask-before-handling2 =
     .label = Ask to open or save files
     .accesskey = A
 
-drm-group =
-  .label = Digital Rights Management (DRM) Content
-
 play-drm-content =
     .label = Play DRM-controlled content
     .accesskey = P
-
-play-drm-content-learn-more = Learn more
 
 ## About Firefox
 
@@ -788,7 +763,7 @@ newsletter-settings-heading =
 newsletter-sign-up-link =
     .label = Sign up
 
-## General Section - Performance
+## Tabs and browsing page - Performance
 
 performance-group =
   .label = Performance
@@ -798,27 +773,11 @@ performance-use-recommended-settings-checkbox-2 =
     .description = These settings are tailored to your hardware and operating system.
     .accesskey = U
 
-performance-settings-learn-more = Learn more
-
 performance-allow-hw-accel =
     .label = Use hardware acceleration when available
     .accesskey = r
 
-performance-limit-content-process-option = Content process limit
-    .accesskey = l
-
-performance-limit-content-process-enabled-desc = Additional content processes can improve performance when using multiple tabs, but will also use more memory.
-performance-limit-content-process-blocked-desc = Modifying the number of content processes is only possible with multiprocess { -brand-short-name }. <a data-l10n-name="learn-more">Learn how to check if multiprocess is enabled</a>
-
-# Variables:
-#   $num (number) - Default value of the `dom.ipc.processCount` pref.
-performance-default-content-process-count =
-    .label = { $num } (default)
-
-## General Section - Browsing
-
-browsing-group =
-  .label = Browsing
+## Accessibility and Tabs and browsing pages - Browsing, keyboard and media
 
 browsing-use-smooth-scrolling =
     .label = Use smooth scrolling
@@ -884,7 +843,7 @@ browsing-cfr-features =
     .label = Recommend features as you browse
     .accesskey = f
 
-## General Section - Proxy
+## Connection security subpage - Proxy
 
 network-proxy-group2 =
   .label = Proxy settings
@@ -1070,9 +1029,6 @@ addressbar-locbar-openpage-option =
 addressbar-locbar-shortcuts-option =
     .label = Shortcuts
     .accesskey = S
-addressbar-locbar-topsites-option =
-    .label = Top sites
-    .accesskey = T
 addressbar-locbar-showrecentsearches-option-2 =
     .label = Recent searches
     .accesskey = r
@@ -1175,13 +1131,18 @@ containers-sites-add-button =
     .label = Add website
     .accesskey = w
 
-# The dropdown that picks which container a site opens in.
+# Shown below a site in the list of site-specific containers when the
+# association also applies to its subdomains.
+containers-site-row-with-subdomains = Including subdomains
+
 # Variables:
 #   $site (string) - Domain of the website, for example “example.com”.
-containers-site-container-select = Container for { $site }
-
-containers-site-remove-button =
-    .title = Delete
+containers-site-edit-button =
+    .title = Edit { $site }
+# Variables:
+#   $site (string) - Domain of the website, for example “example.com”.
+containers-site-remove-button2 =
+    .title = Delete { $site }
 
 ## Account and sync
 
@@ -1264,8 +1225,6 @@ sync-sign-in =
 # "Your sync choices" refers to the choices a user makes on what types of data they want to sync
 sync-cwts-migration-notification =
     .message = Your sync choices now apply only to this device.
-
-prefs-syncing-on = Syncing: ON
 
 prefs-syncing-on-2 =
     .label = Syncing is ON
@@ -1404,10 +1363,6 @@ sync-device-name-save =
 sync-connect-another-device-2 =
     .label = Connect another device
 
-## Privacy Section
-
-privacy-header = Browser Privacy
-
 ## Privacy Section - Passwords
 
 forms-passwords-header =
@@ -1439,16 +1394,9 @@ privacy-panel-breach-alerts =
     .label = Show breach messages
     .accesskey = s
 
-# Checkbox which controls filling saved logins into fields automatically when they appear, in some cases without user interaction.
-forms-fill-usernames-and-passwords =
-    .label = Fill usernames and passwords automatically
-    .accesskey = F
 forms-fill-usernames-and-passwords-2 =
     .label = Save and autofill usernames and passwords
     .accesskey = f
-forms-saved-passwords =
-    .label = Saved passwords
-    .accesskey = d
 forms-saved-passwords-2 =
     .label = Manage saved passwords
     .accesskey = d
@@ -1457,9 +1405,6 @@ forms-saved-passwords-searchkeywords = Logins for the following sites are stored
 # Header for additional protections when managing password settings.
 forms-additional-protections-header =
     .label = Additional protections
-forms-primary-pw-use =
-    .label = Use a primary password
-    .accesskey = U
 forms-primary-pw-use-2 =
     .label = Use a primary password
     .description = Adds an extra layer of security to protect your saved passwords.
@@ -1472,15 +1417,8 @@ forms-primary-pw-change-2 =
 # Label for button to disable primary password.
 forms-primary-pw-turn-off =
     .label = Turn it off
-# This operation requires the user to authenticate with the operating system (device sign-in)
-forms-os-reauth =
-    .label = Require device sign in to fill and manage passwords
 forms-os-reauth-2 =
     .label = Require device sign in to manage passwords
-forms-primary-pw-change =
-    .label = Change Primary Password…
-    .accesskey = P
-
 forms-primary-pw-fips-title = You are currently in FIPS mode. FIPS requires a non-empty Primary Password.
 forms-master-pw-fips-desc = Password Change Failed
 forms-windows-sso =
@@ -1510,8 +1448,6 @@ autofill-creditcard-os-auth-dialog-caption = { -brand-full-name }
 payments-group =
     .label = Payment methods
 
-autofill-payment-methods-header =
-    .aria-label = Payment methods
 autofill-payment-methods-checkbox-message-2 =
     .label = Save and autofill payment info
     .accesskey = p
@@ -1738,9 +1674,6 @@ sitedata-cookies-exceptions3 =
 
 content-blocking-learn-more = Learn more
 
-content-blocking-cryptominers = Cryptominers
-content-blocking-fingerprinters = Fingerprinters
-
 content-blocking-baseline-exceptions-3 =
     .label = Fix major site issues (recommended)
     .description = Helps load sites and features by unblocking only essential elements that may contain trackers. Covers most common problems.
@@ -1754,8 +1687,6 @@ content-blocking-baseline-uncheck-warning-dialog-title = Are you sure you want t
 content-blocking-baseline-uncheck-warning-dialog-body = This setting helps fix the most common site problems. If you turn it off, some sites may not work, and { -brand-short-name } won’t be able to help troubleshoot those issues.
 content-blocking-baseline-uncheck-warning-dialog-ok-button = Turn fixes off
 content-blocking-baseline-uncheck-warning-dialog-cancel-button = Keep fixes on
-
-content-blocking-reload-description = You will need to reload your tabs to apply these changes.
 
 content-blocking-tracking-protection-option-all-windows =
   .label = In all windows
@@ -1816,18 +1747,53 @@ notifications-list-header-state = Allow notifications
 notifications-list-header-empty =
     .label = Websites
 
-# Read-only state shown on each row of the website notifications list, in the
-# column headed "Allow notifications". "Always" is used where notifications can
-# also be delivered while Firefox is closed.
-notifications-state-always = Always
-# Read-only state shown on each row of the website notifications list, in the
-# column headed "Allow notifications". "Allow" is used where notifications
-# cannot be delivered while Firefox is closed.
-notifications-state-allow = Allow
-# Read-only state shown on each row of the website notifications list, in the
-# column headed "Allow notifications", for websites blocked from sending
-# notifications.
-notifications-state-never = Never
+# Dropdown on each row of the website notifications list, under the column
+# headed "Allow notifications".
+# Variables:
+#   $site (string) - Host of the website the dropdown applies to, e.g. "example.com".
+notifications-site-select =
+    .aria-label = Notifications for { $site }
+
+# Removes the website's stored decision, so it may ask again on a future visit.
+# Variables:
+#   $site (string) - Host of the website to remove, e.g. "example.com".
+notifications-site-remove-button =
+    .title = Remove
+    .aria-label = Remove { $site }
+
+## Options of the dropdown on each row of the website notifications list.
+## If notifications can also be delivered while the browser is closed, the
+## options are "Always", "When { -brand-short-name } is open" and "Never".
+## Otherwise they are "Allow" and "Never".
+
+# The website can send notifications at any time, even while the browser is
+# closed.
+notifications-option-always =
+    .label = Always
+# The website can send notifications only while the browser is running.
+notifications-option-when-open =
+    .label = When { -brand-short-name } is open
+notifications-option-never =
+    .label = Never
+# The website can send notifications. Used when notifications cannot be
+# delivered while the browser is closed, so the options `Always` and
+# `When Firefox is open` are not available.
+notifications-option-allow =
+    .label = Allow
+
+## Announced to screen readers after a change on the website notifications list,
+## since changes apply immediately without a confirmation. The state should
+## match the option chosen in the dropdown.
+## Variables:
+##   $site (string) - Host of the website that changed, e.g. "example.com".
+
+notifications-announce-always = { $site } set to Always
+notifications-announce-allow = { $site } set to Allow
+notifications-announce-when-open = { $site } set to When { -brand-short-name } is open
+notifications-announce-never = { $site } set to Never
+notifications-announce-removed = { $site } removed
+
+## Privacy Section - Permissions
 
 # Shown as a row under the list header when no website has a stored
 # notification decision.
@@ -1950,19 +1916,7 @@ addon-recommendations3 =
     .label = Allow personalized extension recommendations
     .description = Get extension recommendations to improve your browsing experience.
 
-# This message is displayed above disabled data sharing options in developer builds
-# or builds with no Telemetry support available.
-collection-health-report-disabled2 = Data reporting is disabled for this build configuration.
-
-collection-backlogged-crash-reports2 =
-    .label = Automatically send crash reports
-    .accesskey = c
-collection-backlogged-crash-reports-description = This helps { -vendor-short-name } diagnose and fix issues with the browser. Reports may include personal or sensitive data.
-
 ## Privacy Section - Security
-##
-## It is important that wording follows the guidelines outlined on this page:
-## https://developers.google.com/safe-browsing/developers_guide_v2#AcceptableUsage
 
 browsing-protection-group2 =
     .label = Deceptive content and dangerous software protection
@@ -1971,8 +1925,6 @@ browsing-protection-group2 =
 security-enable-safe-browsing =
     .label = Block dangerous and deceptive content
     .accesskey = B
-security-enable-safe-browsing-link = Learn more
-
 security-safe-browsing-warning =
     .message = Turning this off reduces protection against scams, malicious sites, and dangerous downloads.
 
@@ -2021,8 +1973,6 @@ httpsonly-group =
 httpsonly-label2 =
     .aria-label = { httpsonly-group.label }
 
-httpsonly-learn-more2 = How HTTPS-Only works
-
 httpsonly-radio-enabled =
     .label = Enable HTTPS-Only Mode in all windows
 
@@ -2041,14 +1991,8 @@ dns-over-https-group2 =
 
 preferences-doh-description2 = Domain Name System (DNS) over HTTPS sends your request for a domain name through an encrypted connection, providing a secure DNS and making it harder for others to see which website you’re about to access.
 
-# Variables:
-#   $status (string) - The status of the DoH connection
-preferences-doh-status = Status: { $status }
-
 preferences-doh-radio-group =
     .aria-label = Enable DNS over HTTPS using:
-
-preferences-doh-select-resolver = Choose provider:
 
 preferences-doh-overview-default =
     .label = Default protection
@@ -2062,8 +2006,13 @@ preferences-doh-overview-off =
     .label = Off
     .description = Use your default DNS resolver.
 
-preferences-doh-advanced-button =
+preferences-doh-advanced-button-on =
     .label = Advanced settings
+    .description = DNS over HTTPS is on.
+
+preferences-doh-advanced-button-off =
+    .label = Advanced settings
+    .description = DNS over HTTPS is off.
 
 preferences-doh-advanced-section =
     .label = Advanced settings
@@ -2090,6 +2039,18 @@ preferences-doh-fallback-label =
 
 preferences-doh-status-item-off =
     .message = DNS over HTTPS is off
+
+# The message below this heading is one or more preferences-doh-off-reason-* or preferences-doh-heuristic-* sentences.
+preferences-doh-status-item-off-reasons =
+    .heading = DNS over HTTPS is off
+
+# Variables:
+#   $region (string) - The localized name of the region DNS over HTTPS used for this decision, for example Germany.
+preferences-doh-off-reason-region = Automatic DNS over HTTPS isn’t available in { $region } yet.
+preferences-doh-off-reason-region-unknown = { -brand-short-name } couldn’t determine your region.
+preferences-doh-off-reason-user = You selected Off below.
+preferences-doh-off-reason-manual = A preference in about:config overrides the automatic setting.
+preferences-doh-off-reason-pending = { -brand-short-name } is still checking your network.
 
 # Variables:
 #   $reason (string) - A string representation of the reason DoH is not active. For example NS_ERROR_UNKNOWN_HOST or TRR_RCODE_FAIL.
@@ -2132,6 +2093,20 @@ preferences-doh-custom-provider-label =
 
 preferences-doh-header2 =
   .heading = DNS over HTTPS
+
+## Network conditions that keep DNS over HTTPS off, shown in the message of
+## preferences-doh-status-item-off-reasons.
+
+preferences-doh-heuristic-google = Your network enforces Google SafeSearch.
+preferences-doh-heuristic-youtube = Your network enforces YouTube Restricted Mode.
+preferences-doh-heuristic-zscaler-canary = Your network uses Zscaler Shift.
+preferences-doh-heuristic-canary = Your network asked { -brand-short-name } not to use DNS over HTTPS.
+preferences-doh-heuristic-browser-parent = Parental controls are on.
+preferences-doh-heuristic-policy = { -brand-short-name } is managed by your organization.
+preferences-doh-heuristic-vpn = A VPN is in use.
+preferences-doh-heuristic-proxy = A proxy is in use.
+# NRPT is the Windows Name Resolution Policy Table.
+preferences-doh-heuristic-nrpt = Your system has Name Resolution Policy Table rules.
 
 ## Connection and software security section
 

@@ -50,6 +50,7 @@
 #include "nsIWebNavigation.h"
 #include "nsImageFrame.h"
 #include "nsLayoutUtils.h"
+#include "nsMenuPopupFrame.h"
 #include "nsPIDOMWindow.h"
 #include "nsTextEquivUtils.h"
 #include "xpcAccessibleDocument.h"
@@ -1358,6 +1359,27 @@ LocalAccessible* DocAccessible::GetAccessibleOrContainer(
     if (LocalAccessible* accessible = GetAccessible(currNode)) {
       return accessible;
     }
+
+    if (aNoContainerIfPruned && currNode->IsXULElement(nsGkAtoms::panel)) {
+      const nsRoleMapEntry* roleMapEntry =
+          aria::GetRoleMap(currNode->AsElement());
+      if (!roleMapEntry || !(roleMapEntry->Is(nsGkAtoms::presentation) ||
+                             roleMapEntry->Is(nsGkAtoms::none))) {
+        // A panel without an accessible is either hidden or about to be
+        // inserted, along with its descendants, by RootAccessible on
+        // popupshown. Tooltips are leaves, so their text has to stay exposed
+        // through their container.
+        return nullptr;
+      }
+      // A presentational panel never gets an accessible. If such a panel
+      // isn't shown, ignore its descendants. If it is shown, its descendants
+      // belong to the outer container.
+      nsMenuPopupFrame* popupFrame =
+          do_QueryFrame(currNode->AsContent()->GetPrimaryFrame());
+      if (!popupFrame || popupFrame->PopupState() != ePopupShown) {
+        return nullptr;
+      }
+    }
   }
 
   return nullptr;
@@ -1571,7 +1593,7 @@ bool DocAccessible::PruneOrInsertSubtree(nsIContent* aRoot,
 
     nsIFrame* frame = acc->GetFrame();
     if (frame) {
-      acc->MaybeQueueCacheUpdateForStyleChanges();
+      acc->ComputedStyleChanged();
       // If we got a new frame after being display:contents, we may have become
       // focusable.
       if (frame->IsFocusable()) {
@@ -2808,11 +2830,13 @@ void DocAccessible::DoARIAOwnsRelocation(LocalAccessible* aOwner) {
         child = GetAccService()->CreateAccessible(childEl, aOwner);
         if (child) {
           TreeMutation imut(aOwner);
+          // Flag the child before inserting it, so that the owner keeps it
+          // after its ordinal children.
+          child->SetRelocated(true);
           aOwner->InsertChildAt(insertIdx, child);
           imut.AfterInsertion(child);
           imut.Done();
 
-          child->SetRelocated(true);
           owned->InsertElementAt(idx, child);
           idx++;
 
@@ -2883,7 +2907,7 @@ void DocAccessible::DoARIAOwnsRelocation(LocalAccessible* aOwner) {
       }
     }
 
-    if (MoveChild(child, aOwner, insertIdx)) {
+    if (MoveChild(child, aOwner, insertIdx, true)) {
       child->SetRelocated(true);
       MOZ_ASSERT(owned == mARIAOwnsHash.Get(aOwner));
       owned = mARIAOwnsHash.GetOrInsertNew(aOwner);
@@ -3020,8 +3044,8 @@ void DocAccessible::TrackMovedAccessible(LocalAccessible* aAcc) {
 }
 
 bool DocAccessible::MoveChild(LocalAccessible* aChild,
-                              LocalAccessible* aNewParent,
-                              int32_t aIdxInParent) {
+                              LocalAccessible* aNewParent, int32_t aIdxInParent,
+                              bool aIsARIAOwned) {
   MOZ_ASSERT(aChild, "No child");
   MOZ_ASSERT(aChild->LocalParent(), "No parent");
   // We can't guarantee MoveChild works correctly for accessibilities storing
@@ -3082,6 +3106,9 @@ bool DocAccessible::MoveChild(LocalAccessible* aChild,
   }
 
   TreeMutation imut(aNewParent);
+  // Flag an aria-owned child before inserting it, so that the new parent knows
+  // it is being relocated.
+  aChild->SetRelocated(aIsARIAOwned);
   aNewParent->InsertChildAt(aIdxInParent, aChild);
   TrackMovedAccessible(aChild);
   imut.AfterInsertion(aChild);
@@ -3098,13 +3125,20 @@ bool DocAccessible::MoveChild(LocalAccessible* aChild,
 }
 
 void DocAccessible::CacheChildrenInSubtree(LocalAccessible* aRoot,
-                                           LocalAccessible** aFocusedAcc) {
+                                           LocalAccessible** aFocusedAcc,
+                                           uint32_t* aSubtreeflags) {
   // If the accessible is focused then report a focus event after all related
   // mutation events.
   if (aFocusedAcc && !*aFocusedAcc &&
       FocusMgr()->HasDOMFocus(aRoot->GetContent())) {
     *aFocusedAcc = aRoot;
   }
+
+  uint32_t subtreeFlags = aRoot->PreprocessSubtreeCreation(
+      aSubtreeflags ? *aSubtreeflags : eSubtreeNothing);
+  uint32_t appliedPreprocessFlags =
+      aSubtreeflags ? (*aSubtreeflags ^ subtreeFlags) & subtreeFlags
+                    : subtreeFlags;
 
   if (aRoot->KidsFromDOM()) {
     TreeMutation mt(aRoot, TreeMutation::kNoEvents);
@@ -3118,9 +3152,19 @@ void DocAccessible::CacheChildrenInSubtree(LocalAccessible* aRoot,
       aRoot->AppendChild(child);
       mt.AfterInsertion(child);
 
-      CacheChildrenInSubtree(child, aFocusedAcc);
+      CacheChildrenInSubtree(child, aFocusedAcc, &subtreeFlags);
     }
     mt.Done();
+  }
+
+  // "Pop" any flags that were applied in the preprocess stage since they are
+  // only relevant to this root's subtree and we don't want that flag set for
+  // its siblings or parent.
+  subtreeFlags &= ~appliedPreprocessFlags;
+  subtreeFlags = aRoot->PostprocessSubtreeCreation(subtreeFlags);
+
+  if (aSubtreeflags) {
+    *aSubtreeflags = subtreeFlags;
   }
 
   // Fire events for ARIA elements.

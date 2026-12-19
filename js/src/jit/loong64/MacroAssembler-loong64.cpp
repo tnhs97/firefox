@@ -224,11 +224,14 @@ void MacroAssemblerLOONG64::ma_li(Register dest, ImmWord imm) {
   const int64_t value = imm.value;
   const uint64_t uvalue = static_cast<uint64_t>(value);
 
+  if (value == 0) {
+    ma_move(dest, zero);
+    return;
+  }
   if (is_intN(value, 12)) {
     as_addi_w(dest, zero, value);
     return;
   }
-
   if (is_uintN(value, 12)) {
     as_ori(dest, zero, value);
     return;
@@ -1555,7 +1558,9 @@ void MacroAssemblerLOONG64::ma_li(Register dest, ImmGCPtr ptr) {
 }
 
 void MacroAssemblerLOONG64::ma_li(Register dest, Imm32 imm) {
-  if (is_intN(imm.value, 12)) {
+  if (imm.value == 0) {
+    ma_move(dest, zero);
+  } else if (is_intN(imm.value, 12)) {
     as_addi_w(dest, zero, imm.value);
   } else if (is_uintN(imm.value, 12)) {
     as_ori(dest, zero, imm.value & 0xfff);
@@ -6410,14 +6415,14 @@ static void AssertValidPayload(MacroAssemblerLOONG64Compat& masm,
     Label signExtended;
     masm.as_slli_w(scratch, payload, 0);
     masm.ma_b(payload, scratch, &signExtended, Assembler::Equal, ShortJump);
-    masm.breakpoint();
+    masm.crash();
     masm.bind(&signExtended);
   } else {
     // All bits above the payload must be zeroed.
     Label zeroed;
     masm.as_srli_d(scratch, payload, PayloadSize(type));
     masm.ma_b(scratch, scratch, &zeroed, Assembler::Zero, ShortJump);
-    masm.breakpoint();
+    masm.crash();
     masm.bind(&zeroed);
   }
 #endif
@@ -6482,20 +6487,20 @@ void MacroAssemblerLOONG64Compat::boxValue(Register type, Register src,
                     &isInt32OrMagic);
   // GCThing types aren't currently supported, because as_bstrins_d truncates
   // payloads above UINT32_MAX.
-  breakpoint();
+  crash();
   {
     bind(&isNullOrUndefined);
 
     // Ensure no payload for null and undefined.
     ma_b(src, src, &done, Assembler::Zero, ShortJump);
-    breakpoint();
+    crash();
   }
   {
     bind(&isBoolean);
 
     // Ensure boolean values are either 0 or 1.
     ma_b(src, Imm32(1), &done, Assembler::BelowOrEqual, ShortJump);
-    breakpoint();
+    crash();
   }
   {
     bind(&isInt32OrMagic);
@@ -6505,7 +6510,7 @@ void MacroAssemblerLOONG64Compat::boxValue(Register type, Register src,
     Register scratch = temps.Acquire();
     as_slli_w(scratch, src, 0);
     ma_b(src, scratch, &done, Assembler::Equal, ShortJump);
-    breakpoint();
+    crash();
   }
   bind(&done);
 #endif
@@ -6711,7 +6716,7 @@ void MacroAssemblerLOONG64Compat::popValue(ValueOperand val) {
   pop(val.valueReg());
 }
 
-void MacroAssemblerLOONG64Compat::breakpoint(uint32_t value) {
+void MacroAssemblerLOONG64Compat::resumableBreakpoint(uint32_t value) {
   as_break(value);
 }
 

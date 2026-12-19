@@ -187,6 +187,7 @@ SSL_ResetHandshake(PRFileDesc *s, PRBool asServer)
     ssl_GetSSL3HandshakeLock(ss);
     ss->ssl3.hs.canFalseStart = PR_FALSE;
     ss->ssl3.hs.restartTarget = NULL;
+    ss->resumptionOutcome = ssl_resumption_outcome_unknown;
 
     /*
     ** Blow away old security state and get a fresh setup.
@@ -979,8 +980,14 @@ ssl_SecureSend(sslSocket *ss, const unsigned char *buf, int len, int flags)
             allowEarlySend = TLS13_IN_HS_STATE(ss, wait_finished);
             ssl_ReleaseSSL3HandshakeLock(ss);
         }
-        if (!allowEarlySend && ss->handshake) {
-            rv = ssl_Do1stHandshake(ss);
+        if (!allowEarlySend) {
+            if (ss->handshake) {
+                rv = ssl_Do1stHandshake(ss);
+            } else if (!ss->firstHsDone) {
+                /* No handshake is in progress and none has completed. */
+                PORT_SetError(SSL_ERROR_HANDSHAKE_NOT_COMPLETED);
+                rv = SECFailure;
+            }
         }
         if (firstClientWrite) {
             /* Wait until after sending ClientHello and double-check 0-RTT. */

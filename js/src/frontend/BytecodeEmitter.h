@@ -674,7 +674,7 @@ struct MOZ_STACK_CLASS BytecodeEmitter {
       bool hasHeritage
 #endif
   );
-  const MemberInitializers& findMemberInitializersForCall() const;
+  const MemberInitializers& findConstructorMemberInitializers() const;
   [[nodiscard]] bool emitGetConstructorPrivateBrand(
       const MemberInitializers& memberInitializers);
   [[nodiscard]] bool emitGetPrivateBrandAtHops(uint32_t numHops);
@@ -952,7 +952,10 @@ struct MOZ_STACK_CLASS BytecodeEmitter {
   [[nodiscard]] bool tryEmitConstantEq(ListNode* node, JSOp op, bool* emitted);
   [[nodiscard]] bool emitLeftAssociative(ListNode* node);
   [[nodiscard]] bool emitPrivateInExpr(ListNode* node);
+  [[nodiscard]] bool emitTreeForCondition(ParseNode* cond, JSOp jumpOp,
+                                          JumpList* jumps);
   [[nodiscard]] bool emitShortCircuit(ListNode* node, ValueUsage valueUsage);
+  [[nodiscard]] bool emitSequenceExprUnusedOperands(ListNode* node);
   [[nodiscard]] bool emitSequenceExpr(ListNode* node, ValueUsage valueUsage);
 
   [[nodiscard]] MOZ_NEVER_INLINE bool emitIncOrDec(UnaryNode* incDec,
